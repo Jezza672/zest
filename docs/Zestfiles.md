@@ -2,7 +2,7 @@
 Zest runs tasks defined in a `Zestfile.py`. 
 It is meant to be the only thing anyone on a project needs to run: every build, check and chore is a task.
 Tasks can be discovered by running `zest` on its own. 
-Zest has extensive caching capabilities, so it is well suited to managing highly paramterised projects, where running tasks needlessly is expensive.
+Zest has extensive caching capabilities, so it is well suited to managing highly parameterised projects, where running tasks needlessly is expensive.
 
 # Tasks
 The core unit of work in a Zestfile is a task, which is an ordinary Python function defined in the Zestfile. A task can do anything, Zest puts no limits on what it may do. Zest works best, though, when tasks are deterministic, self-contained pieces of work whose results can be cached.
@@ -18,7 +18,9 @@ $ zest hello name=John
 hello, John!
 ```
 
-Only functions *defined* in a Zestfile are tasks. Functions whose names start with `_` are helpers rather than tasks, and functions imported from ordinary Python modules are never tasks.
+A Zestfile imports what it uses from Zest like any other Python module, e.g. `from zest import needs, sh, Out`. The examples below leave the imports out.
+
+Only functions *defined* in a Zestfile are tasks. Functions whose names start with `_` are helpers rather than tasks, and functions imported from other modules aren't tasks of the Zestfile.
 
 You can give any number of tasks on the command line. Zest runs them as one graph, so a dependency shared by two of the tasks runs only once.
 
@@ -38,7 +40,8 @@ result.code   # exit code
 ```
 
 - A non-zero exit code raises an exception, so the task fails. Pass `check=False` to handle the exit code yourself.
-- `cwd=` and `env=` set the working directory and environment for the command.
+- `cwd=` sets the working directory for the command.
+- `env=` adds variables to the environment the command inherits. A value of `None` removes a variable.
 - `shell=` chooses the shell. Otherwise the system default is used.
 
 Use a t-string to put values into a command. `sh` quotes each value for you, and expands a list (or any other iterable) into separate arguments:
@@ -123,12 +126,12 @@ def flow(impl=needs(choose("target", fpga=fpga_flow, asic=asic_flow))):
     ...
 ```
 
-`target` becomes a parameter with the choices `fpga` and `asic`, and `--help` shows both branches.
+`target` becomes a parameter with the choices `fpga` and `asic`, and `--help` shows both branches. The parameter is required unless you give it a default: `choose("target", fpga=fpga_flow, asic=asic_flow, default="fpga")`.
 
 ## The graph should always be declared
-Dependencies should only ever be declared with `needs`. A task should never  call another task while it runs, so that Zest knows the shape of the graph before anything runs, which allows `--plan`, `--help` and scheduling to work.
+Dependencies should only be declared with `needs`. A task shouldn't call another task while it runs, so that Zest knows the shape of the graph before anything runs, which allows `--plan`, `--help` and scheduling to work.
 
-The number of points in a fan-out can depend on results. Zest works it out before running anything when the values come from parameters, sources or cached tasks. `--plan` shows the count as unknown (`prove × ?`) when the values come from a task that has to run first.
+The number of points in a fan-out can depend on results. Zest works it out before running anything when the values come from parameters, sources or cached tasks, and `--plan` shows it, e.g. `prove × 3`. When the values come from a task that has to run first, `--plan` shows the count as unknown: `prove × ?`.
 
 > [!NOTE]
 > With these restrictions, you can't write patterns that require a task to "keep trying until one works". Sweep the candidates and pick the best instead, which runs them in parallel and caches each one, or write the loop inside a single task.
@@ -139,7 +142,7 @@ A task that raises an error has no result, so nothing that depends on it runs. Z
 To summarise a regression that includes failures, keep the pass/fail decision out of the task being fanned out (see [Separate the work from the judgement](#separate-the-work-from-the-judgement)). The summary then depends on the work, which succeeds, and makes the judgement itself.
 
 # Sources
-A source is an input that is evaluated on every invocation and never cached. Its result decides whether the tasks that depend on it need to re-run. Sources should be cheap to evaluate, for example a list of files, a tool's version, or some configuration.
+A source is an input that is evaluated on every invocation and isn't cached. Its result decides whether the tasks that depend on it need to rerun. Sources should be cheap to evaluate, for example a list of files, a tool's version, or some configuration.
 
 ```python
 # A static source: files and globs, relative to this Zestfile.
@@ -156,15 +159,19 @@ def tool_version() -> str:
     return sh("synth-tool --version", quiet=True).out
 ```
 
+A static source gives a sorted list of absolute `Path`s, so its order is the same on every machine.
+
 A task uses a source the same way it uses any other dependency, e.g. `srcs=needs(design_files)`. A source can take parameters and use `needs` just like a task. `@source` behaves like `@always` plus `@hidden`: the source is evaluated every time, but the tasks that depend on it only rerun when its result changes.
 
 Language plugins are ordinary Python libraries that provide sources and helpers. For example, a plugin might provide a source that follows a language's includes and imports to find every file a design depends on.
+
+Sources and tasks belong to the Zestfile that creates them, under the name they're assigned to. That covers the functions it defines, and the ones made by calls such as `source(...)`, `include(...)` or a plugin's `rtl = sv_sources(top="soc")`. A source or task that is only imported from a module doesn't belong to the Zestfile, so it isn't listed and can't be run by name, but it can still be used in `needs(...)`.
 
 Keep the top level of a Zestfile cheap. It runs on every `zest` invocation, including listing tasks and tab completion. Put anything expensive, such as globbing a large tree or running a command, inside a source, which is only evaluated when it is needed.
 
 # Outputs
 ## Output directories
-A task that produces files should take an `out: Out` parameter. Zest gives the task a directory next to the Zestfile, for example `zest-out/synth/top=soc,width=32/`. The directory is unique to the task and to every parameter value it receives, including the values it passes on to its dependencies. `Unkeyed` parameters aren't part of the name.
+A task that produces files should take an `out: Out` parameter. Zest gives the task a directory next to the Zestfile, `zest-out/<task>/<hash>/`, for example `zest-out/synth/3f2a9c1e07bd/`. The 12-character hash is made from every parameter value the task receives, including the values it passes on to its dependencies. `Unkeyed` parameters aren't included, and a `Path` parameter counts by its path, not its content. So each parameterisation of a task always has the same directory, and many of them can exist side by side.
 
 ```python
 @needs(tool_version)
@@ -175,14 +182,31 @@ def synth(top: str, width: int = 32, srcs=needs(design_files),
     return out / "netlist.v"
 ```
 
-Everything written into `out` is the task's output, and it is cached and restored as a unit: file contents, permissions, symlinks and the task's log. Because the directory depends on the parameter values, different parameterisations never overwrite each other and many of them can exist side by side. `zest synth width=16 --where` prints the directory.
+`zest synth width=16 --where` prints a task's directory. `zest --what <path>` goes the other way: given a file or directory, it shows the task and parameter values that produced it, and the command that rebuilds it.
 
-Some tools leave scratch files in their working directory. Give those tasks a `Scratch` directory instead, which is never cached:
+Everything written into `out` is the task's output, and it is cached and restored as a unit: file contents, permissions, symlinks and the task's log. Zest empties `out` before the task runs, so nothing from an earlier run is left in it, and a restore makes `out` match the cached outputs exactly.
+
+A task can choose its own directory with a template. The template is relative to the Zestfile, and can use any parameter value the task receives:
+
+```python
+def sim(seed: int, config: str, *, out: Out = ".build/sim/seed_{seed}/{hash}/"):
+    ...
+```
+
+- `{hash}` stands for the parameter values the template doesn't name; here, `config` and anything passed on to dependencies.
+- If a template leaves some values out, parameterisations that differ only in those share the directory and replace each other's outputs. Zest restores whichever one is needed.
+- Two runs in one invocation that would use the same directory are an error (see [Rules for outputs](#rules-for-outputs)).
+
+The `output-dir` [setting](#settings) moves `zest-out`. Templates aren't affected by it.
+
+Some tools leave scratch files in their working directory. Give those tasks a `Scratch` directory instead:
 
 ```python
 def run(*, tmp: Scratch):
     sh("some-tool", cwd=tmp)
 ```
+
+A `Scratch` directory isn't cached. Each run gets a fresh, empty one in the temp directory of the machine running the task. It is deleted when the task succeeds and kept when it fails, and the failure message gives its path. The `scratch-dir` [setting](#settings) moves it.
 
 ## `@creates`
 Use `@creates` for the few outputs that have to live at a fixed place in the source tree, such as generated files that other tools look for. The path can use the task's parameters:
@@ -203,19 +227,24 @@ def fmt():
     sh("formatter --in-place rtl")
 ```
 
-Each time the task runs, Zest records the content of the modified files before and after. The next time it is requested:
+Each time the task runs, Zest records the content of the matching files before and after, as one set. The next time the task is requested:
 
 - If the files match a recorded *before* state, and the task's other inputs are unchanged, Zest restores the matching *after* state instead of running the task.
-- If the files match the *after* state of that same execution, the change has already been applied, so the task is skipped.
+- If the files match the *after* state of that same run, the change has already been applied, so the task is skipped.
+- If some of the files match that run's *before* state and the rest its *after* state, for example because you reverted one file, Zest restores the *after* state of the reverted ones.
 - Otherwise the task runs. In particular, it always runs on file content Zest hasn't seen before.
 
-Each change, therefore, is applied at most once per file state. That makes edits like "insert this block" safe to request again and again. A task that should apply again every time it's run, such as bumping a version number, should be `@always`. If you force re-run a `@modifies` task (with `--re-run`), and Zest sees the file change again, it warns that running the task twice isn't the same as running it once.
+Each change, therefore, is applied at most once per file state. That makes edits like "insert this block" safe to request again and again. A task that should apply again every time it's run, such as bumping a version number, should be `@always`. If you force a rerun of a `@modifies` task with `--rerun`, and Zest sees the files change again, it warns that running the task twice isn't the same as running it once.
 
 ## Rules for outputs
 - Outputs should be declared up front, either as parameters or as decorators, so Zest knows what a task produces without running it.
 - Each file should have exactly one task that writes it, and each parameterisation of a task should write different paths. A task that wants to change another task's output should write a new file of its own.
-- Restoring from the cache never overwrites your work. Zest only overwrites a file if it is missing or if its current content was written by Zest. If you have edited the file, Zest stops and asks you to delete it or pass `--force`.
-- Return values are cached alongside outputs, so they must be picklable.
+- Zest checks these rules before running anything. In one invocation, it is an error if:
+  - two tasks, or two runs of one task, would write the same file or directory;
+  - two `@modifies` tasks would change the same files;
+  - a task reads files that another task writes, and neither depends on the other. Add a `needs` to put them in order.
+- Restoring from the cache doesn't destroy your work. Zest only replaces or removes an existing file if it has a copy of the file's current content, because Zest wrote it or recorded it as a `@modifies` *before* state. Otherwise Zest stops with an error that names the file and tells you to delete it or pass `--force`.
+- Return values must be picklable, because they may be cached, or passed between processes and machines.
 
 # Caching
 ## What makes a task rerun
@@ -231,14 +260,29 @@ Zest can't track every piece of Python a task might reach, so a task can also be
 
 Zest treats a `Path` as "the content of this file is an input". A `str` is just a string, even if it happens to look like a path.
 
-A dependency counts by what it *produced*, not by what it was given. So if an edit, such as a changed comment, leaves a dependency's output unchanged, the tasks after it don't rerun. This doesn't work for outputs that embed the time they were made. For those, a task can supply a function that removes the parts that vary before outputs are compared: `@cached(fingerprint=_strip_timestamps)`.
+A dependency counts by what it *produced*, not by what it was given. So if an edit, such as a changed comment, leaves a dependency's output unchanged, the tasks after it don't rerun.
+
+That comparison doesn't work for files that contain the time they were made. A register generator that writes `// Generated 2026-12-01 14:03` at the top of each header looks changed every time it runs, so a long synthesis after it would rerun too. A fingerprint function tells Zest which part of each file to compare:
+
+```python
+def _strip_timestamps(path: Path) -> bytes:
+    lines = path.read_bytes().splitlines(keepends=True)
+    return b"".join(line for line in lines if not line.startswith(b"// Generated"))
+
+@cached(fingerprint=_strip_timestamps)
+@creates("src/generated/{block}_regs.svh")
+def regs(block: str, spec: Path = Path("spec/regs.yaml")):
+    ...
+```
+
+Zest calls the function once for each output file and compares what it returns, instead of the file. The files themselves are still stored and restored unchanged. Like `Unkeyed`, a fingerprint is a promise you make: Zest can't check that the parts you strip don't matter to anything downstream.
 
 To make a task depend on a tool, depend on a source that returns the tool's version, like `tool_version` above. Don't rely on environment variables such as `PATH`, which differ from machine to machine.
 
 ## Which tasks are cached
 - A task that produces files is cached. That means it takes `out`, or uses `@creates` or `@modifies`.
 - A task that produces nothing runs every time. Mark it `@cached` if it is worth skipping when its inputs haven't changed, such as a lint or a long-running check. It is then skipped if it last succeeded with the same inputs.
-- `@always` marks a task that must never be cached, even if it produces files. Examples are utility tasks and tasks that fetch something. For tasks that open a tool's UI, see [Interactive tasks](#interactive-tasks). An `@always` task only reruns itself: the tasks that depend on it rerun only if its result changes.
+- `@always` marks a task that isn't cached, even if it produces files. Examples are utility tasks and tasks that fetch something. For tasks that open a tool's UI, see [Interactive tasks](#interactive-tasks). An `@always` task only reruns itself: the tasks that depend on it rerun only if its result changes.
 
 The task list that `zest` prints marks which tasks are cached.
 
@@ -261,15 +305,24 @@ def check_timing(netlist=needs(synth)):
         raise TaskFailed("timing target not met")
 ```
 
-A failing check then takes seconds to re-evaluate, and the expensive task never reruns just to reproduce the same failure.
+A failing check then takes seconds to re-evaluate, and the expensive task doesn't rerun just to reproduce the same failure.
 
 ## Tasks that don't always give the same result
 Some tools give different results from one run to the next. The cache keeps one valid result and returns it every time, which makes results reproducible. If you want a different result, make whatever varies, such as a seed, a parameter.
 
+## Where the cache lives
+Each project has its own cache, in `.zest/` at the project root. The project root is the nearest directory that contains a `pyproject.toml`, looking from the Zestfile's own directory upwards. If there isn't one, it is the root of the git repository, and failing that, the Zestfile's own directory. Tasks from included Zestfiles use the cache of the project you ran `zest` in.
+
+- Zest puts a `.gitignore` inside `.zest/`, so the cache isn't committed. It also marks the folder so that backup tools skip it, with a `CACHEDIR.TAG` file and, on macOS, a Time Machine exclusion.
+- Deleting `.zest/` clears the cache, including the run history that `--why` and `--log` use. Your outputs in `zest-out/` are untouched. `git clean -fdx` deletes both.
+- Cache entries belong to a task's full path. Outputs can contain absolute paths, so a project that is moved or copied starts with an empty cache, and two checkouts of a project don't share results.
+- Several `zest` invocations can share the cache at once, including jobs on a compute farm. If another invocation finishes a task first, it is restored instead of run again. Zest doesn't stop two invocations from running the same task at the same time, though, and a tool run twice on top of itself may fail.
+- Don't keep a project in a folder that syncs to the cloud, such as iCloud Drive or Dropbox. The cache and `zest-out/` would be uploaded too.
+
 ## Cache size
-- `@cached(local=["waves/**"])` keeps the matching outputs in the output directory but never copies them into the cache. A cache hit then needs the local copy to still be intact; if it isn't, the task reruns. Use this for very large outputs that are cheaper to regenerate than to store.
-- `zest --cache` shows, for each task, how much space its cache entries use and how much time they have saved.
-- When the cache reaches its size limit, the entries that are cheapest to recreate are removed first. Zest keeps a small record of every run even after its entry is removed, so `--why` and `--log` still work.
+- `@cached(local=["waves/**"])` keeps the matching outputs in the output directory but doesn't copy them into the cache. A cache hit then needs the local copy to still be intact; if it isn't, the task reruns. Use this for very large outputs that are cheaper to regenerate than to store.
+- `zest --cache` shows, for each task, how much space its cache entries use and how much time they have saved. `zest --cache --clear` empties the cache.
+- Each project's cache is kept under 5 GB, unless the `cache-size` [setting](#settings) says otherwise. When it's full, at the end of an invocation, Zest removes the entries least worth keeping. An entry's worth is the time it would take to recreate, divided by its size, and halved for every week since it was last used. So large, quick or long-unused entries go first. Zest keeps a small record of every run even after its entry is removed, so `--why` and `--log` still work.
 
 # Interactive tasks
 Some runs need a person, for example opening a tool's UI to run an expensive step in it, watch it happen, or change it as it goes. These runs can't be cached, because their results depend on what the person did.
@@ -285,12 +338,14 @@ def synth(top: str, gui: Interactive = False, srcs=needs(design_files), *, out: 
 
 `zest synth` runs the batch mode, which is cached as usual. `zest synth gui=true` opens the UI. An interactive run:
 
-- is never cached and never restored;
-- has the terminal to itself: it starts once its dependencies are done, and nothing else prints while it runs;
-- gets its own output directory, because `gui=true` is part of the directory name, so it never overwrites the batch result;
+- isn't cached or restored;
+- has the terminal to itself. It starts once its dependencies are done. Other tasks keep running, but their output and the status line are held back until it finishes;
+- gets its own output directory, because `gui=true` is one of its parameter values, so it doesn't overwrite the batch result;
 - stops caching downstream of it. In that invocation, every task that depends on the interactive run runs, and its results aren't stored, because Zest can't know what the person changed.
 
 The interactive run's own dependencies are restored from the cache as usual, so the UI opens quickly with the same inputs a batch run would use.
+
+An interactive run doesn't need a terminal. A tool's UI opens in its own window, so you can start one from an editor. A tool that reads typed input gets none.
 
 Interactive work gets back into the cached flow through the source tree. If a session changes a file that a batch task uses as an input, the next batch run picks up the change like any other edit.
 
@@ -317,7 +372,7 @@ def regression(runs=needs(sim, seed=each(range(100)))):
         raise TaskFailed(f"seeds {failed} failed")
 ```
 
-A test is a task, so `zest sim_passes` runs it. `@test` implies `@cached`: a test that passed is skipped while its inputs haven't changed. In the example, `sim_passes` and `regression` share the same 100 `sim` runs.
+A test is a task, so `zest sim_passes` runs it. `@test` implies `@cached`: a test that passed is skipped while its inputs haven't changed. In the example, `sim_passes` has its own `seed` parameter, so `sim_passes` with `seed=3` uses the `sim` run with `seed=3`. `sim_passes` and `regression` therefore share the same 100 `sim` runs.
 
 ## Running tests with pytest
 Installing Zest also installs a pytest plugin that collects `Zestfile.py` files, so running `pytest` in a directory runs the tests of every Zestfile below it. Editors and CI systems that understand pytest therefore show Zest tests like any other tests, for example in an editor's test view or in JUnit XML reports.
@@ -331,13 +386,11 @@ Installing Zest also installs a pytest plugin that collects `Zestfile.py` files,
 
 # Running in parallel and on compute farms
 ## Parallel jobs
-Zest runs each task as soon as its dependencies are done, up to the limits you set. `-j 16` lets local tasks use 16 CPUs in total, and each task uses one CPU unless it says otherwise.
+Zest runs each task as soon as its dependencies are done and there is room for it. Each task uses one CPU unless it says otherwise. Local tasks can use all of the machine's CPUs between them; `-j 16` limits them to 16.
 
-Tasks declare what they use with `@uses`. Apart from `cpus`, the names mean nothing to Zest; it just counts. So a limited resource, such as a tool licence, is simply another pool:
+Tasks declare what they use with `@uses`. Apart from `cpus`, the names mean nothing to Zest; it just counts.
 
 ```python
-pools(licence_a=4)
-
 @uses(cpus=8, mem_gb=32, licence_a=1)
 def place_and_route(...):
     ...
@@ -347,10 +400,29 @@ def synth(top: str, jobs: Unkeyed[int] = 8, *, out: Out):
     ...
 ```
 
-While tasks run in parallel, Zest shows a live status line of what is running. It prints the full output only of the tasks you named on the command line and of tasks that fail, each as one block when the task finishes. Every task's output is in its log (`--log`). An interactive run has the terminal to itself.
+Other limits on your own machine go in the `local-resources` [setting](#settings), usually in your `zest.local.toml`:
+
+```toml
+[tool.zest]
+local-resources = { mem_gb = 16, gpu = 0 }
+```
+
+A resource the machine doesn't list is unlimited on it, so `gpu = 0` keeps tasks that use a GPU off it.
+
+A limited resource that every executor shares, such as a tool licence, is a pool:
+
+```python
+pools(licence_a=4)
+```
+
+A pool's limit applies to the tasks of the Zestfile that declares it, but the amount in use is counted across the whole invocation. Say `cores/cpu` declares `pools(licence_a=6)` and `cores/gpu` declares `pools(licence_a=4)`. A `cores/gpu` task only starts if that keeps the number of licences in use at 4 or fewer, and a `cores/cpu` task if it keeps it at 6 or fewer. An included Zestfile that uses a pool without declaring it takes the limit from the Zestfile that includes it.
+
+A task that asks for more CPUs than an executor has runs on its own there, using all of them. If a task needs more of any other resource, including a pool, than any executor in use can give it, Zest reports an error before anything runs, naming the task and the resource. `--force` runs such a task anyway, on its own, ignoring the limits it exceeds.
+
+While tasks run, Zest shows a live status line of what is running. The tasks you named on the command line show their output as it happens. When more than one of them is running, each line starts with the task's name and parameters. The other tasks stay quiet unless they fail, in which case their output is printed when they finish. Every task's output is in its log (`--log`). An interactive run has the terminal to itself.
 
 ## Compute farms
-An executor sends whole tasks to somewhere else to run, such as a compute farm. The job runs `zest` on the farm machine to execute that one task. This needs a filesystem shared between your machine and the farm, with the same Python environment at the same path.
+An executor runs tasks somewhere else, such as on a compute farm. Each job calls back into Zest on the farm machine, which runs the task it was given, or more than one if the executor gives it room. This needs a filesystem shared between your machine and the farm, with the same Python environment at the same path.
 
 Most job schedulers have a submit command that waits for the job to finish, so an executor is usually just a command template:
 
@@ -361,16 +433,37 @@ executor("farm",
          max_jobs=500)
 ```
 
-For anything a template can't express, write an executor in Python. It needs to do three things: submit a command with the task's resources, report when the command finishes and its exit code, and cancel it.
+`{command}` is the command that runs the task, and the other placeholders are the task's `@uses` amounts. A template executor submits one job per task, and `max_jobs` limits how many tasks it has at once.
 
-- Tasks run locally by default. `@runs_on("farm")` sets a task's default executor, and `--on=farm` or `--on=local` overrides it for one invocation.
-- Sources always run locally, because Zest needs their results to plan.
-- Interactive runs use the executor's `interactive` command. If the executor doesn't have one, they run locally.
-- `max_jobs` limits each executor separately, while pools such as licences are shared by all executors.
+An executor can also say what it has, in the same terms as `@uses`, for example `executor("bighost", ..., cpus=64, mem_gb=256)`. Zest then only gives it tasks that fit in what it has left. A resource an executor doesn't list is unlimited on it.
+
+For anything a template can't express, write an executor in Python:
+
+```python
+class Farm:
+    def submit(self, command: list[str], resources: dict[str, int]) -> Job: ...
+    def submit_interactive(self, command: list[str], resources: dict[str, int]) -> Job: ...  # optional
+    def close(self) -> None: ...    # optional; called when the invocation ends
+
+class Job:
+    def wait(self) -> int: ...      # blocks until the job ends, and returns its exit code
+    def cancel(self) -> None: ...
+
+executor("farm", Farm(), max_jobs=500)
+```
+
+Zest calls `wait` from its own threads, so a simple executor doesn't have to deal with concurrency. A Python executor decides how to run what it is given: one farm job per task, or all of them on one large host that it reserves and then releases in `close`.
+
+- Tasks run locally by default. `@runs_on("farm")` sets a task's default executor.
+- The `executor` [setting](#settings), or `--on` on the command line, chooses the executors for an invocation, instead of each task's default: `--on=farm`, `--on=local,farm`, or `--on=all` for every executor, with `local` first. Zest puts each task on the first executor in the list that has room for it, so work spills from one to the next.
+- `@runs_on("farm", required=True)` is for tasks that only work on certain executors. They run only on those, whatever `--on` says. If none of them is in use, Zest reports an error before anything runs.
+- Sources always run locally, because Zest needs their results to plan. `@runs_on` on a source is an error.
+- Interactive runs use the executor's `interactive` command or `submit_interactive`. If the executor doesn't have one, they run locally.
+- Pools such as licences are shared by all executors.
 - Ctrl-C cancels running jobs.
 
 # Working directories
-Relative paths in a Zestfile are relative to the directory of the Zestfile that defines the task, wherever `zest` was run from. That covers paths in `source(...)`, `@creates`, `@modifies` and `Path` defaults, and commands run with `sh`. The paths Zest passes to a task, such as sources, outputs and dependency results, are absolute, so a task can safely run commands in another directory with `sh(..., cwd=out)`.
+Relative paths in a Zestfile are relative to the directory of the Zestfile that defines the task, wherever `zest` was run from. That covers paths in `source(...)`, `@creates`, `@modifies`, `Path` defaults and output templates, and commands run with `sh`. The paths Zest passes to a task, such as sources, outputs and dependency results, are absolute, so a task can safely run commands in another directory with `sh(..., cwd=out)`.
 
 Paths given on the command line are relative to the directory you ran `zest` from, so tab-completed paths work from anywhere.
 
@@ -447,7 +540,7 @@ def board(name: Literal["small", "large"] = "small") -> Board:
     return board
 ```
 
-The function takes a single argument, which is the raw command-line value along with its type and default. It returns the value that tasks receive. Every task in the same Zestfile that has a parameter called `board` gets this value. The docstring is shown by `zest` and by `--help`.
+The function takes one argument, which Zest reads from the command line using that argument's type hint and default. Whatever the function returns is the value that tasks receive. Every task in the same Zestfile that has a parameter called `board` gets this value. The docstring is shown by `zest` and by `--help`.
 
 Some choices can't be listed in a `Literal` because they depend on the project's contents. For those, give `@parameter` a function that lists them:
 
@@ -457,6 +550,8 @@ def top(name: str = "soc") -> str:
     """Top-level module."""
     return name
 ```
+
+These choices are used like those of a `Literal`: in tab completion, "did you mean" errors, and the listings from `zest` and `--help`. When there are many, listings show the first few and a count. The function runs whenever the choices are shown, so keep it cheap.
 
 A `@parameter` applies to the tasks of the Zestfile that defines it. The raw value given on the command line is shared by name across the whole invocation, and each Zestfile's definition converts it for that Zestfile's own tasks. Zest warns when two Zestfiles in the same invocation define the same parameter with different types.
 
@@ -483,7 +578,7 @@ presets(
 $ zest synth --preset small width=16   # values on the command line win
 ```
 
-Personal defaults go in a `zest.local.toml` next to the Zestfile. Don't commit this file.
+Personal defaults go in a `zest.local.toml` next to the Zestfile. Don't commit this file. It can also hold your own Zest [settings](#settings).
 
 ```toml
 jobs = 16
@@ -509,6 +604,44 @@ def sim(seed: int = 1, *args: str, out: Out):
 $ zest sim seed=3 -- --verbose --trace
 ```
 
+# Settings
+Zest's own settings, such as the cache size limit, can be given in several places. Each place wins over the ones after it:
+
+1. a command-line flag, for the settings that have one;
+2. an environment variable, named `ZEST_` followed by the setting's name in capitals, with `_` in place of `-`, e.g. `ZEST_CACHE_SIZE=20GB`;
+3. `zest.local.toml`, for your own settings;
+4. the Zestfile, with `settings(...)`;
+5. `[tool.zest]` in `pyproject.toml`.
+
+```toml
+# pyproject.toml
+[tool.zest]
+cache-size = "20GB"
+```
+
+`zest.local.toml` takes the same `[tool.zest]` table. That keeps settings apart from the parameter defaults at the top level of the file:
+
+```toml
+# zest.local.toml
+top = "alu"            # a parameter default
+
+[tool.zest]
+cache-size = "50GB"    # a setting
+```
+
+In a Zestfile, the same setting is written `settings(cache_size="20GB")`. Sizes are written like `500MB` or `20GB`, and a plain number means bytes.
+
+Settings apply to the whole project, so they are read only from the [project root](#where-the-cache-lives): from its `pyproject.toml`, and from the `zest.local.toml` and Zestfile there, if it has them. Executors and pools themselves are declared in Zestfiles, not as settings (see [Running in parallel and on compute farms](#running-in-parallel-and-on-compute-farms)).
+
+| Setting | Flag | Default | What it does |
+|---|---|---|---|
+| `cache-size` | | `5GB` | The size the cache is kept under. See [Cache size](#cache-size). |
+| `cpus` | `-j` | the number of CPUs on the machine | How many CPUs local tasks may use in total. See [Parallel jobs](#parallel-jobs). |
+| `executor` | `--on` | each task's own | The executors to use, in order of preference: one name, a list such as `["local", "farm"]` (`--on=local,farm`), or `all`. See [Compute farms](#compute-farms). |
+| `local-resources` | | none | Other limits on the local machine, such as `{ mem_gb = 16 }`. See [Parallel jobs](#parallel-jobs). |
+| `output-dir` | | `zest-out` | Where default output directories go. A relative path is resolved next to each Zestfile. An absolute path gets each Zestfile's path within the project added beneath it. See [Output directories](#output-directories). |
+| `scratch-dir` | | the temp directory | Where `Scratch` directories go. |
+
 # Command line
 ```console
 $ zest      # list tasks and shared parameters
@@ -523,17 +656,20 @@ $ zest <task>... [key=value]... [flags] [-- args]
 | `--why` | Explains why a task would rerun, naming the file, parameter, dependency or code that changed. |
 | `--log` | Shows the log of a task's most recent run, cached or not. |
 | `--where` | Prints a task's output directory. |
+| `--what <path>` | Shows the task and parameter values that produced a file or directory, and the command that rebuilds it. |
 | `--rerun[=task,...]` | Ignores the cache for all tasks, or just for the listed ones. Results are still stored. |
 | `--keep-going`, `-k` | Keeps running independent tasks after one fails. |
-| `-j <n>` | Lets local tasks use `n` CPUs in total. |
-| `--on <executor>` | Runs tasks with the given executor, e.g. `--on=farm` or `--on=local`. |
+| `-j <n>` | Lets local tasks use `n` CPUs in total. This is the `cpus` [setting](#settings). |
+| `--on <executors>` | Runs tasks with the given executors, e.g. `--on=farm`, `--on=local,farm` or `--on=all`. This is the `executor` [setting](#settings). |
 | `--preset <name>` | Applies a preset. |
-| `--force` | Lets restoring files from the cache overwrite files you have edited. |
-| `--cache` | Shows cache usage and lets you clear it. |
+| `--force` | Goes ahead where Zest would otherwise stop: restoring from the cache may replace or remove files that Zest has no copy of, and tasks that don't fit any executor in use run anyway, on their own. |
+| `--cache [--clear]` | Shows cache usage. `--clear` empties the cache. |
 | `-C <dir>` | Runs as if `zest` were started in `<dir>`. |
-| `--completions <shell>` | Prints a tab-completion script for your shell. |
+| `--completions <shell>` | Prints a tab-completion script for bash, zsh or fish. |
 
 Tab completion covers task names, parameter names and choice values, and completes `Path` values as files.
+
+Zest doesn't ask questions while it runs. When something needs your decision, it stops with an error that says what to do. Warnings go to stderr, start with `warning:`, and don't change the exit status.
 
 ```console
 $ zest
@@ -544,13 +680,13 @@ Tasks                                          ● = cached
   cmodel.build   ●  Build the reference model
 
 Parameters
-  top   = <str>          Top-level module    default soc
-  board = small|large    Target board        default small
+  top   = soc|alu|fpu|… (42)    Top-level module    default soc
+  board = small|large           Target board        default small
 
 $ zest check_timing --help
 check_timing — Fail if the synthesised design misses its timing target
-  top   = <str>     Top-level module    default soc    (via synth, design_files)
-  width = <int>                         default 32     (via synth)
+  top   = soc|alu|fpu|… (42)    Top-level module    default soc    (via synth, design_files)
+  width = <int>                                     default 32     (via synth)
   needs: synth ← design_files, tool_version
 
 $ zest check_timing --plan
