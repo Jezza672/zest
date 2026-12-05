@@ -1,5 +1,5 @@
 # Design decisions
-[Zestfiles.md](Zestfiles.md) describes what Zest does. This file records why, including alternatives that were considered and rejected, so they aren't brought back by accident. Requirements are in [min_reqs.md](min_reqs.md), constraints on the implementation in [architecture.md](architecture.md), deferred features in [future.md](future.md), and assumptions the tests make in [open_questions.md](open_questions.md).
+[Zestfiles.md](Zestfiles.md) describes what Zest does. This file records why, including alternatives that were considered and rejected, so they aren't brought back by accident. Requirements are in [min_reqs.md](min_reqs.md), how Zest is built in [architecture.md](architecture.md), deferred features in [future.md](future.md), and details the guide doesn't state in [details.md](details.md).
 
 Most decisions follow from two goals:
 

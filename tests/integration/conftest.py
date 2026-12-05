@@ -5,7 +5,7 @@ drive the real `zest` command in a fresh project directory and look only at
 what a user could see: exit codes, terminal output, files on disk, and events
 that task bodies and stand-in tools record.
 
-Harness assumptions (listed in docs/open_questions.md):
+Harness assumptions (listed in docs/details.md):
 - Zestfiles import Zest's names explicitly, e.g. `from zest import needs, sh, Out`.
 - Zest keeps its cache in `.zest/` at the project root (see docs/Zestfiles.md),
   so every test's fresh project starts with an empty cache. HOME and

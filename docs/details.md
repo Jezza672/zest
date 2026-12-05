@@ -1,9 +1,6 @@
-# Open questions
-The design questions have been answered: the behaviour is in [Zestfiles.md](Zestfiles.md), the reasons in [decisions.md](decisions.md), and the constraints on the implementation in [architecture.md](architecture.md).
+# Details
+These are details of Zest's behaviour that [the guide](Zestfiles.md) doesn't state. The integration tests in `tests/integration/` check each one, and mark it `# ASSUMPTION:` in the test named in brackets. The reasons for Zest's behaviour are in [decisions.md](decisions.md), and how it is built in [architecture.md](architecture.md).
 
-What remains are details that the integration tests in `tests/integration/` assume but the guide doesn't state. Each one is marked `# ASSUMPTION:` in the test named in brackets. The architect can adopt them or change them; if one changes, update those tests.
-
-# Assumed by the tests
 ## Tasks
 - Running an imported function or a `_helper` by name is an error (`test_imported_function_cannot_be_run_as_a_task`, `test_underscore_function_cannot_be_run_as_a_task`).
 - An ordinary exception prints a traceback and its message, unlike `TaskFailed` (`test_exception_shows_a_traceback`).
@@ -114,4 +111,4 @@ What remains are details that the integration tests in `tests/integration/` assu
 - `--what` on a file that no task produced is an error (`TestWhatFlag::test_a_file_zest_didnt_produce_is_an_error`).
 - With several tasks, the arguments after `--` go to the tasks that take `*args` (`test_synopsis`).
 - `zest` exits with 0 on success and non-zero on any failure or usage error (every test).
-- The completion script calls `zest __complete WORD...`, and Zest prints one candidate per line, optionally followed by a tab and a description. How completion works is the architect's choice, so these tests will need updating to match it (`test_cli.py`, `test_parameter_types.py`, `test_shared_parameters.py`, `test_sources.py::_tab_complete`).
+- The completion script calls `zest __complete WORD...`, and Zest prints one candidate per line, optionally followed by a tab and a description. ([architecture.md](architecture.md#completion); `test_cli.py`, `test_parameter_types.py`, `test_shared_parameters.py`, `test_sources.py::_tab_complete`).
