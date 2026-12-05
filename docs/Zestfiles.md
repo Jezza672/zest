@@ -316,7 +316,7 @@ Each project has its own cache, in `.zest/` at the project root. The project roo
 - Zest puts a `.gitignore` inside `.zest/`, so the cache isn't committed. It also marks the folder so that backup tools skip it, with a `CACHEDIR.TAG` file and, on macOS, a Time Machine exclusion.
 - Deleting `.zest/` clears the cache, including the run history that `--why` and `--log` use. Your outputs in `zest-out/` are untouched. `git clean -fdx` deletes both.
 - Cache entries belong to a task's full path. Outputs can contain absolute paths, so a project that is moved or copied starts with an empty cache, and two checkouts of a project don't share results.
-- Several `zest` invocations can share the cache at once, including jobs on a compute farm. If another invocation finishes a task first, it is restored instead of run again. Zest doesn't stop two invocations from running the same task at the same time, though, and a tool run twice on top of itself may fail.
+- Several `zest` invocations can share the cache at once, including jobs on a compute farm. If another invocation finishes a task first, it is restored instead of run again. If another invocation is already running it, or writing to the same outputs, Zest waits for that run, showing its output if you named the task. Then it restores the result if it can, and otherwise runs the task itself, for example because that run failed or was stopped.
 - Don't keep a project in a folder that syncs to the cloud, such as iCloud Drive or Dropbox. The cache and `zest-out/` would be uploaded too.
 
 ## Cache size
@@ -378,7 +378,7 @@ A test is a task, so `zest sim_passes` runs it. `@test` implies `@cached`: a tes
 Installing Zest also installs a pytest plugin that collects `Zestfile.py` files, so running `pytest` in a directory runs the tests of every Zestfile below it. Editors and CI systems that understand pytest therefore show Zest tests like any other tests, for example in an editor's test view or in JUnit XML reports.
 
 - **Parameterised tests:** a test that sweeps one of its own parameters appears as one pytest test per point, like `pytest.mark.parametrize`. In the example, `sim_passes` appears as `Zestfile.py::sim_passes[seed=3]` and so on. A test that depends on a fan-out, like `regression`, is a single test.
-- **Marks:** pytest marks work directly on test tasks, e.g. `@pytest.mark.nightly` and then `pytest -m nightly`. `-k` and test IDs work as usual.
+- **Marks:** mark test tasks with Zest's `mark`, e.g. `@mark.nightly`, and select them with `pytest -m nightly`; Zest passes them on to pytest as ordinary marks. `-k` and test IDs work as usual. `@pytest.mark` works too, but then every `zest` command, including tab completion, has to import pytest, which is slow.
 - **Outcomes:** a test that raises is reported as *failed*. A test whose dependency failed is reported as an *error*, naming the dependency, and that dependency's failure is reported only once. Failure reports include the end of the log, the chain of tasks and a command that reruns just the failing task.
 - **Cached passes** are reported as passed and marked as cached in pytest's verbose output. `pytest --zest-rerun` ignores the cache.
 - **Scheduling:** Zest runs the selected tests with its own scheduling, parallelism and executors, and pytest reports each test as it finishes.
@@ -452,7 +452,7 @@ class Job:
 executor("farm", Farm(), max_jobs=500)
 ```
 
-Zest calls `wait` from its own threads, so a simple executor doesn't have to deal with concurrency. A Python executor decides how to run what it is given: one farm job per task, or all of them on one large host that it reserves and then releases in `close`.
+Zest calls `wait` from its own threads and makes every other call from one thread, so a simple executor doesn't have to deal with concurrency. The one exception is Ctrl-C: `cancel` may be called while `wait` is still waiting for the same job. A Python executor decides how to run what it is given: one farm job per task, or all of them on one large host that it reserves and then releases in `close`.
 
 - Tasks run locally by default. `@runs_on("farm")` sets a task's default executor.
 - The `executor` [setting](#settings), or `--on` on the command line, chooses the executors for an invocation, instead of each task's default: `--on=farm`, `--on=local,farm`, or `--on=all` for every executor, with `local` first. Zest puts each task on the first executor in the list that has room for it, so work spills from one to the next.

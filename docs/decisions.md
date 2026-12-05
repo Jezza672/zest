@@ -180,10 +180,19 @@ Entries belong to the task's full path, so moved projects and other checkouts st
 - one cache per user in their cache directory;
 - a cache in a temporary directory, which many systems clear on reboot.
 
-## Invocations can share the cache
-The first entry stored wins, and storing one that already exists does nothing. A task is looked up just before it runs, so one that another invocation has just finished is restored. Zest doesn't stop two invocations running the same task at once.
+## Invocations share the cache and don't repeat each other's work
+The first entry stored wins, and storing one that already exists does nothing. A task is looked up just before it runs, so one that another invocation has just finished is restored. A task that another invocation is already running, or that would write the same outputs, waits for that run. When the run ends, the waiting invocation restores the result if it can, and otherwise runs the task itself: the run may have failed or been stopped, or been different work that writes the same place. A named task shows the other run's output while it waits.
 
-**Why:** deterministic tasks produce the same entry anyway, and for a nondeterministic tool keeping the first matches "the cache keeps one valid result". The lookup has to happen just before a task runs in any case, because its cache key depends on what its dependencies produced. Two invocations running the same task on top of each other is the user's business: running one synthesis twice in the same place fails with or without Zest.
+**Why:** deterministic tasks produce the same entry anyway, and for a nondeterministic tool keeping the first matches "the cache keeps one valid result". The lookup has to happen just before a task runs in any case, because its cache key depends on what its dependencies produced.
+- Without waiting, two invocations that need the same expensive results, such as two regressions over the same sweep, would each run all of it, and a tool run twice into the same directory at once can fail or leave mixed outputs.
+- Waiting gives what the second invocation would have got had it started a moment after the first finished, so it changes when work happens, not what results are.
+- Waiting uses none of the waiting invocation's CPUs or pools, so it carries on with other work, and two invocations of one sweep share its points.
+- A failure isn't handed on, because failures aren't cached: it may come from the other invocation's machine or settings.
+
+**Rejected:**
+- Leaving it to the user: running one synthesis twice in the same place fails with or without Zest, but Zest is in a position to prevent it.
+- Telling apart runs that differ only in `Unkeyed` values. They write the same outputs, so they must not run at once, and a restore ignores those values anyway.
+- Operating-system file locks, which are unreliable on network filesystems (see [architecture.md](architecture.md#cache)).
 
 ## Eviction removes the entries least worth keeping
 An entry's worth is the time it would take to recreate, divided by its size, and halved for each week since it was last used. Eviction happens at the end of an invocation. A small record of each run is kept after its entry goes, so `--why` and `--log` still work.
@@ -254,9 +263,11 @@ When it needs a decision, such as before overwriting a file you edited, it stops
 - `@test` marks a task as a test and implies `@cached`.
 - A plugin collects `Zestfile.py` files.
 - A test that sweeps its own parameter becomes one pytest item per point, while a test that depends on a fan-out is a single item.
-- Tests are grouped with pytest marks.
+- Tests are grouped with pytest marks, written with Zest's own `mark` (`@mark.nightly`).
 
-**Why:** tests then show up in editors' test views and in CI systems' test reports without any Zest-specific integration.
+**Why:**
+- Tests then show up in editors' test views and in CI systems' test reports without any Zest-specific integration.
+- Zest's `mark` records the marks without importing pytest. A Zestfile's top level runs on every `zest` command, including tab completion, and importing pytest takes about 130 ms, which alone is more than completion's 100 ms target.
 
 # Settings
 ## Settings come from five places
