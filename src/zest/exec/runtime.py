@@ -23,7 +23,7 @@ class Runtime:
         self.layout = state_layout.Layout(root)
         self._loaded: dict[str, loader.LoadedZestfile] = {}
 
-    def _task(self, item: WorkItem):
+    def _locate(self, item: WorkItem):
         locator = item.task.locator
         loaded = None
         for snap in item.task.snapshots:
@@ -35,11 +35,39 @@ class Runtime:
             if snap.module == locator.module:
                 loaded = found
         if loaded is None:
-            raise LookupError(f"{locator.module} isn't among the Zestfiles this item was sent with")
+            raise LookupError(
+                f"{locator.module} isn't among the Zestfiles this item was sent with"
+            )
         decl = loaded.tasks.get(locator.name)
         if not isinstance(decl, TaskDecl):
             raise LookupError(f"{locator.module} has no task `{locator.name}`")  # noqa: TRY004 -- a missing name
-        return decl.fn
+        return loaded, decl
+
+    def _task(self, item: WorkItem):
+        return self._locate(item)[1].fn
+
+    def _call(self, item: WorkItem):
+        """Call the task with the values the invoker converted."""
+        from pathlib import Path
+
+        from zest.frontend import types, values
+
+        loaded, decl = self._locate(item)
+        given = {}
+        for name, payload, raw in item.values:
+            if payload is not None:
+                given[name] = pickle.loads(payload)
+            else:
+                text, base, fixed = raw
+                given[name] = values.reconvert(
+                    loaded, decl, name, text, base, pickle.loads(fixed)
+                )
+        for name, path in item.outs:
+            os.makedirs(path, exist_ok=True)
+            given[name] = Path(path)
+        return types.call_task(
+            decl.fn, given, tuple(pickle.loads(a) for a in item.args)
+        )
 
     def run(self, item: WorkItem) -> ResultEnvelope:
         started = time.time()
@@ -53,7 +81,7 @@ class Runtime:
             with capture.Capture(item.log) as cap:
                 try:
                     os.chdir(os.path.dirname(item.task.locator.zestfile))
-                    result = self._task(item)()
+                    result = self._call(item)
                     try:
                         value = pickle.dumps(result)
                     except Exception as e:  # noqa: BLE001 -- any pickling failure is reported
@@ -87,9 +115,24 @@ class Runtime:
 def _traceback(error: BaseException) -> str:
     import traceback
 
-    # the first frame is the runtime calling the task
-    tb = error.__traceback__.tb_next if error.__traceback__ is not None else None
-    return "".join(traceback.format_exception(type(error), error, tb or error.__traceback__)).rstrip()
+    # Zest's own frames (the runtime calling the task, or a task called as a function) aren't the task's
+    package = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+
+    def trim(exception: traceback.TracebackException) -> None:
+        kept = [
+            f
+            for f in exception.stack
+            if not os.path.abspath(f.filename).startswith(package)
+        ]
+        if kept:
+            exception.stack = traceback.StackSummary.from_list(kept)
+        for chained in (exception.__cause__, exception.__context__):
+            if chained is not None:
+                trim(chained)
+
+    exception = traceback.TracebackException.from_exception(error)
+    trim(exception)
+    return "".join(exception.format()).rstrip()
 
 
 def _restore(env: dict, cwd: str) -> None:

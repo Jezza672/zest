@@ -14,21 +14,61 @@ def usage() -> str:
     return f"{USAGE}\n\nFlags:\n{FLAG_HELP}\n"
 
 
-def task_list(rows: list[tuple[str, str]]) -> str:
-    """The task list: `rows` are (name, one-line description)."""
+def _rows(rows: list[tuple[str, str, str, str]]) -> list[str]:
+    """Aligned parameter lines: `name = shown  doc  status`."""
     if not rows:
-        return "Tasks\n  (none)\n"
-    width = max(len(name) for name, _ in rows)
-    lines = ["Tasks"]
-    for name, summary in rows:
-        lines.append(f"  {name.ljust(width)}  {summary}".rstrip())
-    return "\n".join(lines) + "\n"
+        return []
+    widths = [max(len(row[i]) for row in rows) for i in range(4)]
+    lines = []
+    for row in rows:
+        name, shown, doc, status = (cell.ljust(widths[i]) for i, cell in enumerate(row))
+        lines.append(f"  {name} = {shown}    {doc}    {status}".rstrip())
+    return lines
 
 
-def task_help(name: str, doc: str) -> str:
+def task_list(
+    rows: list[tuple[str, str]],
+    parameters: list[tuple[str, str, str, str]] | None = None,
+) -> str:
+    """The task list: `rows` are (name, one-line description). `parameters` are the shared parameters as
+    (name, type or choices, description, default), shown in a section of their own."""
+    if not rows:
+        text = "Tasks\n  (none)\n"
+    else:
+        width = max(len(name) for name, _ in rows)
+        lines = ["Tasks"]
+        for name, summary in rows:
+            lines.append(f"  {name.ljust(width)}  {summary}".rstrip())
+        text = "\n".join(lines) + "\n"
+    if parameters:
+        text += "\nParameters\n" + "\n".join(_rows(parameters)) + "\n"
+    return text
+
+
+def task_help(
+    name: str,
+    doc: str,
+    parameters: list[tuple[str, str, str, str]] | None = None,
+    outputs: list[str] | None = None,
+    passthrough: list[str] | None = None,
+    needs: list[tuple[str, list[str]]] | None = None,
+) -> str:
+    """Everything about one task: its description, each parameter with its type or choices, its
+    description and where its value comes from, where its outputs go, and the pass-through arguments."""
     summary, _, rest = doc.partition("\n")
-    head = f"{name} — {summary}" if summary else name
+    head = f"{name} \u2014 {summary}" if summary else name
     parts = [head]
     if rest.strip():
         parts.append(rest.strip("\n"))
+    parts.extend(_rows(parameters or []))
+    if needs:
+        chain = [
+            f"{name} \u2190 {', '.join(below)}" if below else name
+            for name, below in needs
+        ]
+        parts.append("  needs: " + "; ".join(chain))
+    for name_ in passthrough or []:
+        parts.append(f"  {name_}: the arguments after `--`")
+    for path in outputs or []:
+        parts.append(f"  outputs: {path}")
     return "\n".join(parts) + "\n"

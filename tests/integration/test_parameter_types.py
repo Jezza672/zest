@@ -324,13 +324,14 @@ class TestOtherTypes:
 
     def test_without_a_parameter_definition_it_is_an_error(self, project):
         # ASSUMPTION: the error comes when the task is invoked with a value for it.
-        _write_show(project, "value: Board", preamble="""
+        _write_show(project, "value: Board = None", preamble="""
             class Board:
                 def __init__(self, name):
                     self.name = name
         """)
         output = _rejected(project, "value=small")
-        assert "value" in output
+        assert "`value`" in output and "@parameter" in output
+        assert project.zest("show").ok
 
 
 class TestChoices:

@@ -5,8 +5,69 @@ from zest.core.ir import TaskSpec
 
 def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str]]:
     """(name, one-line description) for each task, in the order the Zestfile defines them."""
-    return [(name, spec.summary) for name, spec in specs.items() if show_all or not spec.hidden]
+    return [
+        (name, spec.summary)
+        for name, spec in specs.items()
+        if show_all or not spec.hidden
+    ]
 
 
-def help_for(specs: list[TaskSpec]) -> list[tuple[str, str]]:
-    return [(spec.name, spec.doc) for spec in specs]
+def shared_parameters(inv) -> list[tuple[str, str, str, str]]:
+    """The `@parameter`s of the nearest Zestfile as (name, type or choices, description, default)."""
+    from zest.frontend import values
+
+    loaded = inv.nearest_loaded()
+    return (
+        [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
+    )
+
+
+class TaskHelp:
+    """What `--help` shows about one requested task, as plain data."""
+
+    __slots__ = ("args", "doc", "name", "needs", "outputs", "rows")
+
+    def __init__(self, name, doc, rows, outputs, args, needs):
+        self.name = name
+        self.doc = doc
+        self.rows = rows  # (name, type or choices, description, status and origin) per parameter
+        self.outputs = outputs
+        self.args = args  # names of `*args` parameters
+        self.needs = needs  # (dependency, what it depends on in turn), nearest first
+
+
+def task_help(inv, plan, resolved, index: int) -> TaskHelp:
+    """The parameters of a task and of everything it depends on, each with the task it comes from and
+    where its value comes from, the pass-through arguments, the dependency chain and where outputs go."""
+    from zest.core import ir
+    from zest.frontend import values
+
+    root = resolved[index]
+    spec = root.request.spec
+    merged: dict[str, tuple[values.Row, list[str]]] = {}
+    for i in plan.closure(index):
+        owner = resolved[i].request.spec.name
+        for row in values.help_rows(resolved[i]):
+            if row.name not in merged:
+                merged[row.name] = (row, [] if i == index else [owner])
+            elif (
+                i != index and merged[row.name][1] and owner not in merged[row.name][1]
+            ):
+                merged[row.name][1].append(owner)
+    rows = [
+        (
+            row.name,
+            row.shown,
+            row.doc,
+            row.status + (f"    (via {', '.join(via)})" if via else ""),
+        )
+        for row, via in merged.values()
+    ]
+    outputs = []
+    if any(s.role == ir.OUT for s in root.slots) and not root.missing():
+        outputs.append(inv.location(root))
+    needs = []
+    for direct in dict.fromkeys(plan.after[index]):
+        below = [resolved[i].request.spec.name for i in plan.closure(direct)[1:]]
+        needs.append((resolved[direct].request.spec.name, below))
+    return TaskHelp(spec.name, spec.doc, rows, outputs, values.args_names(root), needs)

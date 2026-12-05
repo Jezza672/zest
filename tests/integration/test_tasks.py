@@ -3,6 +3,8 @@
 Each test or class docstring quotes the sentence(s) of the guide that it checks.
 """
 
+import os
+
 
 class TestIntro:
     """"Tasks can be discovered by running `zest` on its own." """
@@ -224,6 +226,7 @@ class TestReturnValues:
         assert project.zest("build").ok
         r = project.zest("build", "--where")
         assert r.ok, r
+        assert len(r.out.strip().splitlines()) == 1 and os.path.isabs(r.out.strip()), r
         directory = project.path(r.out.strip())
         assert directory.is_dir()
         assert (directory / "result.txt").read_text() == "built"
@@ -240,4 +243,5 @@ class TestReturnValues:
         assert r.ok, r
         assert project.count("build") == 0
         # ...yet a directory is still printed.
+        assert len(r.out.strip().splitlines()) == 1 and os.path.isabs(r.out.strip()), r
         assert r.out.strip() and "build" in r.out and "zest-out" in r.out, r

@@ -1,0 +1,685 @@
+"""Resolving the values of a task's parameters before anything runs (architecture.md §3).
+
+For each requested task this finds, for every parameter, the first of: the value `bind` fixed, a prefixed
+command-line value for the task, an unprefixed command-line value, then the default in the code. Text is
+converted with the type hints and `@parameter` definitions of the Zestfile that owns the task, and each
+value is encoded for the core. Errors (unknown names, bad values, missing values, unused prefixes, a value
+for a parameter that can't take one) are raised as `UsageError` with "did you mean" suggestions drawn from
+the same choice lists that `--help` and completion use.
+"""
+
+import os
+from collections import namedtuple
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import PurePath
+from typing import Any
+
+from zest.core import ir
+from zest.core.encoding import Encoded, NotEncodable, encode, encode_param, unencodable
+from zest.core.errors import UsageError
+from zest.frontend import callbacks, types
+from zest.frontend.declarations import ParameterDecl, TaskDecl
+from zest.frontend.loader import LoadedZestfile
+from zest.frontend.types import MISSING, Converter, ConvertError
+
+# Where a value came from
+COMMAND_LINE = "command line"
+DEFAULT = "default"
+BOUND = "bind"
+LINKED = "link"
+REQUIRED = "required"
+
+
+class Definition:
+    """A `@parameter`, read once: the converter and default of its argument, and its type names."""
+
+    __slots__ = (
+        "argument",
+        "converter",
+        "decl",
+        "default",
+        "directory",
+        "owner",
+        "returns",
+    )
+
+    def __init__(self, decl: ParameterDecl, owner: str, directory: str):
+        found = types.read_parameters(decl.fn)
+        if len(found) != 1 or found[0].kind == "varargs":
+            raise UsageError(
+                f"the `@parameter` function `{decl.name}` must take exactly one argument, "
+                f"which Zest reads from the command line"
+            )
+        param = found[0]
+        self.decl = decl
+        self.owner = owner
+        self.directory = directory
+        self.argument = param.name
+        self.default = param.default
+        hint = types.evaluate(param.hint, decl.fn.__globals__)
+        while hasattr(hint, "inner"):
+            hint = hint.inner
+        if hint is MISSING:
+            self.converter: Converter = types.inferred(param.default)
+        else:
+            self.converter = types.converter_for(hint, decl.fn.__globals__)
+        returned = types.evaluate(
+            types.annotations_of(decl.fn).get("return", MISSING), decl.fn.__globals__
+        )
+        self.returns = "" if returned is MISSING else types.hint_name(returned)
+
+    @property
+    def ref(self) -> str:
+        return f"param:{self.owner}::{self.decl.name}"
+
+    def describe(self) -> str:
+        """The argument's type and the returned type, for comparing two definitions."""
+        return f"{self.converter.ref} -> {self.returns or 'unannotated'}"
+
+    def choices(self) -> list[str] | None:
+        if self.decl.choices is not None:
+            return callbacks.call_choices(
+                self.decl.choices, self.directory, self.decl.name
+            )
+        return self.converter.choices()
+
+
+def definition(loaded: LoadedZestfile, name: str) -> Definition | None:
+    """The `@parameter` of this Zestfile called `name`, or None."""
+    decl = loaded.parameters.get(name)
+    if decl is None:
+        return None
+    if decl.definition is None:
+        decl.definition = Definition(decl, loaded.module_name, loaded.directory)
+    return decl.definition
+
+
+def absolute(value: Any, directory: str) -> Any:
+    """`value` with every relative `Path` in it taken against `directory`."""
+    if isinstance(value, PurePath):
+        return (
+            value
+            if value.is_absolute()
+            else type(value)(os.path.normpath(os.path.join(directory, value)))
+        )
+    if isinstance(value, list):
+        return [absolute(v, directory) for v in value]
+    if isinstance(value, tuple):
+        return tuple(absolute(v, directory) for v in value)
+    if isinstance(value, (set, frozenset)):
+        return type(value)(absolute(v, directory) for v in value)
+    if isinstance(value, dict):
+        return {
+            absolute(k, directory): absolute(v, directory) for k, v in value.items()
+        }
+    return value
+
+
+def encode_value(value: Any, directory: str) -> Encoded:
+    """The canonical encoding of a default or bound value, relative paths taken against `directory`.
+
+    A value with no canonical encoding gets a stand-in that names its type.
+    """
+    try:
+        return encode(absolute(value, directory))
+    except NotEncodable:
+        return unencodable(type(value).__name__)
+
+
+class Slot(
+    namedtuple(
+        "Slot", "name role converter shared default keyed template fixed settable"
+    )
+):
+    """One parameter of a task, ready to resolve: its role, converter, definition and default."""
+
+    __slots__ = ()
+
+
+def slots(
+    loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None
+) -> list[Slot]:
+    """The parameters of a task with `@parameter` definitions applied and `bind` values fixed.
+
+    Raises `UsageError` when `bind` names a parameter the task doesn't have.
+    """
+    infos = types.classify(decl.fn)
+    fixed_values = {**decl.fixed, **(link_fixed or {})}
+    names = [i.name for i in infos]
+    for key in fixed_values:
+        if key not in names:
+            close = types.closest(key, names)
+            hint = f" Did you mean `{close[0]}`?" if close else ""
+            raise UsageError(f"`{decl.name}` has no parameter `{key}` to fix.{hint}")
+    for key, value in fixed_values.items():
+        try:
+            encode(absolute(value, loaded.directory))
+        except NotEncodable as e:
+            raise UsageError(
+                f"the value fixed for `{key}` of `{decl.name}`: {e}"
+            ) from e
+    found = []
+    for info in infos:
+        shared = (
+            definition(loaded, info.name)
+            if info.role in (ir.VALUE, ir.INTERACTIVE)
+            else None
+        )
+        fixed = (
+            "link"
+            if info.name in (link_fixed or {})
+            else "bind"
+            if info.name in decl.fixed
+            else None
+        )
+        default = fixed_values[info.name] if fixed else info.default
+        if shared is not None and not fixed:
+            default = shared.default
+        converter = info.converter if shared is None else shared.converter
+        settable = info.role in (ir.VALUE, ir.INTERACTIVE) and not fixed
+        found.append(
+            Slot(
+                info.name,
+                info.role,
+                converter,
+                shared,
+                default,
+                info.keyed,
+                info.template,
+                fixed,
+                settable,
+            )
+        )
+    return found
+
+
+def type_ref(slot: Slot) -> str:
+    """The IR name of a slot's type."""
+    return slot.shared.ref if slot.shared is not None else slot.converter.ref
+
+
+def default_encoding(slot: Slot, directory: str) -> Encoded | None:
+    """The encoding of a slot's default, or None when the parameter has none (it's required)."""
+    if slot.role == ir.OUT:
+        return None if slot.template is None else encode(slot.template)
+    if slot.default is MISSING or slot.role in (ir.NEEDS, ir.SCRATCH, ir.ARGS):
+        return None
+    if slot.shared is not None:
+        try:
+            return encode_param(
+                slot.shared.owner, slot.name, encode(absolute(slot.default, directory))
+            )
+        except NotEncodable:
+            return unencodable(type(slot.default).__name__)
+    return encode_value(slot.default, directory)
+
+
+class Request(namedtuple("Request", "spec loaded decl fixed", defaults=(None,))):
+    """A task to resolve values for. `fixed` holds the values the `needs` link that reaches it fixes."""
+
+    __slots__ = ()
+
+
+class Value(namedtuple("Value", "name role typed encoded raw origin keyed")):
+    """The value a task receives for one parameter.
+
+    `typed` is what the task gets (`MISSING` for a default with no encoding, which the task takes from its
+    own signature, and for a required value that wasn't given), `encoded` is what the core sees, `raw` is
+    the command-line text it was converted from, and `origin` says where it came from.
+    """
+
+    __slots__ = ()
+
+
+class Resolved(namedtuple("Resolved", "request values args arg_texts slots")):
+    """The values of one requested task."""
+
+    __slots__ = ()
+
+    def missing(self) -> list[str]:
+        """The names of required parameters that have no value."""
+        return [v.name for v in self.values if v.origin == REQUIRED]
+
+    def assignment(self) -> dict[str, Encoded]:
+        """Every settable value the run receives, by name. Output and dependency slots aren't values."""
+        return {
+            v.name: v.encoded
+            for v in self.values
+            if v.encoded is not None and v.role in (ir.VALUE, ir.INTERACTIVE)
+        }
+
+    def keyed(self) -> list[str]:
+        """The names in the assignment that count towards the output location: all but `Unkeyed` ones."""
+        return [
+            v.name
+            for v in self.values
+            if v.encoded is not None
+            and v.keyed
+            and v.role in (ir.VALUE, ir.INTERACTIVE)
+        ]
+
+
+class _Raw(namedtuple("_Raw", "prefix name text given")):
+    __slots__ = ()
+
+
+def _split(values: Sequence[tuple[str, str]]) -> list[_Raw]:
+    raws = []
+    for key, text in values:
+        prefix, dot, name = key.rpartition(".")
+        raws.append(_Raw(prefix if dot else None, name if dot else key, text, key))
+    return raws
+
+
+def _why_not_settable(slot: Slot, task: str) -> str:
+    if slot.fixed == "link":
+        return f"`{slot.name}` of `{task}` is fixed by the `needs` link that reaches it, so it can't be set from the command line"
+    if slot.fixed:
+        return f"`{slot.name}` of `{task}` is fixed by `bind`, so it can't be set from the command line"
+    if slot.role == ir.NEEDS:
+        return f"`{slot.name}` of `{task}` is a dependency, so it can't be set from the command line"
+    if slot.role == ir.OUT:
+        return f"`{slot.name}` of `{task}` is an output directory, so it can't be set from the command line"
+    if slot.role == ir.SCRATCH:
+        return f"`{slot.name}` of `{task}` is a scratch directory, so it can't be set from the command line"
+    return f"`{slot.name}` of `{task}` collects the arguments after `--`, so it can't be set with `key=value`"
+
+
+def _check_names(
+    requests: Sequence[Request], table: Mapping[int, list[Slot]], raws: list[_Raw]
+) -> None:
+    """Report the first `key=value` that no task in the invocation can take."""
+    for raw in raws:
+        if raw.prefix is None:
+            chosen = list(range(len(requests)))
+        else:
+            chosen = [i for i, r in enumerate(requests) if r.spec.name == raw.prefix]
+            if not chosen:
+                names = sorted({r.spec.name for r in requests})
+                close = types.closest(raw.prefix, names)
+                hint = f" Did you mean `{close[0]}`?" if close else ""
+                raise UsageError(
+                    f"nothing in this invocation is called `{raw.prefix}`, so `{raw.given}` has no task to go to.{hint}"
+                )
+        candidates = [(i, s) for i in chosen for s in table[i] if s.name == raw.name]
+        if any(s.settable for _, s in candidates):
+            continue
+        if candidates:
+            i, s = candidates[0]
+            raise UsageError(_why_not_settable(s, requests[i].spec.name))
+        settable = sorted({s.name for i in chosen for s in table[i] if s.settable})
+        close = types.closest(raw.name, settable)
+        if close:
+            raise UsageError(
+                f"nothing in this invocation takes `{raw.given}`. Did you mean `{close[0]}`?"
+            )
+        known = ", ".join(f"`{n}`" for n in settable) or "none"
+        raise UsageError(
+            f"nothing in this invocation takes `{raw.given}`\nthe parameters you can set are: {known}"
+        )
+
+
+def _suggest(text: str, choices: list[str]) -> str:
+    close = types.closest(text, choices)
+    if close:
+        return " Did you mean " + " or ".join(f"`{c}`" for c in close) + "?"
+    return ""
+
+
+def _convert_text(slot: Slot, text: str, base: str, task: str, cache: dict) -> Any:
+    """Convert `text` for `slot`: check it against the choices, read it with the type, and call the
+    `@parameter` function if there is one."""
+    shared = slot.shared
+    where = f"`{slot.name}` of `{task}`"
+    if shared is not None and shared.decl.choices is not None:
+        key = ("choices", id(shared))
+        if key not in cache:
+            cache[key] = shared.choices()
+        listed = cache[key]
+        if text not in listed:
+            raise UsageError(
+                f"`{text}` isn't a choice for {where}.{_suggest(text, listed)}\nchoices: {callbacks.show_choices(listed)}"
+            )
+    try:
+        typed = slot.converter.convert(text, base)
+    except ConvertError as e:
+        raise UsageError(
+            f"can't use `{text}` for {where}: {e.message}.{_suggest(text, e.choices) if e.choices else ''}"
+        ) from e
+    return typed
+
+
+def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:
+    """The value the task gets and its encoding, from the typed argument or value."""
+    typed = absolute(typed, directory)
+    shared = slot.shared
+    if shared is None:
+        return typed, encode_value(typed, directory)
+    try:
+        argument = encode(typed)
+    except NotEncodable as e:
+        raise UsageError(f"the argument of the `@parameter` `{slot.name}`: {e}") from e
+    key = ("param", id(shared), argument.data)
+    if key not in cache:
+        cache[key] = callbacks.call_parameter(
+            shared.decl.fn, typed, shared.directory, slot.name
+        )
+    return cache[key], encode_param(shared.owner, slot.name, argument)
+
+
+def resolve(
+    requests: Sequence[Request],
+    values: Sequence[tuple[str, str]],
+    passthrough: Sequence[str],
+    cwd: str,
+    *,
+    allow_missing: bool = False,
+    warn: Callable[[str], None] | None = None,
+) -> list[Resolved]:
+    """Resolve the values of every requested task.
+
+    `values` are the `key=value` pairs of the command line, `passthrough` is what follows `--`, and `cwd`
+    is the directory `zest` was run from, which relative `Path` values are taken against. With
+    `allow_missing`, a required parameter without a value is reported as such instead of raising. `warn`
+    receives warnings, such as two Zestfiles defining a `@parameter` of one name differently.
+
+    Raises `UsageError` for an unknown name, an unused prefix, a value for a parameter that can't take one,
+    a value that can't be converted, a failing `@parameter` function, a missing required value, and
+    arguments after `--` that no task takes.
+    """
+    table = {i: slots(r.loaded, r.decl, r.fixed) for i, r in enumerate(requests)}
+    raws = _split(values)
+    _check_names(requests, table, raws)
+    if warn is not None:
+        _warn_conflicts(requests, warn)
+    if passthrough and not any(s.role == ir.ARGS for i in table for s in table[i]):
+        raise UsageError(
+            "nothing in this invocation takes arguments after `--`\nadd a `*args` parameter to a task that should take them"
+        )
+    cache: dict = {}
+    resolved = []
+    for index, request in enumerate(requests):
+        directory = request.loaded.directory
+        task = request.spec.name
+        found: list[Value] = []
+        arg_values: list[Any] = []
+        arg_texts: list[str] = []
+        for slot in table[index]:
+            if slot.role in (ir.NEEDS, ir.SCRATCH):
+                found.append(
+                    Value(
+                        slot.name, slot.role, MISSING, None, None, DEFAULT, slot.keyed
+                    )
+                )
+                continue
+            if slot.role == ir.OUT:
+                found.append(
+                    Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False)
+                )
+                continue
+            if slot.role == ir.ARGS:
+                for text in passthrough:
+                    arg_values.append(_convert_text(slot, text, cwd, task, cache))
+                    arg_texts.append(text)
+                found.append(
+                    Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False)
+                )
+                continue
+            raw = _pick(raws, task, slot.name) if slot.settable else None
+            if raw is not None:
+                typed = _convert_text(slot, raw.text, cwd, task, cache)
+                value, encoded = _finish(slot, typed, directory, cache)
+                found.append(
+                    Value(
+                        slot.name,
+                        slot.role,
+                        value,
+                        encoded,
+                        raw.text,
+                        COMMAND_LINE,
+                        slot.keyed,
+                    )
+                )
+            elif slot.default is MISSING:
+                if not allow_missing:
+                    raise UsageError(_missing(slot, task))
+                found.append(
+                    Value(
+                        slot.name, slot.role, MISSING, None, None, REQUIRED, slot.keyed
+                    )
+                )
+            else:
+                origin = (
+                    (LINKED if slot.fixed == "link" else BOUND)
+                    if slot.fixed
+                    else DEFAULT
+                )
+                value, encoded = _finish(slot, slot.default, directory, cache)
+                if (
+                    slot.shared is None
+                    and not slot.fixed
+                    and encoded.tag.startswith("unencodable:")
+                ):
+                    value = (
+                        MISSING  # the task takes this default from its own signature
+                    )
+                found.append(
+                    Value(
+                        slot.name, slot.role, value, encoded, None, origin, slot.keyed
+                    )
+                )
+        resolved.append(
+            Resolved(
+                request,
+                tuple(found),
+                tuple(arg_values),
+                tuple(arg_texts),
+                tuple(table[index]),
+            )
+        )
+    return resolved
+
+
+def _pick(raws: list[_Raw], task: str, name: str) -> _Raw | None:
+    """The command-line value for a parameter: a prefixed one for the task beats an unprefixed one, and a
+    later one beats an earlier."""
+    chosen = None
+    for raw in raws:
+        if raw.name == name and raw.prefix == task:
+            chosen = raw
+    if chosen is not None:
+        return chosen
+    for raw in raws:
+        if raw.name == name and raw.prefix is None:
+            chosen = raw
+    return chosen
+
+
+def _missing(slot: Slot, task: str) -> str:
+    shown = (
+        slot.shared.converter.shown()
+        if slot.shared is not None
+        else slot.converter.shown()
+    )
+    listed = (
+        slot.shared.choices() if slot.shared is not None else slot.converter.choices()
+    )
+    extra = f"\nchoices: {callbacks.show_choices(listed)}" if listed else ""
+    return f"`{task}` needs a value for `{slot.name}`. Pass it as `{slot.name}={shown}`{extra}"
+
+
+def _warn_conflicts(requests: Sequence[Request], warn: Callable[[str], None]) -> None:
+    """Warn about a `@parameter` that two Zestfiles of the invocation define with different types."""
+    seen: dict[str, dict[str, tuple[str, str]]] = {}
+    for request in requests:
+        for name in request.loaded.parameters:
+            defined = definition(request.loaded, name)
+            assert defined is not None
+            seen.setdefault(name, {}).setdefault(
+                request.loaded.path, (defined.describe(), request.loaded.path)
+            )
+    for name, where in seen.items():
+        if len({described for described, _ in where.values()}) > 1:
+            lines = "\n".join(
+                f"  {path}: {described}" for described, path in where.values()
+            )
+            warn(
+                f"`{name}` is defined with different types in the Zestfiles of this invocation\n{lines}"
+            )
+
+
+class Row(namedtuple("Row", "name shown doc status")):
+    """One parameter as `--help` and the task list show it: the name, the type or choices, the
+    description, and where the value comes from."""
+
+    __slots__ = ()
+
+
+def _first_line(doc: str | None) -> str:
+    for line in (doc or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _shown(slot: Slot, listed: list[str] | None = None, known: bool = False) -> str:
+    """The type of a slot as `<int>`, or its choices as `a|b|c`. `listed` is the slot's choices when the
+    caller has them already (`known`)."""
+    source = slot.shared if slot.shared is not None else None
+    if not known:
+        listed = source.choices() if source is not None else slot.converter.choices()
+    if listed:
+        return callbacks.show_choices(listed)
+    return (source.converter if source is not None else slot.converter).shown()
+
+
+def _status(value: Value) -> str:
+    text = value.encoded.text if value.encoded is not None else ""
+    if value.origin == REQUIRED:
+        return "required"
+    if value.origin == DEFAULT:
+        return f"default {text}"
+    if value.origin == BOUND:
+        return f"fixed by bind: {text}"
+    if value.origin == LINKED:
+        return f"fixed by the task that needs it: {text}"
+    return f"from {value.origin}: {text}"
+
+
+def help_rows(resolved: Resolved) -> list[Row]:
+    """A row for each parameter of a task that a command-line value can reach, in definition order."""
+    rows = []
+    for slot, value in zip(resolved.slots, resolved.values, strict=True):
+        if slot.role not in (ir.VALUE, ir.INTERACTIVE):
+            continue
+        doc = (
+            _first_line(slot.shared.decl.fn.__doc__ or slot.shared.decl.__doc__)
+            if slot.shared
+            else ""
+        )
+        rows.append(Row(slot.name, _shown(slot), doc, _status(value)))
+    return rows
+
+
+def shared_rows(loaded: LoadedZestfile) -> list[Row]:
+    """A row for each `@parameter` the Zestfile defines, with its default."""
+    rows = []
+    for name in loaded.parameters:
+        defined = definition(loaded, name)
+        assert defined is not None
+        choices = defined.choices()
+        shown = (
+            callbacks.show_choices(choices) if choices else defined.converter.shown()
+        )
+        if defined.default is MISSING:
+            status = "required"
+        else:
+            status = f"default {encode_value(defined.default, loaded.directory).text}"
+        rows.append(Row(name, shown, _first_line(defined.decl.fn.__doc__), status))
+    return rows
+
+
+def args_names(resolved: Resolved) -> list[str]:
+    """The names of the `*args` parameters of a task."""
+    return [s.name for s in resolved.slots if s.role == ir.ARGS]
+
+
+def reconvert(
+    loaded: LoadedZestfile,
+    decl: TaskDecl,
+    name: str,
+    text: str | None,
+    base: str,
+    link_fixed: Mapping[str, Any] | None = None,
+) -> Any:
+    """Convert one value again, in a worker, for a value that couldn't be pickled.
+
+    `text` is the command-line text, or None to use the parameter's default. `link_fixed` holds the
+    values the `needs` link fixed, so the slots are the ones the invoker used.
+    """
+    slot = next(s for s in slots(loaded, decl, link_fixed) if s.name == name)
+    typed = (
+        slot.default if text is None else _convert_text(slot, text, base, decl.name, {})
+    )
+    value, _ = _finish(slot, typed, loaded.directory, {})
+    return value
+
+
+class Completable(namedtuple("Completable", "name choices is_path shown")):
+    """A parameter a command-line value can reach, as completion sees it."""
+
+    __slots__ = ()
+
+
+def completable(
+    loaded: LoadedZestfile,
+    decl: TaskDecl,
+    link_fixed: Mapping[str, Any] | None = None,
+) -> list[Completable]:
+    """The parameters of a task that `key=value` can set, with their choices. Parameters fixed by `bind`
+    or by the `needs` link that reaches the task are left out."""
+    found = []
+    for slot in slots(loaded, decl, link_fixed):
+        if not slot.settable:
+            continue
+        source = slot.shared
+        listed = source.choices() if source is not None else slot.converter.choices()
+        is_path = _is_path(slot.converter)
+        found.append(
+            Completable(slot.name, listed, is_path, _shown(slot, listed, True))
+        )
+    return found
+
+
+def _is_path(converter: Converter) -> bool:
+    if isinstance(converter, types.PathType):
+        return True
+    if isinstance(converter, types.ListType):
+        return _is_path(converter.item)
+    if isinstance(converter, types.UnionType):
+        return any(_is_path(m) for m in converter.members)
+    return False
+
+
+def reads_back(resolved: Resolved, value: Value, cwd: str) -> bool:
+    """Whether the display text of `value` read from the command line gives the same value again.
+
+    A `@parameter` isn't called: its argument is compared.
+    """
+    slot = next(s for s in resolved.slots if s.name == value.name)
+    if value.encoded is None:
+        return False
+    directory = resolved.request.loaded.directory
+    try:
+        typed = _convert_text(
+            slot, value.encoded.text, cwd, resolved.request.spec.name, {}
+        )
+        argument = encode(absolute(typed, directory))
+        again = (
+            argument
+            if slot.shared is None
+            else encode_param(slot.shared.owner, slot.name, argument)
+        )
+    except UsageError, NotEncodable:
+        return False
+    return again.data == value.encoded.data

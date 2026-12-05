@@ -11,9 +11,22 @@ from zest.frontend.declarations import (
     TaskFailed,
     Unkeyed,
     hidden,
+    needs,
+    parameter,
 )
 
-__all__ = ["Interactive", "Out", "Scratch", "TaskFailed", "Unkeyed", "__version__", "hidden", "sh"]
+__all__ = [
+    "Interactive",
+    "Out",
+    "Scratch",
+    "TaskFailed",
+    "Unkeyed",
+    "__version__",
+    "hidden",
+    "needs",
+    "parameter",
+    "sh",
+]
 
 
 def __getattr__(name: str):

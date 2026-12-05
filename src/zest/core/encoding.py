@@ -1,0 +1,119 @@
+"""Canonical encoding of parameter values (architecture.md §3).
+
+The core receives every value as an `Encoded`: a tag, canonical bytes and a display text. Equal values give
+equal bytes, in any process and under any `PYTHONHASHSEED`, and values of different types give different
+bytes: `1`, `1.0`, `True`, `"1"` and `Path("1")` are all distinct.
+
+The bytes are tagged and length-prefixed. Integers are decimal, floats use `float.hex`, strings are UTF-8,
+a `Path` is absolute and has its own tag, lists and tuples keep their order, dicts and sets are sorted by
+the encodings of their keys or elements, and an `Enum` is its class and member name.
+"""
+
+import enum
+import os
+from collections import namedtuple
+from pathlib import PurePath
+
+from zest.core.errors import UsageError
+
+
+class Encoded(namedtuple("Encoded", "tag data text")):
+    """A value as plain data.
+
+    `tag` names the kind of value (`"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`,
+    `"tuple"`, `"dict"`, `"set"`, `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`). `data` is the
+    canonical bytes, tag included, so equal bytes mean equal values. `text` is the display form that
+    templates, `--help`, `--where` and rerun commands show.
+    """
+
+    __slots__ = ()
+
+
+class NotEncodable(UsageError):
+    """A value has a type that has no canonical encoding."""
+
+
+def _frame(tag: str, payload: bytes) -> bytes:
+    name = tag.encode()
+    return (
+        len(name).to_bytes(4, "big") + name + len(payload).to_bytes(8, "big") + payload
+    )
+
+
+def _make(tag: str, payload: bytes, text: str) -> Encoded:
+    return Encoded(tag, _frame(tag, payload), text)
+
+
+def _items(encoded: list[Encoded]) -> bytes:
+    return len(encoded).to_bytes(8, "big") + b"".join(e.data for e in encoded)
+
+
+def _quote(e: Encoded) -> str:
+    return repr(e.text) if e.tag == "str" else e.text
+
+
+def encode(value: object) -> Encoded:
+    """The canonical encoding of `value`.
+
+    Supported: `None`, `bool`, `int`, `float`, `str`, absolute `PurePath`s, `Enum` members, and lists,
+    tuples, dicts and sets of those. Raises `NotEncodable` for any other type, and for a relative path.
+    """
+    if value is None:
+        return _make("none", b"", "none")
+    if isinstance(value, enum.Enum):
+        cls = type(value)
+        return _make(
+            f"enum:{cls.__module__}.{cls.__qualname__}", value.name.encode(), value.name
+        )
+    if isinstance(value, bool):
+        return _make("bool", b"1" if value else b"0", "true" if value else "false")
+    if isinstance(value, int):
+        return _make("int", str(int(value)).encode(), str(int(value)))
+    if isinstance(value, float):
+        return _make("float", float(value).hex().encode(), repr(float(value)))
+    if isinstance(value, str):
+        return _make("str", value.encode("utf-8", "surrogateescape"), value)
+    if isinstance(value, PurePath):
+        text = os.fspath(value)
+        if not os.path.isabs(text):
+            raise NotEncodable(
+                f"the path `{text}` isn't absolute, so it can't be part of a cache key"
+            )
+        return _make("path", text.encode("utf-8", "surrogateescape"), text)
+    if isinstance(value, (list, tuple)):
+        parts = [encode(v) for v in value]
+        tag = "list" if isinstance(value, list) else "tuple"
+        return _make(tag, _items(parts), ",".join(p.text for p in parts))
+    if isinstance(value, (set, frozenset)):
+        parts = sorted((encode(v) for v in value), key=lambda e: e.data)
+        return _make(
+            "set", _items(parts), "{" + ", ".join(_quote(p) for p in parts) + "}"
+        )
+    if isinstance(value, dict):
+        pairs = sorted(
+            ((encode(k), encode(v)) for k, v in value.items()),
+            key=lambda kv: kv[0].data,
+        )
+        flat = [part for pair in pairs for part in pair]
+        shown = ", ".join(f"{_quote(k)}: {_quote(v)}" for k, v in pairs)
+        return _make("dict", _items(flat), "{" + shown + "}")
+    raise NotEncodable(
+        f"a value of type `{type(value).__name__}` can't be part of a cache key. "
+        "Use a str, number, bool, Path, Enum or a list, tuple, dict or set of those, or define a `@parameter`"
+    )
+
+
+def param_tag(owner: str, name: str) -> str:
+    """The tag of the value of the `@parameter` called `name` in the Zestfile module `owner`."""
+    return f"param:{owner}::{name}"
+
+
+def encode_param(owner: str, name: str, argument: Encoded) -> Encoded:
+    """The encoding of a `@parameter` value: the argument its function takes, under the parameter's tag."""
+    tag = param_tag(owner, name)
+    return Encoded(tag, _frame(tag, argument.data), argument.text)
+
+
+def unencodable(type_name: str) -> Encoded:
+    """A stand-in for a default value that has no canonical encoding. Its data is empty."""
+    return Encoded(f"unencodable:{type_name}", b"", f"<{type_name}>")

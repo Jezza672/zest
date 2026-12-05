@@ -54,11 +54,18 @@ class TaskRef(NamedTuple):
 
 
 class WorkItem(NamedTuple):
+    """One run. `values` are `(name, pickled value, None)` for a converted value, or `(name, None, (text, base, pickled fixed values))`
+    for a value that couldn't be pickled and is converted again by the worker, with the values its `needs` link fixed. A dependency's result is also an entry, `(name, pickled result, None)`. `args` are the pickled
+    pass-through arguments and `outs` the `(name, absolute path)` of each output directory."""
+
     invocation: str
     run: str
     task: TaskRef
     log: str  # absolute path of the run's live log
     interactive: bool = False
+    values: tuple = ()
+    args: tuple = ()
+    outs: tuple = ()
 
 
 class ErrorInfo(NamedTuple):

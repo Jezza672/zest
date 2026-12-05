@@ -198,7 +198,7 @@ class Project:
         if not self.events_file.exists():
             return []
         events = [json.loads(line) for line in self.events_file.read_text().splitlines() if line]
-        return events if name is None else [e for e in events if e["name"] == name]
+        return events if name is None else [e for e in events if e["event"] == name]
 
     def count(self, name: str) -> int:
         """How many times an event called `name` was recorded, e.g. how many times a task body ran."""

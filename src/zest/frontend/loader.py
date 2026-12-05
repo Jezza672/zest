@@ -4,16 +4,19 @@ import os
 
 from zest.core.errors import UsageError
 from zest.frontend import importhook, ownership
-from zest.frontend.declarations import TaskDecl
+from zest.frontend.declarations import ParameterDecl, TaskDecl
 
 
 class LoadedZestfile:
-    """One executed Zestfile: its module, its digest and the tasks it owns, in definition order."""
+    """One executed Zestfile: its module, its digest, the tasks it owns in definition order and its shared
+    parameters by name."""
 
-    __slots__ = ("digest", "module", "module_name", "path", "source", "tasks")
+    __slots__ = ("digest", "directory", "module", "module_name", "parameters", "path", "source", "tasks")
 
-    def __init__(self, path, module, digest, source, tasks):
+    def __init__(self, path, module, digest, source, tasks, parameters=None):
         self.path = path
+        self.directory = os.path.dirname(path)
+        self.parameters: dict[str, ParameterDecl] = parameters or {}
         self.module = module
         self.module_name = module.__name__
         self.digest = digest
@@ -30,6 +33,19 @@ def collect(module) -> dict[str, TaskDecl]:
         if isinstance(value, TaskDecl) and value.owner == module.__name__ and name not in tasks:
             tasks[name] = value
     return tasks
+
+
+def collect_parameters(module) -> dict[str, ParameterDecl]:
+    """The `@parameter` definitions a module owns, by the name of their function."""
+    found = {}
+    for value in list(vars(module).values()):
+        if (
+            isinstance(value, ParameterDecl)
+            and value.owner == module.__name__
+            and value.name not in found
+        ):
+            found[value.name] = value
+    return found
 
 
 def load(root: str, zestfile: str) -> LoadedZestfile:
@@ -57,7 +73,9 @@ def _execute(root: str, zestfile: str, found) -> LoadedZestfile:
         raise
     except Exception as e:
         raise UsageError(_load_failure(zestfile, e)) from e
-    return LoadedZestfile(zestfile, module, found.digest, found.source, collect(module))
+    return LoadedZestfile(
+        zestfile, module, found.digest, found.source, collect(module), collect_parameters(module)
+    )
 
 
 def _load_failure(zestfile: str, error: Exception) -> str:

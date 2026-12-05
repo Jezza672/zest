@@ -12,17 +12,27 @@ import uuid
 from pathlib import Path
 
 
-def record(name: str, **data) -> None:
+def record(event: str, /, **data) -> None:
     """Append an event to the test's event log.
 
     Call it in a task body to prove the body really ran: a task restored from
     the cache doesn't run its body, so it records nothing.
+
+    The event's own name is stored under "event". A `name` keyword is data
+    and is stored under "name"; without one, "name" repeats the event name.
     """
     path = os.environ.get("ZEST_TEST_EVENTS")
     if not path:
         raise RuntimeError("ZEST_TEST_EVENTS isn't set; the task's environment was not inherited")
-    event = {"name": name, "time": time.time(), "pid": os.getpid(), "cwd": os.getcwd(), **data}
-    line = (json.dumps(event, default=str) + "\n").encode()
+    entry = {
+        "event": event,
+        "name": event,
+        "time": time.time(),
+        "pid": os.getpid(),
+        "cwd": os.getcwd(),
+        **data,
+    }
+    line = (json.dumps(entry, default=str) + "\n").encode()
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
         os.write(fd, line)
