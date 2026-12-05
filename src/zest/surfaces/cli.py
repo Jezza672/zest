@@ -7,7 +7,7 @@ import sys
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
-    "plan", "why", "log", "what", "rerun", "jobs", "on", "preset", "force", "cache", "clear",
+    "why", "log", "what", "rerun", "jobs", "on", "preset", "force", "cache", "clear",
     "completions",
 )
 
@@ -82,19 +82,30 @@ def _answer(inv, args, console, reports) -> int:
     from zest.core.errors import UsageError
     from zest.session import fastpath
 
+    if args.flag("plan"):
+        console.text(reports.plan(inv.plan()))
+        return 0
     if args.flag("where") and not args.tasks:
         raise UsageError("`--where` needs a task: `zest <task> --where`")
-    if args.flag("where") or args.flag("help"):
+    if args.flag("where"):
+        _, graph, _ = inv.expand_graph()
+        for rid in graph.requested:
+            console.text(inv.run_location(graph, rid) + "\n")
+        return 0
+    if args.flag("help"):
         plan = inv.expand([spec for _, spec in inv.wanted()])
-        resolved = inv.resolve(plan, allow_missing=bool(args.flag("help")))
+        resolved = inv.resolve(plan, allow_missing=True)
+        try:
+            _, graph, _ = inv.expand_graph()
+        except UsageError:
+            graph = None  # a value is missing, so the output locations aren't known yet
         for index in dict.fromkeys(plan.roots):
-            if args.flag("where"):
-                console.text(inv.location(resolved[index]) + "\n")
-            else:
-                h = fastpath.task_help(inv, plan, resolved, index)
-                console.text(
-                    reports.task_help(h.name, h.doc, h.rows, h.outputs, h.args, h.needs)
-                )
+            spec = plan.requests[index].spec
+            locations = inv.locations_of(graph, spec) if graph is not None else []
+            h = fastpath.task_help(inv, plan, resolved, index, locations)
+            console.text(
+                reports.task_help(h.name, h.doc, h.rows, h.outputs, h.args, h.needs)
+            )
         return 0
     rows, parameters = fastpath.task_list(inv.default_specs(), bool(args.flag("all"))), fastpath.shared_parameters(inv)
     console.text(reports.task_list(rows, parameters))

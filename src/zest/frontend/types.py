@@ -121,6 +121,27 @@ _TRUE = ("true", "yes", "on", "1")
 _FALSE = ("false", "no", "off", "0")
 
 
+class AutoType(Converter):
+    """Reads a number as a number and anything else as text. It is the type of a parameter that only a
+    function given to `each` declares, without an annotation or a default."""
+
+    __slots__ = ()
+
+    def __init__(self):
+        super().__init__("auto")
+
+    def convert(self, text: str, base: str) -> Any:
+        for member in (IntType(), FloatType()):
+            try:
+                return member.convert(text, base)
+            except ConvertError:
+                continue
+        return text
+
+    def shown(self) -> str:
+        return "<value>"
+
+
 class BoolType(Converter):
     __slots__ = ()
 
@@ -421,12 +442,14 @@ def classify(fn: types.FunctionType) -> list[Info]:
 
     A parameter whose default is `needs(...)` is a dependency; one annotated `Out` or `Scratch` is an
     output; `Interactive` reads as a `bool`; `*args` collects the arguments after `--`. Without an
-    annotation the type is taken from the default, and is `str` when there is none.
+    annotation the type is taken from the default, and is `str` when there is none. A default of
+    `each(...)` makes the parameter sweep: it has no default value of its own.
     """
     namespace = fn.__globals__
     infos = []
     for p in read_parameters(fn):
         hint = evaluate(p.hint, namespace)
+        default = MISSING if isinstance(p.default, declarations.EachDecl) else p.default
         keyed = True
         role = ir.VALUE
         template = None
@@ -450,13 +473,13 @@ def classify(fn: types.FunctionType) -> list[Info]:
             role = ir.INTERACTIVE
             hint = bool
         converter = (
-            inferred(p.default)
+            inferred(default)
             if hint is MISSING or isinstance(hint, declarations._Marker)
             else None
         )
         if converter is None:
             converter = converter_for(hint, namespace)
-        infos.append(Info(p.name, role, converter, p.default, keyed, p.kind, template))
+        infos.append(Info(p.name, role, converter, default, keyed, p.kind, template))
     return infos
 
 

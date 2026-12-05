@@ -9,7 +9,7 @@ import sys
 
 from zest.exec import procs, protocol
 from zest.exec.executors.base import End, Handle
-from zest.exec.protocol import FAILED, ResultEnvelope, WorkItem
+from zest.exec.protocol import WorkItem
 from zest.state.layout import Layout
 
 _ERR_TAIL = 4000  # bytes of a dead worker's stderr that go into the failure message
@@ -188,12 +188,3 @@ def _stderr_tail(path: str) -> str:
             return f.read().decode(errors="replace").strip()
     except OSError:
         return ""
-
-
-def failed_envelope(item: WorkItem, message: str) -> ResultEnvelope:
-    """The result for an item whose worker died before it could report."""
-    return ResultEnvelope(
-        run=item.run,
-        status=FAILED,
-        error=protocol.ErrorInfo("WorkerDied", message, "", True),
-    )

@@ -6,11 +6,13 @@ reporting the result.
 
 import os
 import pickle
+import shutil
+import tempfile
 import time
 
 from zest.exec import capture
 from zest.exec.protocol import FAILED, OK, ErrorInfo, ResultEnvelope, WorkItem
-from zest.frontend import loader
+from zest.frontend import loader, points
 from zest.frontend.declarations import TaskDecl, TaskFailed
 from zest.state import layout as state_layout
 
@@ -47,7 +49,13 @@ class Runtime:
         return self._locate(item)[1].fn
 
     def _call(self, item: WorkItem):
-        """Call the task with the values the invoker converted."""
+        """Call the task with the values the invoker converted and the results of its dependencies.
+
+        `inputs` maps a parameter to ("one", result) for a single dependency result, or to
+        ("many", fields, ((point, result), ...)) for a fan-out, whose mapping is made here so that its
+        keys are the named tuples of `frontend.points`. A result is None when the dependency returned
+        nothing that was kept, and is otherwise pickled.
+        """
         from pathlib import Path
 
         from zest.frontend import types, values
@@ -62,12 +70,33 @@ class Runtime:
                 given[name] = values.reconvert(
                     loaded, decl, name, text, base, pickle.loads(fixed)
                 )
+        for name, spec in (pickle.loads(item.inputs) if item.inputs else {}).items():
+            if spec[0] == "one":
+                given[name] = _unpickle(spec[1])
+            else:
+                _, fields, pairs = spec
+                key = points.key_class(tuple(fields))
+                given[name] = points.PointMap(
+                    {key(*point): _unpickle(result) for point, result in pairs}
+                )
         for name, path in item.outs:
             os.makedirs(path, exist_ok=True)
             given[name] = Path(path)
-        return types.call_task(
-            decl.fn, given, tuple(pickle.loads(a) for a in item.args)
-        )
+        code = decl.fn.__code__
+        accepted = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
+        given = {name: value for name, value in given.items() if name in accepted}
+        scratch = []
+        try:
+            for name in item.scratch:
+                directory = tempfile.mkdtemp(prefix="zest-scratch-")
+                scratch.append(directory)
+                given[name] = Path(directory)
+            return types.call_task(
+                decl.fn, given, tuple(pickle.loads(a) for a in item.args)
+            )
+        finally:
+            for directory in scratch:
+                shutil.rmtree(directory, ignore_errors=True)
 
     def run(self, item: WorkItem) -> ResultEnvelope:
         started = time.time()
@@ -110,6 +139,10 @@ class Runtime:
             started=started,
             duration=time.perf_counter() - t0,
         )
+
+
+def _unpickle(data: bytes | None):
+    return None if data is None else pickle.loads(data)
 
 
 def _traceback(error: BaseException) -> str:

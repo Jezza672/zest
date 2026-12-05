@@ -1,0 +1,313 @@
+"""The scheduler's handling of ordering, failures, `--keep-going` and deferred fan-outs, with a fake executor."""
+
+import pickle
+from typing import NamedTuple
+
+from zest.core import ir
+from zest.core.encoding import encode
+from zest.core.errors import UsageError
+from zest.core.expand import Expander
+from zest.core.ir import Each, Link, ParamSlot, TaskSpec
+from zest.exec import protocol, scheduler
+from zest.exec.executors.base import End, Handle
+from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
+
+
+def spec(name, params=(), links=(), kind=ir.TASK, flags=0):
+    return TaskSpec(
+        id=ir.task_id(name),
+        full_path=name,
+        locator=ir.Locator("/z", "m", name),
+        kind=kind,
+        flags=flags,
+        name=name,
+        params=tuple(params),
+        links=tuple(links),
+    )
+
+
+def needs(name):
+    return ParamSlot(name, ir.NEEDS, "", None, True, False)
+
+
+def value(name):
+    return ParamSlot(name, ir.VALUE, "", None, True, True)
+
+
+class Ask:
+    def convert(self, task, name, raw):
+        return encode(raw)
+
+    def each(self, callback, assignment):
+        return []
+
+
+class FakeExecutor:
+    """Runs nothing: `outcomes` maps a task name to the result it reports, or to an ErrorInfo for a failure."""
+
+    name = "fake"
+
+    def __init__(self, graph, table, outcomes):
+        self.graph = graph
+        self.table = table
+        self.outcomes = outcomes
+        self.started: list[str] = []
+        self._ended: list[End] = []
+
+    def start(self, item, amounts):
+        name = self.table[self.graph.runs[item.run].task].name
+        self.started.append(name)
+        outcome = self.outcomes.get(name)
+        if isinstance(outcome, ErrorInfo):
+            envelope = ResultEnvelope(item.run, protocol.FAILED, error=outcome)
+        else:
+            envelope = ResultEnvelope(
+                item.run, protocol.OK, value=pickle.dumps(outcome)
+            )
+        handle = Handle(len(self.started), item)
+        self._ended.append(End(handle, envelope))
+        return handle
+
+    def poll(self, timeout):
+        ended, self._ended = self._ended, []
+        return ended
+
+    def cancel(self, handle):
+        pass
+
+    def close(self):
+        pass
+
+
+class Hooks:
+    def __init__(self, graph, table):
+        self.graph = graph
+        self.table = table
+        self.failures: list[tuple[str, str]] = []
+
+    def item(self, run, results):
+        return WorkItem(
+            "i",
+            run,
+            protocol.TaskRef("", ir.Locator("", "", ""), ()),
+            "/nonexistent/log",
+        )
+
+    def fan_out(self, node, results):
+        values = {}
+        for param, producer in node.awaiting:
+            data = results[producer].value
+            try:
+                values[param] = [encode(v) for v in pickle.loads(data)]
+            except TypeError:
+                raise UsageError("not a list") from None
+        return values
+
+    def record(self, record):
+        pass
+
+    def failed(self, run, error):
+        self.failures.append(
+            (self.table[self.graph.runs[run].task].name, error.message)
+        )
+
+
+class Result(NamedTuple):
+    summary: object
+    executor: FakeExecutor
+    hooks: Hooks
+    graph: object
+    names: dict
+
+
+def schedule(specs, requested, outcomes, raw=None, keep_going=False):
+    table = {s.id: s for s in specs}
+    expander = Expander(table, raw or {}, Ask())
+    graph = expander([ir.task_id(r) for r in requested])
+    executor = FakeExecutor(graph, table, outcomes)
+    hooks = Hooks(graph, table)
+    sched = scheduler.Scheduler(graph, table, expander, executor, hooks, keep_going)
+    summary = sched.run()
+    names = {rid: table[run.task].name for rid, run in graph.runs.items()}
+    return Result(summary, executor, hooks, graph, names)
+
+
+def statuses(r):
+    out = {}
+    for rid, status in r.summary.status.items():
+        out.setdefault(r.names.get(rid) or r.graph.runs[rid].task, []).append(status)
+    return out
+
+
+BROKEN = ErrorInfo("TaskFailed", "the-broken-reason", "", True)
+
+
+def chain():
+    return [
+        spec("broken"),
+        spec("middle", [needs("x")], [Link("x", ir.task_id("broken"))]),
+        spec("final", [needs("y")], [Link("y", ir.task_id("middle"))]),
+        spec("independent"),
+    ]
+
+
+def test_runs_start_after_the_runs_they_depend_on():
+    r = schedule(chain(), ["final"], {})
+    assert r.executor.started == ["broken", "middle", "final"]
+    assert set(r.summary.status.values()) == {scheduler.DONE}
+
+
+def test_a_failure_stops_its_dependants_and_names_the_cause():
+    r = schedule(chain(), ["final"], {"broken": BROKEN})
+    assert r.executor.started == ["broken"]
+    assert r.hooks.failures == [("broken", "the-broken-reason")]
+    got = statuses(r)
+    assert got == {
+        "broken": [scheduler.FAILED],
+        "middle": [scheduler.NOT_RUN],
+        "final": [scheduler.NOT_RUN],
+    }
+    broken = next(k for k, n in r.names.items() if n == "broken")
+    assert set(r.summary.cause.values()) == {broken}
+
+
+def test_without_keep_going_nothing_new_starts_after_a_failure():
+    r = schedule(chain(), ["final", "independent"], {"broken": BROKEN})
+    assert r.executor.started == ["broken"]
+    assert statuses(r)["independent"] == [scheduler.PENDING]
+
+
+def test_keep_going_runs_independent_work_but_not_dependants():
+    r = schedule(chain(), ["final", "independent"], {"broken": BROKEN}, keep_going=True)
+    assert r.executor.started == ["broken", "independent"]
+    assert statuses(r)["independent"] == [scheduler.DONE]
+    assert statuses(r)["final"] == [scheduler.NOT_RUN]
+
+
+def test_keep_going_runs_the_other_points_of_a_fan_out_and_skips_the_summary():
+    sim = spec("sim", [value("seed")])
+    link = Link(
+        "runs",
+        sim.id,
+        each=(Each("seed", ir.EACH_LIST, tuple(encode(i) for i in range(5))),),
+    )
+    regress = spec("regress", [needs("runs")], [link])
+    r = schedule([sim, regress], ["regress"], {"sim": BROKEN}, keep_going=True)
+    assert r.executor.started.count("sim") == 5 and "regress" not in r.executor.started
+    assert len(r.hooks.failures) == 5
+    assert statuses(r)["regress"] == [scheduler.NOT_RUN]
+
+
+def deferred_specs():
+    props = spec("props")
+    prove = spec("prove", [value("prop")])
+    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    return [props, prove, spec("top", [needs("r")], [link])]
+
+
+def test_a_deferred_fan_out_expands_when_its_producer_finishes():
+    r = schedule(deferred_specs(), ["top"], {"props": ["p1", "p2", "p3"]})
+    assert r.executor.started == ["props", "prove", "prove", "prove", "top"]
+    assert set(r.summary.status.values()) == {scheduler.DONE}
+
+
+def test_an_empty_fan_out_runs_the_consumer():
+    r = schedule(deferred_specs(), ["top"], {"props": []})
+    assert r.executor.started == ["props", "top"]
+
+
+def test_a_failed_producer_of_a_deferred_fan_out_stops_the_consumer():
+    r = schedule(deferred_specs(), ["top"], {"props": BROKEN})
+    assert r.executor.started == ["props"]
+    assert statuses(r)["top"] == [scheduler.NOT_RUN]
+
+
+def test_a_failed_point_of_a_deferred_fan_out_stops_the_consumer():
+    r = schedule(
+        deferred_specs(),
+        ["top"],
+        {"props": ["a", "b"], "prove": BROKEN},
+        keep_going=True,
+    )
+    assert r.executor.started.count("prove") == 2 and "top" not in r.executor.started
+    assert statuses(r)["top"] == [scheduler.NOT_RUN]
+
+
+def test_a_result_that_isnt_a_list_fails_the_consumer_with_the_reason():
+    r = schedule(deferred_specs(), ["top"], {"props": 5})
+    assert r.hooks.failures == [("top", "not a list")]
+    assert statuses(r)["top"] == [scheduler.FAILED]
+
+
+def test_a_worker_that_dies_is_a_failure():
+    class Dying(FakeExecutor):
+        def start(self, item, amounts):
+            handle = Handle(1, item)
+            self._ended.append(End(handle, None, -9, "boom"))
+            return handle
+
+    table = {s.id: s for s in [spec("a")]}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id("a")])
+    hooks = Hooks(graph, table)
+    summary = scheduler.Scheduler(
+        graph, table, expander, Dying(graph, table, {}), hooks
+    ).run()
+    assert list(summary.status.values()) == [scheduler.FAILED]
+    assert "killed by signal 9" in hooks.failures[0][1]
+
+
+def test_a_run_whose_dependencies_are_already_done_starts_once():
+    props, props2, lib = spec("props"), spec("props2"), spec("lib")
+    check = spec("check", [value("x")])
+    prove = spec(
+        "prove",
+        [value("prop"), needs("l"), needs("c")],
+        [
+            Link("l", lib.id),
+            Link("c", check.id, each=(Each("x", ir.EACH_TASK, target=props2.id),)),
+        ],
+    )
+    summary = spec(
+        "summary",
+        [needs("p")],
+        [
+            Link(None, props2.id),
+            Link("p", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),)),
+        ],
+    )
+    outcomes = {"props": ["a", "b"], "props2": ["x1"]}
+    r = schedule([props, props2, lib, check, prove, summary], ["summary"], outcomes)
+    assert r.executor.started.count("prove") == 2
+    assert r.executor.started.count("check") == 1
+    assert r.executor.started[-1] == "summary"
+    assert set(r.summary.status.values()) == {scheduler.DONE}
+    assert all(
+        r.executor.started.index("lib") < i
+        for i, n in enumerate(r.executor.started)
+        if n == "prove"
+    )
+
+
+def test_a_new_point_that_shares_an_already_failed_run_leaves_the_consumer_not_run():
+    props = spec("props")
+    prove = spec("prove", [value("prop")])
+    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    top = spec(
+        "top",
+        [needs("r")],
+        [Link("early", prove.id, fixed=(("prop", encode("a")),)), link],
+    )
+    r = schedule(
+        [props, prove, top],
+        ["top", "prove"],
+        {"props": ["a", "b"], "prove": BROKEN},
+        raw={"prop": "a"},
+        keep_going=True,
+    )
+    failed = next(k for k, n in r.names.items() if n == "prove")
+    assert (
+        r.summary.status[next(k for k, n in r.names.items() if n == "top")]
+        == scheduler.NOT_RUN
+    )
+    assert r.summary.cause[next(k for k, n in r.names.items() if n == "top")] == failed

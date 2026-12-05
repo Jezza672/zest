@@ -36,9 +36,10 @@ class TaskHelp:
         self.needs = needs  # (dependency, what it depends on in turn), nearest first
 
 
-def task_help(inv, plan, resolved, index: int) -> TaskHelp:
+def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp:
     """The parameters of a task and of everything it depends on, each with the task it comes from and
-    where its value comes from, the pass-through arguments, the dependency chain and where outputs go."""
+    where its value comes from, the pass-through arguments, the dependency chain and where outputs go.
+    `locations` are the output directories of the task's runs, which are known when no value is missing."""
     from zest.core import ir
     from zest.frontend import values
 
@@ -65,7 +66,7 @@ def task_help(inv, plan, resolved, index: int) -> TaskHelp:
     ]
     outputs = []
     if any(s.role == ir.OUT for s in root.slots) and not root.missing():
-        outputs.append(inv.location(root))
+        outputs.extend(locations)
     needs = []
     for direct in dict.fromkeys(plan.after[index]):
         below = [resolved[i].request.spec.name for i in plan.closure(direct)[1:]]

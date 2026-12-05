@@ -55,8 +55,10 @@ class TaskRef(NamedTuple):
 
 class WorkItem(NamedTuple):
     """One run. `values` are `(name, pickled value, None)` for a converted value, or `(name, None, (text, base, pickled fixed values))`
-    for a value that couldn't be pickled and is converted again by the worker, with the values its `needs` link fixed. A dependency's result is also an entry, `(name, pickled result, None)`. `args` are the pickled
-    pass-through arguments and `outs` the `(name, absolute path)` of each output directory."""
+    for a value that couldn't be pickled and is converted again by the worker, with the values its `needs` link fixed.
+    `inputs` is a pickled dict from a parameter to the result of its dependency, or to the results of a fan-out (see
+    `Runtime`). `args` are the pickled pass-through arguments, `outs` the `(name, absolute path)` of each output
+    directory and `scratch` the names of the `Scratch` parameters."""
 
     invocation: str
     run: str
@@ -66,6 +68,8 @@ class WorkItem(NamedTuple):
     values: tuple = ()
     args: tuple = ()
     outs: tuple = ()
+    inputs: bytes = b""
+    scratch: tuple = ()
 
 
 class ErrorInfo(NamedTuple):

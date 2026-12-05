@@ -48,15 +48,30 @@ class Console:
             self.err.write(rest.rstrip("\n") + "\n")
         self.err.flush()
 
+    def _arrows(self, text: str) -> str:
+        """`text`, with the arrows of a failure chain spelled `->` when the terminal can't show them."""
+        try:
+            "\u2192".encode(getattr(self.err, "encoding", None) or "ascii")
+        except (UnicodeEncodeError, LookupError):
+            return text.replace("\u2192", "->")
+        return text
+
     def failure(self, name: str, error, rerun: str) -> None:
         """A task failed: its traceback, or only its message for `TaskFailed`, then the rerun command."""
         self.out.flush()
+        name = self._arrows(name)
         if error.traceback:
             self.err.write(error.traceback.rstrip("\n") + "\n")
             self.err.write(f"{name} failed\n")
         else:
             self.err.write(f"{name} failed: {error.message}\n")
         self.err.write(f"  rerun with: {rerun}\n")
+        self.err.flush()
+
+    def not_run(self, chain: str) -> None:
+        """A requested task couldn't run because something it depends on failed."""
+        self.out.flush()
+        self.err.write(f"{self._arrows(chain)} not run\n")
         self.err.flush()
 
     def text(self, text: str) -> None:

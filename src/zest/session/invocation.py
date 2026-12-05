@@ -7,12 +7,14 @@ from zest.core.errors import UsageError
 from zest.core.ir import TaskSpec
 
 if TYPE_CHECKING:
+    from zest.core.expand import Graph
     from zest.exec.executors.local import LocalExecutor
+    from zest.frontend.callbacks import Callbacks
     from zest.frontend.loader import LoadedZestfile
     from zest.state.layout import Layout
 
 # Flags that the command goes past step 4 for: a command that names tasks and asks for nothing else.
-_STOPS_AT_LOADING = ("help", "list", "version", "where")
+_STOPS_AT_LOADING = ("help", "list", "version", "where", "plan")
 
 
 def closure(after: list[list[int]], index: int) -> list[int]:
@@ -61,6 +63,7 @@ class Invocation:
         self._specs: dict[str, dict[str, TaskSpec]] = {}
         self._failed = False
         self._pickled: dict = {}  # encoded value -> pickled value, or None when it can't be pickled
+        self.callbacks: Callbacks | None = None
 
     # step 2
     def locate(self) -> None:
@@ -104,8 +107,10 @@ class Invocation:
     # step 3
     def load(self) -> None:
         from zest.frontend import loader, locate, lower
+        from zest.frontend.callbacks import Callbacks
 
         assert self.root is not None, "locate() runs before load()"
+        self.callbacks = Callbacks(self.cwd)
         paths = []
         if self.zestfile is not None:
             paths.append(self.zestfile)
@@ -117,7 +122,7 @@ class Invocation:
                 continue
             loaded = loader.load(self.root, path)
             self._loaded[path] = loaded
-            self._specs[path] = lower.lower(loaded)
+            self._specs[path] = lower.lower(loaded, self.callbacks)
 
     def nearest_loaded(self):
         """The loaded nearest Zestfile, or None."""
@@ -151,10 +156,13 @@ class Invocation:
         return found
 
     def expand(self, specs: list[TaskSpec]) -> Plan:
-        """The requested tasks and what they `needs`, each run once, dependencies before dependants."""
+        """The requested tasks and what they `needs`, each run once, dependencies before dependants.
+
+        This is the declared shape of the tasks, for `--help`: it doesn't sweep values or pick the branch of a
+        `choose`, so every branch is a dependency."""
         from zest.core.encoding import NotEncodable, encode
         from zest.frontend import types, values
-        from zest.frontend.declarations import Needs
+        from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, TaskDecl
 
         plan = Plan()
         index: dict = {}
@@ -185,18 +193,40 @@ class Invocation:
             loaded = self._loaded[spec.locator.zestfile]
             decl = loaded.tasks[spec.locator.name]
             links: dict[str, int] = {}
-            after = []
+            after: list[int] = []
+            declared: list[int] = []
+
+            def follow(link: Needs) -> list[int]:
+                """The runs a link depends on: its target or every branch of a choice, and the tasks `each`
+                takes its values from."""
+                target = link.target
+                targets = (
+                    list(target.branches.values())
+                    if isinstance(target, ChooseDecl)
+                    else [target]
+                )
+                plain = {
+                    k: v for k, v in link.fixed.items() if not isinstance(v, EachDecl)
+                }
+                found = [add(spec_of(t), plain) for t in targets]
+                found += [
+                    add(spec_of(v.arg), {})
+                    for v in link.fixed.values()
+                    if isinstance(v, EachDecl) and isinstance(v.arg, TaskDecl)
+                ]
+                return found
+
             for info in types.classify(decl.fn):
                 if isinstance(info.default, Needs):
-                    links[info.name] = add(
-                        spec_of(info.default.target), info.default.fixed
-                    )
+                    found = follow(info.default)
+                    links[info.name] = found[0]
+                    after.extend(found)
             for link in decl.links:
-                after.append(add(spec_of(link.target), link.fixed))
+                declared.extend(follow(link))
             visiting.discard(key)
             plan.requests.append(values.Request(spec, loaded, decl, fixed))
             plan.links.append(links)
-            plan.after.append(after + list(links.values()))
+            plan.after.append(declared + after)
             index[key] = len(plan.requests) - 1
             return index[key]
 
@@ -217,206 +247,199 @@ class Invocation:
             warn=self.console.warning,
         )
 
-    def location(self, resolved) -> str:
-        """The absolute output directory of a resolved run, from its parameter values alone."""
+    def all_specs(self) -> dict[str, TaskSpec]:
+        """Every loaded task spec, by key. A task's key is the id of the task its Zestfile binds to the spec's
+        name, which is the spec's `id` except for an alias made with `bind`."""
+        from zest.core import ir
+
+        return {
+            ir.spec_key(spec): spec
+            for specs in self._specs.values()
+            for spec in specs.values()
+        }
+
+    @staticmethod
+    def key_of(spec: TaskSpec) -> str:
+        """The key of a spec in the table `all_specs` returns."""
+        from zest.core import ir
+
+        return ir.spec_key(spec)
+
+    def expand_graph(self):
+        """Expand the requested tasks into a graph of runs (lifecycle step 5) and check it (step 7).
+
+        Returns the expander, the graph and the requested tasks as typed. Raises `UsageError` for a value
+        or a name that no task takes, and `CheckError` for a structural error in the graph.
+        """
+        from zest.core import ir
+        from zest.core.check import check
+        from zest.core.expand import Expander
+        from zest.frontend import values
+
+        assert self.callbacks is not None, "load() runs before expand_graph()"
+        wanted = self.wanted()
+        specs = self.all_specs()
+        expander = Expander(specs, dict(self.args.values), self.callbacks)
+        graph = expander([self.key_of(spec) for _, spec in wanted])
+        used = [specs[run.task] for run in graph.runs.values()]
+        if self.args.passthrough and not any(
+            s.role == ir.ARGS for spec in used for s in spec.params
+        ):
+            raise UsageError(
+                "nothing in this invocation takes arguments after `--`\n"
+                "add a `*args` parameter to a task that should take them"
+            )
+        errors = check(graph, specs)
+        if errors:
+            raise errors[0]
+        files = {
+            spec.locator.zestfile: self._loaded[spec.locator.zestfile] for spec in used
+        }
+        values.warn_conflicts(files.values(), self.console.warning)
+        return expander, graph, wanted
+
+    def run_location(self, graph: Graph, rid: str) -> str:
+        """The absolute output directory of a run, from its parameter values alone."""
         from zest.core import ir, locations
 
-        spec = resolved.request.spec
-        template = next((s.template for s in resolved.slots if s.role == ir.OUT), None)
+        run = graph.runs[rid]
+        spec = self.all_specs()[run.task]
+        directory = self._loaded[spec.locator.zestfile].directory
+        task = spec.full_path.rpartition(":")[2]
+        template = next(
+            (
+                s.default.text
+                for s in spec.params
+                if s.role == ir.OUT and s.default is not None
+            ),
+            None,
+        )
+        if template is None:
+            return locations.default_location(directory, task, run.location_hash)
         return locations.run_location(
-            resolved.request.loaded.directory,
-            spec.full_path.rpartition(":")[2],
-            template,
-            resolved.assignment(),
-            resolved.keyed(),
+            directory, task, template, dict(run.assignment), run.keyed
         )
 
-    # steps 5 to 8
+    def locations_of(self, graph: Graph, spec: TaskSpec) -> list[str]:
+        """The output directories of the requested runs of a task."""
+        key = self.key_of(spec)
+        return [
+            self.run_location(graph, r)
+            for r in graph.requested
+            if graph.runs[r].task == key
+        ]
+
+    def plan(self) -> list[tuple[str, str, str, str]]:
+        """What a run would do, as (task, number of runs or "?", outcome, reason) for each task."""
+        _, graph, _ = self.expand_graph()
+        return self._plan_rows(graph)
+
+    def _plan_rows(self, graph: Graph) -> list[tuple[str, str, str, str]]:
+        """(task, count, outcome, reason) for each task in the graph, in the order its first run is needed.
+
+        A fan-out that waits for a result is listed before the run that consumes it, with a count of "?".
+        """
+        from zest.core import decide
+
+        specs = self.all_specs()
+        order: dict[str, list] = {}
+        waiting: set[str] = set()
+        for rid in graph.order:
+            for edge in graph.edges.get(rid, ()):
+                if edge.node is not None:
+                    node = graph.deferred[edge.node]
+                    order.setdefault(node.task, [])
+                    waiting.add(node.task)
+            order.setdefault(graph.runs[rid].task, []).append(rid)
+        rows = []
+        for tid, runs in order.items():
+            spec = specs[tid]
+            pending = _pending_run(graph, runs)
+            facts = decide.Facts(
+                phase=decide.PLAN, kind=spec.kind, flags=spec.flags, pending=pending
+            )
+            decision = decide.decide(facts)
+            count = "?" if tid in waiting else str(len(runs))
+            rows.append(
+                (spec.name, count, decision.outcome, _reason(decision, graph, specs))
+            )
+        return rows
+
     def execute(self) -> int:
         from zest.core.errors import RunFailed
-        from zest.exec import protocol
-        from zest.exec.executors.local import failed_envelope
-        from zest.exec.follow import Follower
+        from zest.exec import scheduler
 
         assert self.executor is not None, "start() runs before execute()"
-        wanted = self.wanted()
-        plan = self.expand([spec for _, spec in wanted])
-        resolved = self.resolve(plan)
-        # Runs with the same id are one run: keep the first of each and point the rest at it.
-        first: dict[str, int] = {}
-        same = [
-            first.setdefault(run_id(r.request.spec, r), i)
-            for i, r in enumerate(resolved)
-        ]
-        links = [
-            {name: same[i] for name, i in plan.links[index].items()}
-            for index in range(len(resolved))
-        ]
-        after = [[same[i] for i in plan.after[index]] for index in range(len(resolved))]
-        typed_names = {
-            same[i]: typed for i, (typed, _) in zip(plan.roots, wanted, strict=True)
-        }
-        # everything that can be refused is refused before the first run starts
-        prepared = {i: self._prepare(r) for i, r in enumerate(resolved) if same[i] == i}
-        keep_going = bool(self.args.flag("keep_going"))
-        returned: dict[int, bytes | None] = {}
-        failed: set[int] = set()
-        for index, values in enumerate(resolved):
-            if same[index] != index:
-                continue
-            spec = values.request.spec
-            if any(i in failed for i in after[index]):
-                failed.add(index)
-                continue
-            needs = tuple((name, returned[i], None) for name, i in links[index].items())
-            item = self._item(spec, values, needs, prepared[index])
-            self.executor.start(item, {})
-            follower = Follower(item.log)
-            envelope = None
-            while envelope is None:
-                ends = self.executor.poll(0.05)
-                for record in follower.poll():
-                    self.console.record(record)
-                for end in ends:
-                    envelope = end.envelope or failed_envelope(
-                        item, _died(end.status, end.detail)
-                    )
-            for record in follower.poll():
-                self.console.record(record)
-            if envelope.status != protocol.OK:
-                self._failed = True
-                failed.add(index)
-                again = self._again(index, resolved, after, same, typed_names)
-                self.console.failure(spec.name, envelope.error, again)
-                if not keep_going:
-                    break
-            else:
-                returned[index] = envelope.value
+        expander, graph, wanted = self.expand_graph()
+        typed = {self.key_of(spec): text for text, spec in wanted}
+        hooks = _Hooks(self, graph, typed)
+        hooks.prepare()
+        sched = scheduler.Scheduler(
+            graph,
+            self.all_specs(),
+            expander,
+            self.executor,
+            hooks,
+            keep_going=bool(self.args.flag("keep_going")),
+        )
+        sched.run()
         return RunFailed.exit_code if self._failed else 0
 
-    def _again(self, index, resolved, after, same, typed_names) -> str:
-        """The command that reruns the failed run `index`: the task as typed for a requested task, else the
-        task itself with its values. When a value fixed by a link can't be written on the command line, the
-        command is the one for the task that links it."""
-        from zest.core import ir
-        from zest.frontend import values
+    def loaded(self, zestfile: str) -> LoadedZestfile:
+        """The loaded form of a Zestfile that was loaded."""
+        return self._loaded[zestfile]
 
-        if index in typed_names:
-            runs = [resolved[i] for i in closure(after, index)]
-            return self._rerun(typed_names[index], runs)
-        run = resolved[index]
-        for value, slot in zip(run.values, run.slots, strict=True):
-            if (
-                value.origin == values.LINKED
-                and slot.role in (ir.VALUE, ir.INTERACTIVE)
-                and not values.reads_back(run, value, self.cwd)
-            ):
-                parent = next(
-                    j
-                    for j in range(len(resolved))
-                    if same[j] == j and index in after[j]
-                )
-                return self._again(parent, resolved, after, same, typed_names)
-        return self._rerun_run(run)
+    def mark_failed(self) -> None:
+        """Record that a task failed, so the invocation exits with the failure code."""
+        self._failed = True
 
-    def _rerun(self, typed: str, runs: list | None = None) -> str:
-        """The command that runs a requested task again: the task as it was typed, the -C directory if given,
-        and the `key=value` pairs and `--` arguments that some run it needs takes."""
+    def rerun_command(
+        self, typed: str, given: tuple[str, ...] = (), passthrough: bool = False
+    ) -> str:
+        """The command that runs the task again: the task as it was typed, the -C directory if given, the
+        `key=value` pairs, and the arguments after `--` when `passthrough`."""
         import shlex
 
-        from zest.core import ir
-        from zest.frontend import values
-
-        runs = runs or []
         directory = self.args.flag("directory")
-        prefix = f"-C {shlex.quote(directory)} " if directory else ""
+        parts = ["zest"]
+        if directory:
+            parts.append(f"-C {shlex.quote(directory)}")
+        parts.append(shlex.quote(typed))
+        parts.extend(shlex.quote(g) for g in given)
+        if passthrough and self.args.passthrough:
+            parts.append("--")
+            parts.extend(shlex.quote(a) for a in self.args.passthrough)
+        return " ".join(parts)
 
-        def taken(key: str, text: str) -> bool:
-            owner, dot, name = key.rpartition(".")
-            return any(
-                v.name == name
-                and v.origin == values.COMMAND_LINE
-                and v.raw == text
-                and (not dot or run.request.spec.name == owner)
-                for run in runs
-                for v in run.values
-            )
+    _rerun = rerun_command
 
-        given = [
-            shlex.quote(f"{key}={text}")
-            for key, text in self.args.values
-            if taken(key, text)
-        ]
-        if self.args.passthrough and any(
-            s.role == ir.ARGS for run in runs for s in run.slots
-        ):
-            given.append("--")
-            given.extend(shlex.quote(a) for a in self.args.passthrough)
-        return " ".join(
-            ["zest", *([prefix.strip()] if prefix else []), shlex.quote(typed), *given]
-        )
+    def typed_name(self, spec: TaskSpec) -> str:
+        """How to name a task on the command line: by name in the nearest Zestfile, else with its directory."""
+        if spec.locator.zestfile == self.zestfile:
+            return spec.name
+        directory = os.path.relpath(os.path.dirname(spec.locator.zestfile), self.cwd)
+        return f"{directory}:{spec.name}"
 
-    def _rerun_run(self, resolved) -> str:
-        """The command that runs one task again with the values it received from the command line or from
-        the link that reached it."""
-        import shlex
+    def pickled(self, value, encoded) -> bytes | None:
+        """The pickled form of a converted value, made once per invocation for equal values (J16), or None when
+        it can't be pickled."""
+        import pickle
 
-        from zest.core import ir
-        from zest.frontend import values
+        from zest.frontend.types import MISSING
 
-        given = [
-            shlex.quote(
-                f"{v.name}={v.raw if v.origin == values.COMMAND_LINE else v.encoded.text}"
-            )
-            for v in resolved.values
-            if v.encoded is not None
-            and v.role in (ir.VALUE, ir.INTERACTIVE)
-            and v.origin in (values.COMMAND_LINE, values.LINKED)
-        ]
-        directory = self.args.flag("directory")
-        prefix = [f"-C {shlex.quote(directory)}"] if directory else []
-        name = shlex.quote(resolved.request.spec.name)
-        return " ".join(["zest", *prefix, name, *given])
-
-    def _prepare(self, resolved) -> tuple:
-        """The converted values, pass-through arguments and output directories of a run, which are what the
-        invoker can refuse before anything starts."""
-        from zest.core import ir
-
-        values, args = self._payload(resolved)
-        outs = tuple(
-            (slot.name, self.location(resolved))
-            for slot in resolved.slots
-            if slot.role == ir.OUT
-        )
-        return values, args, outs
-
-    def _item(self, spec: TaskSpec, resolved, needs: tuple, prepared: tuple):
-        from zest.exec import protocol
-        from zest.state import layout
-
-        assert self.layout is not None and self.id is not None, (
-            "start() runs before items are made"
-        )
-        loaded = self._loaded[spec.locator.zestfile]
-        layout.store_snapshot(self.layout, loaded.digest, loaded.source)
-        snapshot = protocol.Snapshot(loaded.module_name, loaded.path, loaded.digest)
-        run = run_id(spec, resolved)
-        log = os.path.join(self.layout.run_dir(self.id), f"{run}.log")
-        values, args, outs = prepared
-        values += needs
-        return protocol.WorkItem(
-            invocation=self.id,
-            run=run,
-            task=protocol.TaskRef(spec.full_path, spec.locator, (snapshot,)),
-            log=log,
-            values=values,
-            args=args,
-            outs=outs,
-        )
+        key = (type(value), encoded.data)
+        payload = self._pickled.get(key, MISSING)
+        if payload is MISSING:
+            try:
+                payload = pickle.dumps(value)
+            except Exception:  # noqa: BLE001 -- any pickling failure means the worker converts it
+                payload = None
+            if not encoded.tag.startswith("unencodable:"):
+                self._pickled[key] = payload
+        return payload
 
     def _payload(self, resolved):
-        """The converted values of a run, each pickled once per invocation (J16). A value that can't be
+        """The converted values of a resolved run and its pass-through arguments. A value that can't be
         pickled goes as the text it came from, to be converted again where the task runs."""
         import pickle
 
@@ -426,31 +449,42 @@ class Invocation:
         for value in resolved.values:
             if value.encoded is None or value.typed is MISSING:
                 continue
-            key = (type(value.typed), value.encoded.data)
-            payload = self._pickled.get(key, MISSING)
-            if payload is MISSING:
-                try:
-                    payload = pickle.dumps(value.typed)
-                except Exception:  # noqa: BLE001 -- any pickling failure means the worker converts it
-                    payload = None
-                if not value.encoded.tag.startswith("unencodable:"):
-                    self._pickled[key] = payload
+            payload = self.pickled(value.typed, value.encoded)
             if payload is not None:
                 values.append((value.name, payload, None))
             else:
-                try:
-                    fixed = pickle.dumps(dict(resolved.request.fixed or {}))
-                except Exception as e:
-                    spec = resolved.request.spec
-                    raise UsageError(
-                        f"a value fixed by a `needs` link for `{spec.name}` can't be pickled, and "
-                        f"`{value.name}` has to be converted again where the task runs: {e}. "
-                        "Fix values of a plain type, for example a str, number, Path or a class "
-                        "defined at the top level of the Zestfile"
-                    ) from e
-                values.append((value.name, None, (value.raw, self.cwd, fixed)))
+                values.append(
+                    self.again_entry(
+                        value.name,
+                        value.raw,
+                        resolved.request.fixed,
+                        resolved.request.spec.name,
+                    )
+                )
         args = tuple(pickle.dumps(a) for a in resolved.args)
         return tuple(values), args
+
+    def again_entry(
+        self, name: str, text: str | None, fixed: dict | None, task: str
+    ) -> tuple:
+        """The entry of a value the worker converts again: the text it came from (None for a default or a
+        value a link fixed), the directory `zest` ran in and the pickled values the link fixed.
+
+        Raises:
+            UsageError: a value fixed by a link can't be pickled.
+        """
+        import pickle
+
+        try:
+            pickled = pickle.dumps(dict(fixed or {}))
+        except Exception as e:
+            raise UsageError(
+                f"a value fixed by a `needs` link for `{task}` can't be pickled, and "
+                f"`{name}` has to be converted again where the task runs: {e}. "
+                "Fix values of a plain type, for example a str, number, Path or a class "
+                "defined at the top level of the Zestfile"
+            ) from e
+        return (name, None, (text, self.cwd, pickled))
 
     # step 9
     def finish(self) -> None:
@@ -477,6 +511,311 @@ class Invocation:
                         from zest.state import live
 
                         live.unregister(self._live)
+
+
+_NOT_RUN_SHOWN = 10  # requested tasks listed as not run after a failure
+
+_REASONS = {
+    "source": "evaluated on every invocation",
+    "interactive": "interactive",
+    "downstream-of-interactive": "downstream of an interactive run",
+    "rerun": "--rerun",
+    "always": "always runs",
+    "not-cached": "not cached",
+    "no-entry": "no entry yet",
+}
+
+
+def _pending_run(graph: Graph, runs: list) -> str | None:
+    """A run that has to finish before the runs of a task have known inputs, or None."""
+    for rid in runs:
+        for edge in graph.edges.get(rid, ()):
+            if edge.node is not None:
+                return graph.deferred[edge.node].awaiting[0][1]
+            if edge.producers:
+                return edge.producers[0]
+    return None
+
+
+def _reason(decision, graph: Graph, specs: dict[str, TaskSpec]) -> str:
+    code = decision.reason[0]
+    if code == "pending":
+        name = specs[graph.runs[decision.reason[1]].task].name
+        return f"its inputs depend on `{name}`, which hasn't run yet"
+    return _REASONS[code]
+
+
+class _Hooks:
+    """What the scheduler asks of the invocation: work items, fan-out values and reporting."""
+
+    def __init__(self, inv: Invocation, graph: Graph, typed: dict[str, str]):
+        self.inv = inv
+        self.graph = graph
+        self.typed = typed  # task key -> the task as typed on the command line
+        self.specs = inv.all_specs()
+        self._consumers: dict[str, list[str]] = {}
+        self._indexed = -1
+        self._prepared: dict[str, tuple[tuple, tuple]] = {}
+
+    def prepare(self) -> None:
+        """Convert and pickle the values of every run that is known, so that anything that can be refused is
+        refused before the first run starts."""
+        for rid in self.graph.order:
+            self._values(rid)
+
+    def _values(self, rid: str) -> tuple[tuple, tuple]:
+        """The converted values and pass-through arguments of a run, as a work item carries them."""
+        import pickle
+
+        from zest.core import ir
+        from zest.frontend.callbacks import NO_VALUE
+
+        if rid in self._prepared:
+            return self._prepared[rid]
+        inv = self.inv
+        assert inv.callbacks is not None
+        table = inv.callbacks.values
+        run = self.graph.runs[rid]
+        spec = self.specs[run.task]
+        found = []
+        for name, enc in run.own:
+            value = table.python(enc)
+            if value is NO_VALUE:
+                continue
+            payload = inv.pickled(value, enc)
+            if payload is not None:
+                found.append((name, payload, None))
+                continue
+            text = self.graph.given.get((run.task, name))
+            origin = table.default_slot(enc)
+            fixed = {}
+            if text is None and origin is not None and origin[0].fixed == "link":
+                fixed = {name: origin[0].default}
+            found.append(inv.again_entry(name, text, fixed, spec.name))
+        args = ()
+        if inv.args.passthrough and any(s.role == ir.ARGS for s in spec.params):
+            texts = tuple(inv.args.passthrough)
+            args = tuple(
+                pickle.dumps(a) for a in inv.callbacks.passthrough(run.task, texts)
+            )
+        self._prepared[rid] = (tuple(found), args)
+        return self._prepared[rid]
+
+    def item(self, run, results):
+        import pickle
+
+        from zest.core import ir
+        from zest.exec import protocol
+        from zest.state import layout
+
+        inv = self.inv
+        assert (
+            inv.layout is not None and inv.id is not None and inv.callbacks is not None
+        )
+        rid = run
+        run = self.graph.runs[rid]
+        spec = self.specs[run.task]
+        loaded = inv.loaded(spec.locator.zestfile)
+        layout.store_snapshot(inv.layout, loaded.digest, loaded.source)
+        snapshot = protocol.Snapshot(loaded.module_name, loaded.path, loaded.digest)
+        python = inv.callbacks.values.python
+        values, args = self._values(rid)
+        inputs = {}
+        for edge in self.graph.edges[rid]:
+            if edge.param is None:
+                continue
+            if edge.swept:
+                pairs = tuple(
+                    (tuple(python(e) for e in point), results[p].value)
+                    for p, point in zip(edge.producers, edge.points, strict=True)
+                )
+                inputs[edge.param] = ("many", edge.swept, pairs)
+            else:
+                inputs[edge.param] = ("one", results[edge.producers[0]].value)
+        outs = tuple(
+            (s.name, inv.run_location(self.graph, rid))
+            for s in spec.params
+            if s.role == ir.OUT
+        )
+        scratch = tuple(s.name for s in spec.params if s.role == ir.SCRATCH)
+        return protocol.WorkItem(
+            invocation=inv.id,
+            run=rid,
+            task=protocol.TaskRef(spec.full_path, spec.locator, (snapshot,)),
+            log=os.path.join(inv.layout.run_dir(inv.id), f"{rid}.log"),
+            values=values,
+            args=args,
+            outs=outs,
+            inputs=pickle.dumps(inputs),
+            scratch=scratch,
+        )
+
+    def fan_out(self, node, results):
+        inv = self.inv
+        assert inv.callbacks is not None
+        found = {}
+        for param, producer in node.awaiting:
+            got = inv.callbacks.result_values(results[producer].value)
+            if not isinstance(got, list):
+                raise UsageError(got.message)
+            found[param] = got
+        return found
+
+    def record(self, record) -> None:
+        self.inv.console.record(record)
+
+    def failed(self, run, error) -> None:
+        """Report a failed run: the chain from the first requested task that needs it and the rerun command,
+        then the other requested tasks that couldn't run."""
+        inv = self.inv
+        inv.mark_failed()
+        chains = self._chains(run)
+        first, *rest = chains
+        failed_run = self.graph.runs[run]
+        spec = self.specs[failed_run.task]
+        given = tuple(f"{name}={enc.text}" for name, enc in failed_run.own)
+        label = spec.name + (f" ({' '.join(given)})" if given else "")
+        inv.console.failure(self._text(first, label), error, self._again(run))
+        for chain in rest[:_NOT_RUN_SHOWN]:
+            inv.console.not_run(self._text(chain, label))
+        if len(rest) > _NOT_RUN_SHOWN:
+            inv.console.not_run(f"{len(rest) - _NOT_RUN_SHOWN} more")
+
+    def _text(self, chain: list[str], label: str) -> str:
+        names = [self.specs[self.graph.runs[r].task].name for r in chain[:-1]]
+        return " → ".join([*names, label])
+
+    def _index(self) -> dict[str, list[str]]:
+        """The runs that consume each run's result."""
+        if self._indexed != len(self.graph.runs):
+            self._consumers = {}
+            for consumer, edges in self.graph.edges.items():
+                for edge in edges:
+                    for producer in edge.producers:
+                        self._consumers.setdefault(producer, []).append(consumer)
+            self._indexed = len(self.graph.runs)
+        return self._consumers
+
+    def _chains(self, rid: str) -> list[list[str]]:
+        """For each requested run that needs `rid` (or is it), the runs from it down to `rid`."""
+        consumers = self._index()
+        toward: dict[str, str | None] = {rid: None}
+        todo = [rid]
+        while todo:
+            current = todo.pop(0)
+            for consumer in consumers.get(current, ()):
+                if consumer not in toward:
+                    toward[consumer] = current
+                    todo.append(consumer)
+        chains = []
+        for requested in self.graph.requested:
+            if requested in toward:
+                chain = [requested]
+                step = toward[requested]
+                while step is not None:
+                    chain.append(step)
+                    step = toward[step]
+                chains.append(chain)
+        return chains or [[rid]]
+
+    # the command that runs a failed run again -------------------------------------------------------------
+
+    def _closure(self, rid: str) -> list[str]:
+        """The run and everything it waits for, nearest first, each once."""
+        found = [rid]
+        for known in found:
+            for edge in self.graph.edges.get(known, ()):
+                found.extend(p for p in edge.producers if p not in found)
+        return found
+
+    def _linked(self, rid: str) -> set[str]:
+        """The names of the parameters of a run that a link fixes or sweeps."""
+        names: set[str] = set()
+        for consumer in self._index().get(rid, ()):
+            links = self.specs[self.graph.runs[consumer].task].links
+            for link, edge in zip(links, self.graph.edges[consumer], strict=True):
+                if rid in edge.producers:
+                    names |= {n for n, _ in link.fixed} | {e.param for e in link.each}
+        return names
+
+    def _from_command_line(self, rid: str, linked: set[str]) -> dict[str, str]:
+        """The parameters of a run that take their value from the command line, with the text they were given."""
+        spec = self.specs[self.graph.runs[rid].task]
+        found = {}
+        for name, _ in self.graph.runs[rid].own:
+            slot = next((s for s in spec.params if s.name == name), None)
+            if slot is None or not slot.settable or name in linked:
+                continue
+            text = self.graph.given.get((self.graph.runs[rid].task, name))
+            if text is not None:
+                found[name] = text
+        return found
+
+    def _again(self, rid: str) -> str:
+        """The command that reruns a failed run: the task as typed for a requested run, else the task itself
+        with its values. When a value fixed by a link can't be written on the command line, the command is the
+        one for the task that links it."""
+        from zest.core import ir
+        from zest.frontend import values
+
+        inv = self.inv
+        run = self.graph.runs[rid]
+        spec = self.specs[run.task]
+        if rid in self.graph.requested:
+            return self._rerun_requested(rid)
+        linked = self._linked(rid)
+        if linked:
+            assert inv.callbacks is not None
+            slots = inv.callbacks.slots[run.task]
+            directory = inv.loaded(spec.locator.zestfile).directory
+            for name, enc in run.own:
+                slot = slots.get(name)
+                if (
+                    name in linked
+                    and slot is not None
+                    and slot.role in (ir.VALUE, ir.INTERACTIVE)
+                    and not values.reads_back_text(
+                        slot, enc, directory, spec.name, inv.cwd
+                    )
+                ):
+                    return self._again(self._index()[rid][0])
+        taken = self._from_command_line(rid, linked)
+        given = tuple(
+            f"{name}={taken.get(name, enc.text)}"
+            for name, enc in run.own
+            if name in taken or name in linked
+        )
+        return inv.rerun_command(inv.typed_name(spec), given)
+
+    def _rerun_requested(self, rid: str) -> str:
+        """The command that runs a requested task again: the task as it was typed, and the `key=value` pairs
+        and `--` arguments that some run it needs takes."""
+        from zest.core import ir
+
+        inv = self.inv
+        closure = self._closure(rid)
+        owners = [
+            (
+                self.specs[self.graph.runs[r].task],
+                self._from_command_line(r, self._linked(r)),
+            )
+            for r in closure
+        ]
+
+        def taken(key: str, text: str) -> bool:
+            owner, dot, name = key.rpartition(".")
+            return any(
+                found.get(name) == text and (not dot or spec.name == owner)
+                for spec, found in owners
+            )
+
+        given = tuple(
+            f"{key}={text}" for key, text in self.graph.raw.items() if taken(key, text)
+        )
+        passthrough = any(s.role == ir.ARGS for spec, _ in owners for s in spec.params)
+        run = self.graph.runs[rid]
+        typed = self.typed.get(run.task) or inv.typed_name(self.specs[run.task])
+        return inv.rerun_command(typed, given, passthrough)
 
 
 def run_id(spec: TaskSpec, resolved) -> str:

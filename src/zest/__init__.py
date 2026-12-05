@@ -10,9 +10,13 @@ from zest.frontend.declarations import (
     Scratch,
     TaskFailed,
     Unkeyed,
+    cached,
+    choose,
+    each,
     hidden,
     needs,
     parameter,
+    source,
 )
 
 __all__ = [
@@ -22,10 +26,14 @@ __all__ = [
     "TaskFailed",
     "Unkeyed",
     "__version__",
+    "cached",
+    "choose",
+    "each",
     "hidden",
     "needs",
     "parameter",
     "sh",
+    "source",
 ]
 
 

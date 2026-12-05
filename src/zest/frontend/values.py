@@ -10,7 +10,7 @@ the same choice lists that `--help` and completion use.
 
 import os
 from collections import namedtuple
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import PurePath
 from typing import Any
 
@@ -18,7 +18,13 @@ from zest.core import ir
 from zest.core.encoding import Encoded, NotEncodable, encode, encode_param, unencodable
 from zest.core.errors import UsageError
 from zest.frontend import callbacks, types
-from zest.frontend.declarations import ParameterDecl, TaskDecl
+from zest.frontend.declarations import (
+    ChooseDecl,
+    EachDecl,
+    Needs,
+    ParameterDecl,
+    TaskDecl,
+)
 from zest.frontend.loader import LoadedZestfile
 from zest.frontend.types import MISSING, Converter, ConvertError
 
@@ -136,10 +142,73 @@ class Slot(
     __slots__ = ()
 
 
+def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
+    """The parameters a task takes that its function doesn't declare: the one a `choose` picks a dependency
+    by, and those a function given to `each` asks for."""
+    found: list[Slot] = []
+
+    def add(slot: Slot) -> None:
+        if slot.name not in taken:
+            taken.add(slot.name)
+            found.append(slot)
+
+    def sweep(each: EachDecl) -> None:
+        if not hasattr(each.arg, "__code__"):
+            return
+        declared = {p.name: p for p in types.read_parameters(each.arg)}
+        for info in types.classify(each.arg):
+            if info.role != ir.ARGS:
+                bare = declared[info.name].hint is MISSING and info.default is MISSING
+                add(
+                    Slot(
+                        info.name,
+                        ir.VALUE,
+                        types.AutoType() if bare else info.converter,
+                        None,
+                        info.default,
+                        info.keyed,
+                        None,
+                        None,
+                        True,
+                    )
+                )
+
+    own = types.read_parameters(decl.fn)
+    for p in own:
+        if isinstance(p.default, EachDecl):
+            sweep(p.default)
+    for needs in [
+        *decl.links,
+        *(p.default for p in own if isinstance(p.default, Needs)),
+    ]:
+        target = needs.target
+        if isinstance(target, ChooseDecl):
+            default = MISSING if target.default is None else target.default
+            add(
+                Slot(
+                    target.param,
+                    ir.VALUE,
+                    types.LiteralType(tuple(target.branches)),
+                    None,
+                    default,
+                    True,
+                    None,
+                    None,
+                    True,
+                )
+            )
+        for value in needs.fixed.values():
+            if isinstance(value, EachDecl):
+                sweep(value)
+    return found
+
+
 def slots(
     loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None
 ) -> list[Slot]:
     """The parameters of a task with `@parameter` definitions applied and `bind` values fixed.
+
+    A `choose` adds the parameter it picks by, and a function given to `each` adds the parameters it asks for.
 
     Raises `UsageError` when `bind` names a parameter the task doesn't have.
     """
@@ -190,6 +259,7 @@ def slots(
                 settable,
             )
         )
+    found.extend(_implicit(decl, {s.name for s in found}))
     return found
 
 
@@ -367,6 +437,28 @@ def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, E
     return cache[key], encode_param(shared.owner, slot.name, argument)
 
 
+def finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:
+    """The value a task gets for `typed` and its encoding. Raises `UsageError` when the value can't be encoded
+    or a `@parameter` function fails."""
+    return _finish(slot, typed, directory, cache)
+
+
+def convert_text(
+    slot: Slot, text: str, cwd: str, task: str, directory: str, cache: dict
+) -> tuple[Any, Encoded]:
+    """The value a task gets for the command-line `text` of one parameter, and its encoding.
+
+    Relative paths are taken against `cwd`; `directory` is the Zestfile's. `cache` holds the choice lists and
+    `@parameter` results of the invocation. Raises `UsageError` for a text that can't be used.
+    """
+    return _finish(slot, _convert_text(slot, text, cwd, task, cache), directory, cache)
+
+
+def convert_argument(slot: Slot, text: str, cwd: str, task: str, cache: dict) -> Any:
+    """The value of one argument after `--` for the `*args` parameter `slot`. Raises `UsageError`."""
+    return _convert_text(slot, text, cwd, task, cache)
+
+
 def resolve(
     requests: Sequence[Request],
     values: Sequence[tuple[str, str]],
@@ -510,13 +602,20 @@ def _missing(slot: Slot, task: str) -> str:
 
 def _warn_conflicts(requests: Sequence[Request], warn: Callable[[str], None]) -> None:
     """Warn about a `@parameter` that two Zestfiles of the invocation define with different types."""
+    warn_conflicts([request.loaded for request in requests], warn)
+
+
+def warn_conflicts(
+    loaded_files: Iterable[LoadedZestfile], warn: Callable[[str], None]
+) -> None:
+    """Warn about a `@parameter` that two of the Zestfiles define with different types."""
     seen: dict[str, dict[str, tuple[str, str]]] = {}
-    for request in requests:
-        for name in request.loaded.parameters:
-            defined = definition(request.loaded, name)
+    for loaded in loaded_files:
+        for name in loaded.parameters:
+            defined = definition(loaded, name)
             assert defined is not None
             seen.setdefault(name, {}).setdefault(
-                request.loaded.path, (defined.describe(), request.loaded.path)
+                loaded.path, (defined.describe(), loaded.path)
             )
     for name, where in seen.items():
         if len({described for described, _ in where.values()}) > 1:
@@ -669,11 +768,21 @@ def reads_back(resolved: Resolved, value: Value, cwd: str) -> bool:
     slot = next(s for s in resolved.slots if s.name == value.name)
     if value.encoded is None:
         return False
-    directory = resolved.request.loaded.directory
+    return reads_back_text(
+        slot,
+        value.encoded,
+        resolved.request.loaded.directory,
+        resolved.request.spec.name,
+        cwd,
+    )
+
+
+def reads_back_text(
+    slot: Slot, encoded: Encoded, directory: str, task: str, cwd: str
+) -> bool:
+    """Whether the display text of `encoded`, read from the command line for `slot`, gives the same value."""
     try:
-        typed = _convert_text(
-            slot, value.encoded.text, cwd, resolved.request.spec.name, {}
-        )
+        typed = _convert_text(slot, encoded.text, cwd, task, {})
         argument = encode(absolute(typed, directory))
         again = (
             argument
@@ -682,4 +791,4 @@ def reads_back(resolved: Resolved, value: Value, cwd: str) -> bool:
         )
     except UsageError, NotEncodable:
         return False
-    return again.data == value.encoded.data
+    return again.data == encoded.data

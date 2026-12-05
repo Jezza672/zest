@@ -1,0 +1,50 @@
+"""The keys and mapping of a fan-out (architecture.md §4, Expansion).
+
+A key is a named tuple whose fields are the swept parameters. Its class is made from the field names and
+served from this module by `__getattr__`, so a key pickles like any other value and unpickles in a worker or
+a later invocation.
+"""
+
+import collections
+
+_PREFIX = "Key"
+
+
+def class_name(fields: tuple[str, ...]) -> str:
+    """The name that stands for a key class with these fields."""
+    return _PREFIX + "".join("_s" + f.replace("_", "_u") for f in fields)
+
+
+def _fields(name: str) -> tuple[str, ...]:
+    parts = name[len(_PREFIX) :].split("_s")[1:]
+    return tuple(p.replace("_u", "_") for p in parts)
+
+
+def key_class(fields: tuple[str, ...]) -> type:
+    """The named-tuple class for `fields`, the same class every time."""
+    name = class_name(fields)
+    return globals().get(name) or __getattr__(name)
+
+
+def __getattr__(name: str):
+    if name.startswith(_PREFIX + "_s"):
+        cls = collections.namedtuple(name, _fields(name), module=__name__)
+        globals()[name] = cls
+        return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+class PointMap(dict):
+    """The mapping a task receives from a fan-out: keys are named tuples, in sweep order.
+
+    A result is also found by the plain value when one parameter is swept, `runs[3]`, and by a plain tuple
+    when several are, `runs[3, "small"]`.
+    """
+
+    def __missing__(self, key):
+        if not isinstance(key, tuple):
+            try:
+                return dict.__getitem__(self, (key,))
+            except KeyError:
+                raise KeyError(key) from None
+        raise KeyError(key)

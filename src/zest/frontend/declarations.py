@@ -5,7 +5,8 @@ They only record what they were given; nothing is analysed while a Zestfile load
 
 import types
 
-from zest.core.ir import HIDDEN
+from zest.core import ir
+from zest.core.ir import ALWAYS, CACHED, HIDDEN
 from zest.frontend import ownership
 
 
@@ -17,7 +18,8 @@ class TaskDecl:
     """A task: a function defined in a Zestfile, with the flags its decorators gave it.
 
     `fixed` holds the values `bind` gave to an alias, and `base` is the task an alias was made from.
-    `links` holds what the decorator form of `needs` recorded.
+    `links` holds what the decorator form of `needs` recorded, outermost first. `kind` says whether it is a
+    task or a source, and `local` holds the paths a `@cached(local=...)` keeps out of the shared cache.
     """
 
     def __init__(
@@ -26,8 +28,11 @@ class TaskDecl:
         flags: int = 0,
         fixed: dict | None = None,
         base: TaskDecl | None = None,
+        kind: int = ir.TASK,
     ):
         self.fn = fn
+        self.kind = kind
+        self.local: tuple = ()
         self.name = fn.__name__
         self.flags = flags
         self.fixed: dict = fixed or {}
@@ -49,8 +54,13 @@ class TaskDecl:
     def bind(self, **values) -> TaskDecl:
         """A new task that is this one with some parameter values fixed. Its runs are runs of this task."""
         alias = TaskDecl(
-            self.fn, self.flags, {**self.fixed, **values}, self.base or self
+            self.fn,
+            self.flags,
+            {**self.fixed, **values},
+            self.base or self,
+            self.kind,
         )
+        alias.local = self.local
         alias.links = list(self.links)
         return alias
 
@@ -126,7 +136,7 @@ class Needs:
 
     def __call__(self, fn):
         task = _task_of(fn, "needs")
-        task.links.append(self)
+        task.links.insert(0, self)
         return task
 
     def __repr__(self) -> str:
@@ -134,8 +144,67 @@ class Needs:
 
 
 def needs(target, **fixed) -> Needs:
-    """Declare a dependency on `target`, with some of its parameters fixed for this link."""
+    """Declare a dependency on `target`: a task, a source or `choose(...)`. Keyword arguments fix some of its
+    parameters for this link, or sweep them with `each(...)`."""
     return Needs(target, **fixed)
+
+
+class EachDecl:
+    """The values a parameter sweeps: an iterable, a function of parameters, or a task or source whose
+    result is iterable."""
+
+    __slots__ = ("_values", "arg")
+
+    def __init__(self, arg):
+        self.arg = arg
+        self._values: list | None = None
+
+    def values(self) -> list:
+        """The values of an iterable, taken once so that a generator isn't consumed twice."""
+        if self._values is None:
+            self._values = list(self.arg)
+        return self._values
+
+
+def each(arg) -> EachDecl:
+    """Sweep a parameter over `arg`."""
+    return EachDecl(arg)
+
+
+class ChooseDecl:
+    """A dependency picked by the value of a parameter: `choose("target", fpga=fpga_flow, asic=asic_flow)`."""
+
+    __slots__ = ("branches", "default", "param")
+
+    def __init__(self, param: str, default: str | None = None, **branches):
+        self.param = param
+        self.default = default
+        self.branches = branches
+
+
+def choose(param: str, default: str | None = None, **branches) -> ChooseDecl:
+    """Choose a dependency from the value of the parameter `param`; `default` is that parameter's default."""
+    return ChooseDecl(param, default, **branches)
+
+
+def source(fn) -> TaskDecl:
+    """Declare a dynamic source: a function evaluated on every invocation. It is hidden."""
+    task = _task_of(fn, "source")
+    task.kind = ir.SOURCE
+    task.flags |= ALWAYS | HIDDEN
+    return task
+
+
+def cached(fn=None, *, local=()):
+    """Mark a task as cached, as `@cached` or `@cached(local=...)`."""
+
+    def apply(f):
+        task = _task_of(f, "cached")
+        task.flags |= CACHED
+        task.local = tuple(local)
+        return task
+
+    return apply if fn is None else apply(fn)
 
 
 class ParameterDecl:

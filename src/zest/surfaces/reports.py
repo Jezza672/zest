@@ -5,6 +5,7 @@ USAGE = "usage: zest [options] [task ...] [name=value ...]"
 FLAG_HELP = """\
   --help, -h            with task names, everything about those tasks; otherwise this text
   --list [--all]        list tasks; --all includes hidden ones
+  --plan                show what would run, without running anything
   --keep-going, -k      keep running independent tasks after one fails
   -C <dir>              run as if zest were started in <dir>
   --version             print the version"""
@@ -72,3 +73,21 @@ def task_help(
     for path in outputs or []:
         parts.append(f"  outputs: {path}")
     return "\n".join(parts) + "\n"
+
+
+def plan(rows: list[tuple[str, str, str, str]]) -> str:
+    """The plan: `rows` are (task, number of runs or "?", outcome, reason).
+
+    A task with several runs, or a fan-out that waits for a result, shows its count after its name.
+    """
+    labels = [
+        f"{name} \u00d7 {count}" if count != "1" else name for name, count, _, _ in rows
+    ]
+    width = max((len(label) for label in labels), default=0)
+    outcome_width = max((len(outcome) for _, _, outcome, _ in rows), default=0)
+    lines = []
+    for label, (_, _, outcome, reason) in zip(labels, rows, strict=True):
+        lines.append(
+            f"  {label.ljust(width)}  {outcome.ljust(outcome_width)}  {reason}".rstrip()
+        )
+    return "\n".join(lines) + "\n"

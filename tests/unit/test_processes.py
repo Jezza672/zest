@@ -6,11 +6,10 @@ import subprocess
 import sys
 import time
 
-from zest.exec import procs
+from zest.exec import procs, scheduler
 from zest.exec.executors import local
 from zest.platform import PlatformError, adapter
 from zest.platform import _posix as posix
-from zest.session import invocation
 
 
 def test_stopping_a_popen_keeps_its_exit_status():
@@ -119,10 +118,10 @@ def test_a_dead_worker_reports_the_end_of_its_error_output(tmp_path):
 
 
 def test_died_message_includes_the_error_output():
-    text = invocation._died(1, "ImportError: nope")
+    text = scheduler.died_message(1, "ImportError: nope")
     assert "status 1" in text
     assert "ImportError: nope" in text
-    assert invocation._died(-9, "") == "the worker was killed by signal 9"
+    assert scheduler.died_message(-9, "") == "the worker was killed by signal 9"
 
 
 def _pid_alive(pid: int) -> bool:
