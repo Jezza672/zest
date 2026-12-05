@@ -1,0 +1,129 @@
+"""Paths under `.zest/`, and creating it (architecture.md §6)."""
+
+import os
+import time
+
+from zest.state import atomic, fsprobe
+from zest.state.errors import StateError
+
+CACHEDIR_TAG = (
+    b"Signature: 8a477f597d28d172789f06886806bc55\n"
+    b"# This file is a cache directory tag created by Zest.\n"
+    b"# For information about cache directory tags, see https://bford.info/cachedir/\n"
+)
+
+
+class Layout:
+    """The locations inside one project's `.zest/`."""
+
+    __slots__ = ("root", "zest")
+
+    def __init__(self, root: str):
+        self.root = root
+        self.zest = os.path.join(root, ".zest")
+
+    def sub(self, *parts: str) -> str:
+        return os.path.join(self.zest, *parts)
+
+    @property
+    def code(self) -> str:
+        return self.sub("code")
+
+    @property
+    def runs(self) -> str:
+        return self.sub("runs")
+
+    @property
+    def live(self) -> str:
+        return self.sub("live")
+
+    @property
+    def tmp(self) -> str:
+        return self.sub("tmp")
+
+    @property
+    def trash(self) -> str:
+        return self.sub("trash")
+
+    def run_dir(self, invocation: str) -> str:
+        return os.path.join(self.runs, invocation)
+
+    def snapshot(self, digest: str) -> str:
+        """Where the Zestfile source with this digest is kept."""
+        return os.path.join(self.code, "src", f"{digest}.py")
+
+
+def exists(root: str) -> bool:
+    return os.path.isdir(os.path.join(root, ".zest"))
+
+
+def create_root(root: str) -> Layout:
+    """Create `.zest/` with its `.gitignore` and `CACHEDIR.TAG`, and ask the platform to keep it out of backups.
+
+    This is the one place that creates `.zest/`, so the backup exclusion happens when the directory is first
+    made, whichever caller makes it. Does nothing to a `.zest/` that already has its marker files.
+
+    Raises StateError when `.zest/` can't be created.
+    """
+    layout = Layout(root)
+    try:
+        os.makedirs(layout.zest, exist_ok=True)
+        created = atomic.create_exclusive(layout.sub(".gitignore"), b"*\n")
+        atomic.create_exclusive(layout.sub("CACHEDIR.TAG"), CACHEDIR_TAG)
+    except OSError as e:
+        raise _cannot("create", layout.zest, e) from e
+    if created:
+        from zest.platform import adapter
+
+        adapter.exclude_from_backup(layout.zest)
+    return layout
+
+
+def _cannot(operation: str, directory: str, error: OSError) -> StateError:
+    return StateError(
+        f"can't {operation} {directory}: {error.strerror or error}\n"
+        "check that the project directory is writable and that its filesystem has space, then run zest again"
+    )
+
+
+def ensure(root: str) -> Layout:
+    """Create `.zest/` with its `.gitignore` and `CACHEDIR.TAG` and probe its filesystem, once.
+
+    A project that already has `.zest/` and a record of the probe is left alone.
+
+    Raises StateError when `.zest/` can't be created or its filesystem fails the probe.
+    """
+    layout = Layout(root)
+    marker = layout.sub("state", "probed")
+    if os.path.exists(marker):
+        return layout
+    create_root(root)
+    try:
+        os.makedirs(layout.tmp, exist_ok=True)
+        os.makedirs(layout.sub("state"), exist_ok=True)
+    except OSError as e:
+        raise _cannot("create directories in", layout.zest, e) from e
+    fsprobe.probe(layout.tmp)
+    try:
+        atomic.write_atomic(marker, b"1\n")
+    except OSError as e:
+        raise _cannot("write the probe record in", layout.sub("state"), e) from e
+    return layout
+
+
+def new_invocation_id() -> str:
+    return f"{time.time_ns():x}-{os.getpid():x}"
+
+
+def store_snapshot(layout: Layout, digest: str, source: bytes) -> None:
+    """Keep the exact source of a Zestfile, so workers run what the invoker ran (J5)."""
+    path = layout.snapshot(digest)
+    if os.path.exists(path):
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    atomic.create_exclusive(path, source)
+
+
+def read_snapshot(layout: Layout, digest: str) -> bytes:
+    with open(layout.snapshot(digest), "rb") as f:
+        return f.read()

@@ -1,0 +1,25 @@
+"""Typed errors that carry plain data. `surfaces/cli` maps each to one exit code (J49)."""
+
+
+class ZestError(Exception):
+    """Base class. `exit_code` is what `zest` exits with when the error reaches the top."""
+
+    exit_code = 1
+
+
+class UsageError(ZestError):
+    """The command line, a Zestfile or the environment is wrong; nothing ran."""
+
+    exit_code = 2
+
+
+class CheckError(ZestError):
+    """A check before anything runs failed (output conflicts, resources, required executors)."""
+
+    exit_code = 2
+
+
+class RunFailed(ZestError):
+    """One or more tasks failed."""
+
+    exit_code = 1

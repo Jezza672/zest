@@ -1,1 +1,1 @@
-"""pytest plugin (M16). Does nothing until it collects a Zestfile."""
+"""pytest plugin. Does nothing unless it collects a Zestfile."""

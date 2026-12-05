@@ -1,0 +1,114 @@
+"""Capturing a run's output into its log (architecture.md §7 step 2, J39).
+
+File descriptors 1 and 2 are pointed at pipes for the length of an item. A thread frames what arrives into
+the log, so output from `print`, `sh` and any child process is captured as it happens. `sh(quiet=True)`
+writes its output to the log directly, marked as not for display. Warnings are log records too (R10, R11).
+"""
+
+import contextlib
+import os
+import selectors
+import sys
+import threading
+
+from zest.state import logs
+
+_current: Capture | None = None
+
+
+def current() -> Capture | None:
+    return _current
+
+
+def warn(text: str) -> None:
+    """A warning from the run: a record the console prints as `warning: ...`."""
+    cap = _current
+    if cap is None:
+        print(f"warning: {text}", file=sys.stderr)
+    else:
+        cap.warnings.append(text)
+        cap.writer.write(logs.WARNING, text.encode())
+
+
+class Capture:
+    def __init__(self, log_path: str):
+        self.log_path = log_path
+        self.writer = logs.LogWriter(log_path)
+        self.warnings: list[str] = []
+        self._saved: tuple[int, int] | None = None
+
+    def __enter__(self):
+        global _current
+        _current = self
+        sys.stdout.flush()
+        sys.stderr.flush()
+        out_r, out_w = os.pipe()
+        err_r, err_w = os.pipe()
+        self._wake_r, self._wake_w = os.pipe()
+        self._saved = (os.dup(1), os.dup(2))
+        os.dup2(out_w, 1)
+        os.dup2(err_w, 2)
+        os.close(out_w)
+        os.close(err_w)
+        for fd in (out_r, err_r, self._wake_r):
+            os.set_blocking(fd, False)
+        self._readers = {out_r: logs.STDOUT, err_r: logs.STDERR}
+        self._thread = threading.Thread(target=self._pump, name="zest-capture", daemon=True)
+        self._thread.start()
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(ValueError):
+                reconfigure(line_buffering=True)
+        return self
+
+    def __exit__(self, *exc):
+        global _current
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+        assert self._saved is not None
+        os.dup2(self._saved[0], 1)
+        os.dup2(self._saved[1], 2)
+        os.close(self._saved[0])
+        os.close(self._saved[1])
+        os.write(self._wake_w, b"x")
+        self._thread.join()
+        for fd in (*self._readers, self._wake_r, self._wake_w):
+            os.close(fd)
+        self.writer.close()
+        _current = None
+        return False
+
+    def _pump(self) -> None:
+        sel = selectors.DefaultSelector()
+        for fd, kind in self._readers.items():
+            sel.register(fd, selectors.EVENT_READ, kind)
+        sel.register(self._wake_r, selectors.EVENT_READ, None)
+        stopping = False
+        while sel.get_map():
+            ready = sel.select(timeout=None if not stopping else 0)
+            if stopping and not ready:
+                break
+            for key, _ in ready:
+                if key.data is None:
+                    stopping = True
+                    sel.unregister(key.fileobj)
+                    continue
+                try:
+                    data = os.read(key.fd, 65536)
+                except BlockingIOError:
+                    continue
+                if data:
+                    self.writer.write(key.data, data)
+                else:
+                    sel.unregister(key.fileobj)
+        sel.close()
+
+
+def write_quiet(stream: bytes, data: bytes) -> None:
+    """Output that is in the log but not displayed."""
+    cap = _current
+    if cap is not None:
+        cap.writer.write(logs.QUIET_STDOUT if stream == logs.STDOUT else logs.QUIET_STDERR, data)

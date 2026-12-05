@@ -1,0 +1,120 @@
+"""Work items, result envelopes, the plain header and pipe framing (architecture.md §7)."""
+
+import os
+import struct
+from typing import NamedTuple
+
+from zest._version import __version__
+from zest.core.ir import Locator
+
+PROTOCOL = 1
+MARKER = b"ZEST"
+
+# ResultEnvelope.status
+OK = 0
+FAILED = 1
+CANCELLED = 2
+NOT_STORED = 3
+
+
+class HeaderError(Exception):
+    """The header a worker or job was given isn't the one it expects."""
+
+
+def header_line(root: str) -> bytes:
+    """The plain-text first line of a pipe or spec: read before anything is unpickled."""
+    return b"\t".join([MARKER, str(PROTOCOL).encode(), __version__.encode(), os.fsencode(root)]) + b"\n"
+
+
+def check_header(line: bytes, root: str) -> None:
+    parts = line.rstrip(b"\n").split(b"\t")
+    if len(parts) != 4 or parts[0] != MARKER:
+        raise HeaderError("this isn't a Zest work stream")
+    if parts[1] != str(PROTOCOL).encode() or parts[2] != __version__.encode():
+        raise HeaderError(
+            f"protocol {parts[1].decode(errors='replace')} / Zest {parts[2].decode(errors='replace')} sent to "
+            f"protocol {PROTOCOL} / Zest {__version__}"
+        )
+    if os.fsdecode(parts[3]) != root:
+        raise HeaderError(f"work for {os.fsdecode(parts[3])} sent to a worker for {root}")
+
+
+class Snapshot(NamedTuple):
+    """A Zestfile's recorded source: its module name, path and digest."""
+
+    module: str
+    path: str
+    digest: str
+
+
+class TaskRef(NamedTuple):
+    full_path: str
+    locator: Locator
+    snapshots: tuple  # of Snapshot, the Zestfile and anything it includes
+
+
+class WorkItem(NamedTuple):
+    invocation: str
+    run: str
+    task: TaskRef
+    log: str  # absolute path of the run's live log
+    interactive: bool = False
+
+
+class ErrorInfo(NamedTuple):
+    type: str
+    message: str
+    traceback: str  # empty when only the message is to be shown
+    task_failed: bool
+
+
+class ResultEnvelope(NamedTuple):
+    run: str
+    status: int
+    value: bytes | None = None  # the pickled return value
+    result_digest: bytes | None = None
+    paths: tuple = ()
+    outputs: dict | None = None
+    stored: bool = False
+    error: ErrorInfo | None = None
+    warnings: tuple = ()
+    started: float = 0.0
+    duration: float = 0.0
+
+
+_LENGTH = struct.Struct(">Q")
+
+
+def encode_frame(payload: bytes) -> bytes:
+    return _LENGTH.pack(len(payload)) + payload
+
+
+def read_frame(fp) -> bytes | None:
+    """The next frame from a blocking binary file, or None at end of file."""
+    head = fp.read(_LENGTH.size)
+    if len(head) < _LENGTH.size:
+        return None
+    (length,) = _LENGTH.unpack(head)
+    body = fp.read(length)
+    if len(body) < length:
+        return None
+    return body
+
+
+class FrameBuffer:
+    """Collects bytes read from a pipe and hands out complete frames."""
+
+    def __init__(self):
+        self._data = bytearray()
+
+    def feed(self, data: bytes) -> list[bytes]:
+        self._data += data
+        frames = []
+        while len(self._data) >= _LENGTH.size:
+            (length,) = _LENGTH.unpack_from(self._data)
+            end = _LENGTH.size + length
+            if len(self._data) < end:
+                break
+            frames.append(bytes(self._data[_LENGTH.size : end]))
+            del self._data[:end]
+        return frames
