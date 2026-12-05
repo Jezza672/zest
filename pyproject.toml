@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zest"
+dynamic = ["version"]
+requires-python = ">=3.14"
+dependencies = []                      # standard library only
+
+[project.scripts]
+zest = "zest.surfaces.cli:main"
+
+[project.entry-points.pytest11]
+zest = "zest.surfaces.pytest_plugin"
+
+[dependency-groups]
+dev = ["pytest>=8.4", "pytest-timeout>=2.3", "pytest-xdist>=3.6"]
+
+[tool.hatch.version]
+path = "src/zest/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 300
+markers = ["bench: timing benchmarks, not run by default", "slow: multi-process tests that wait for timeouts"]
+addopts = "-m 'not bench'"
