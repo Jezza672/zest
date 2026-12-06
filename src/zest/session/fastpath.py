@@ -57,7 +57,7 @@ def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp
         for row, via in merged.values()
     ]
     outputs = []
-    if any(s.role == ir.OUT for s in root.slots) and not root.missing():
+    if (any(s.role == ir.OUT for s in root.slots) or spec.outputs.creates) and not root.missing():
         outputs.extend(locations)
     needs = []
     for direct in dict.fromkeys(plan.after[index]):

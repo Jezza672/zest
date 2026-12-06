@@ -8,14 +8,14 @@ failure, and runs already started finish.
 
 import heapq
 from collections import namedtuple
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Protocol
 
 from zest.core import decide
 from zest.core.encoding import Encoded
 from zest.core.errors import UsageError
 from zest.core.expand import Deferred, Expander, Graph
-from zest.core.ir import RunId, TaskSpec
+from zest.core.ir import SOURCE, RunId, TaskSpec
 from zest.exec import protocol
 from zest.exec.executors.base import Executor
 from zest.exec.follow import Follower
@@ -46,6 +46,14 @@ class Hooks(Protocol):
         Raises:
             UsageError: a result isn't a list of values.
         """
+        ...
+
+    def check_added(self, runs: Sequence[RunId]) -> str | None:
+        """The error for runs a fan-out added, checked against the whole graph, or None."""
+        ...
+
+    def check_source(self, run: RunId, envelope: ResultEnvelope) -> str | None:
+        """The error for a source that finished, checked against every write in the graph, or None."""
         ...
 
     def record(self, record) -> None:
@@ -199,6 +207,9 @@ class Scheduler:
         try:
             values = self.hooks.fan_out(node, self._results)
             delta = self.expander.deferred(self.graph, node.id, values)
+            problem = self.hooks.check_added([r.id for r in delta.runs])
+            if problem is not None:
+                raise UsageError(problem)
         except UsageError as e:
             self._status[consumer] = FAILED
             self.hooks.failed(consumer, ErrorInfo("FanOutFailed", str(e), "", True))
@@ -262,6 +273,11 @@ class Scheduler:
                 status=protocol.FAILED,
                 error=ErrorInfo("WorkerDied", died_message(end.status, end.detail), "", True),
             )
+        if envelope.status == protocol.OK and self.specs[self.graph.runs[rid].task].kind == SOURCE:
+            problem = self.hooks.check_source(rid, envelope)
+            if problem is not None:
+                error = ErrorInfo("CheckFailed", problem, "", True)
+                envelope = envelope._replace(status=protocol.FAILED, error=error)
         self._results[rid] = envelope
         if envelope.status == protocol.OK:
             self._status[rid] = DONE

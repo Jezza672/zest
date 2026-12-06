@@ -78,10 +78,12 @@ class FakeExecutor:
 
 
 class Hooks:
-    def __init__(self, graph, table):
+    def __init__(self, graph, table, source_problems=None, added_problem=None):
         self.graph = graph
         self.table = table
         self.failures: list[tuple[str, str]] = []
+        self.source_problems = source_problems or {}  # source name -> the message check_source returns
+        self.added_problem = added_problem  # what check_added returns
 
     def item(self, run, results):
         return WorkItem(
@@ -101,6 +103,12 @@ class Hooks:
                 raise UsageError("not a list") from None
         return values
 
+    def check_added(self, runs):
+        return self.added_problem
+
+    def check_source(self, run, envelope):
+        return self.source_problems.get(self.table[self.graph.runs[run].task].name)
+
     def record(self, record):
         pass
 
@@ -116,12 +124,12 @@ class Result(NamedTuple):
     names: dict
 
 
-def schedule(specs, requested, outcomes, raw=None, keep_going=False):
+def schedule(specs, requested, outcomes, raw=None, keep_going=False, **problems):
     table = {s.id: s for s in specs}
     expander = Expander(table, raw or {}, Ask())
     graph = expander([ir.task_id(r) for r in requested])
     executor = FakeExecutor(graph, table, outcomes)
-    hooks = Hooks(graph, table)
+    hooks = Hooks(graph, table, **problems)
     sched = scheduler.Scheduler(graph, table, expander, executor, hooks, keep_going)
     summary = sched.run()
     names = {rid: table[run.task].name for rid, run in graph.runs.items()}
@@ -192,6 +200,31 @@ def test_keep_going_runs_the_other_points_of_a_fan_out_and_skips_the_summary():
     assert r.executor.started.count("sim") == 5 and "regress" not in r.executor.started
     assert len(r.hooks.failures) == 5
     assert statuses(r)["regress"] == [scheduler.NOT_RUN]
+
+
+def test_a_source_that_fails_the_access_check_fails_and_its_dependants_do_not_start():
+    src = spec("src", kind=ir.SOURCE)
+    top = spec("top", [needs("s")], [Link("s", src.id)])
+    r = schedule([src, top], ["top"], {"src": ["a.h"]}, source_problems={"src": "src lists gen/a.h, which w writes"})
+    assert r.hooks.failures == [("src", "src lists gen/a.h, which w writes")]
+    assert r.executor.started == ["src"]
+    assert statuses(r) == {"src": [scheduler.FAILED], "top": [scheduler.NOT_RUN]}
+    assert scheduler.FAILED in r.summary.status.values()
+
+
+def test_a_source_that_passes_the_access_check_is_done():
+    src = spec("src", kind=ir.SOURCE)
+    top = spec("top", [needs("s")], [Link("s", src.id)])
+    r = schedule([src, top], ["top"], {"src": []}, source_problems={"other": "unused"})
+    assert r.executor.started == ["src", "top"] and not r.hooks.failures
+
+
+def test_points_of_a_fan_out_that_fail_the_access_check_do_not_start_and_the_consumer_fails():
+    r = schedule(deferred_specs(), ["top"], {"props": ["p1", "p2"]}, added_problem="two prove runs write gen/x")
+    assert r.executor.started == ["props"]
+    assert r.hooks.failures == [("top", "two prove runs write gen/x")]
+    assert statuses(r)["top"] == [scheduler.FAILED]
+    assert scheduler.FAILED in r.summary.status.values()
 
 
 def deferred_specs():

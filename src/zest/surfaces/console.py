@@ -65,6 +65,8 @@ class Console:
             self.err.write(f"{name} failed\n")
         else:
             self.err.write(f"{name} failed: {error.message}\n")
+        for note in error.notes:
+            self.err.write(f"  {note}\n")
         self.err.write(f"  rerun with: {rerun}\n")
         self.err.flush()
 

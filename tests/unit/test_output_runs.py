@@ -1,0 +1,511 @@
+"""Outputs and write checks as the invoker and the worker apply them: the run's manifests, what a run does to
+`out`, and the checks that stop an invocation before anything runs."""
+
+import os
+import pickle
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from zest.core import ir, locations
+from zest.core.check import check_access
+from zest.core.encoding import encode
+from zest.core.expand import Expander
+from zest.core.ir import Each, Link, Outputs, ParamSlot, TaskSpec
+from zest.exec import protocol
+from zest.exec.runtime import Runtime
+from zest.frontend import importhook
+from zest.session.invocation import Invocation
+from zest.state import layout, manifests
+from zest.surfaces import args as argmod
+
+ZEST = str(Path(sys.executable).with_name("zest"))
+
+
+@pytest.fixture
+def project(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "pyproject.toml").write_text("")
+    yield root
+    for name in [n for n in sys.modules if n.startswith("zest.zestfiles.")]:
+        del sys.modules[name]
+    importhook._State.root = None
+    importhook._State.sources.clear()
+    importhook._State.executed.clear()
+
+
+def zest(project, *args):
+    return subprocess.run([ZEST, *args], cwd=project, capture_output=True, text=True, timeout=60, check=False)
+
+
+def write_zestfile(project, source):
+    (project / "Zestfile.py").write_text(textwrap.dedent(source))
+
+
+def run_in_worker(project, source, name="t", **fields):
+    """Run one work item through a `Runtime` in this process, as a worker would."""
+    path = project / "Zestfile.py"
+    path.write_text(textwrap.dedent(source))
+    importhook.install(str(project))
+    digest = importhook.register(str(path)).digest
+    lay = layout.Layout(str(project))
+    layout.store_snapshot(lay, digest, path.read_bytes())
+    module = importhook.module_name(str(project), str(path))
+    item = protocol.WorkItem(
+        invocation="i",
+        run="r1",
+        task=protocol.TaskRef(
+            f"{path}:{name}", ir.Locator(str(path), module, name), (protocol.Snapshot(module, str(path), digest),)
+        ),
+        log=str(project / "log"),
+        **fields,
+    )
+    return Runtime(str(project)).run(item), lay
+
+
+# the manifests of a run ----------------------------------------------------------------------------------
+
+
+def test_the_manifest_is_being_written_while_the_task_runs_and_lists_the_files_afterwards(project):
+    out = project / "out"
+    seen = project / "seen"
+    source = f"""
+        import os
+        from zest.state import layout, manifests
+
+        def t(*, out):
+            m = manifests.read(layout.Layout({str(project)!r}), str(out))
+            open({str(seen)!r}, "w").write(m.state + " " + m.run)
+            (out / "a.txt").write_text("a")
+    """
+    keyed = ((str(out), (("seed", "int", "3"),)),)
+    envelope, lay = run_in_worker(project, source, outs=(("out", str(out)),), keyed=keyed)
+    assert envelope.status == protocol.OK, envelope.error
+    assert seen.read_text() == "being-written r1"
+    done = manifests.read(lay, str(out))
+    assert done is not None and done.state == manifests.WRITTEN and done.run == "r1"
+    assert "a.txt" in done.files
+    assert done.values == (("seed", "int", "3"),)
+
+
+def test_each_run_gives_the_manifest_a_new_identity(project):
+    out = project / "out"
+    source = "def t(*, out):\n    (out / 'a').write_text('a')\n"
+    _, lay = run_in_worker(project, source, outs=(("out", str(out)),))
+    first = manifests.read(lay, str(out))
+    run_in_worker(project, source, outs=(("out", str(out)),))
+    second = manifests.read(lay, str(out))
+    assert first is not None and second is not None and first.identity != second.identity
+
+
+def test_a_manifest_of_another_format_counts_as_missing(project):
+    import json
+
+    lay = layout.Layout(str(project))
+    out = str(project / "out")
+    os.makedirs(out)
+    manifests.finish(lay, out, "r")
+    path = manifests.path_of(lay, out)
+    raw = json.loads(Path(path).read_text())
+    assert raw["format"] == 1
+    raw["format"] = 2
+    Path(path).write_text(json.dumps(raw))
+    assert manifests.read(lay, out) is None
+
+
+def test_a_failed_run_does_not_claim_a_file_the_user_wrote_at_a_creates_path(project):
+    mine = project / "gen" / "x.h"
+    mine.parent.mkdir()
+    mine.write_text("mine")
+    envelope, lay = run_in_worker(
+        project, "def t():\n    raise RuntimeError('no')\n", creates=(("gen/x.h", str(mine)),)
+    )
+    assert envelope.status == protocol.FAILED
+    found = manifests.read(lay, str(mine))
+    assert found is not None and found.files == {}
+
+
+def test_a_failed_run_lists_the_creates_path_it_did_write(project):
+    made = project / "gen" / "x.h"
+    source = f"def t():\n    import pathlib\n    pathlib.Path({str(made.parent)!r}).mkdir(exist_ok=True)\n    pathlib.Path({str(made)!r}).write_text('z')\n    raise RuntimeError('no')\n"
+    envelope, lay = run_in_worker(project, source, creates=(("gen/x.h", str(made)),))
+    assert envelope.status == protocol.FAILED
+    found = manifests.read(lay, str(made))
+    assert found is not None and list(found.files) == [""]
+
+
+def test_a_failed_run_keeps_the_creates_file_an_earlier_run_wrote_and_left_alone(project):
+    made = project / "gen" / "x.h"
+    made.parent.mkdir()
+    made.write_text("ours")
+    lay = layout.Layout(str(project))
+    manifests.finish(lay, str(made), "earlier")
+    envelope, _ = run_in_worker(project, "def t():\n    raise RuntimeError('no')\n", creates=(("gen/x.h", str(made)),))
+    assert envelope.status == protocol.FAILED
+    found = manifests.read(lay, str(made))
+    assert found is not None and list(found.files) == [""]
+
+
+def test_emptying_that_fails_partway_leaves_the_manifest_being_written_and_the_users_files_unclaimed(
+    project, monkeypatch
+):
+    out = project / "out"
+    out.mkdir()
+    (out / "theirs.txt").write_text("keep")
+    lay = layout.Layout(str(project))
+
+    def broken(*_):
+        raise OSError("read-only directory")
+
+    monkeypatch.setattr("zest.state.restore.shutil.move", broken)
+    envelope, _ = run_in_worker(project, "def t(*, out):\n    pass\n", outs=(("out", str(out)),))
+    assert envelope.status == protocol.FAILED
+    found = manifests.read(lay, str(out))
+    assert found is not None and found.state == manifests.BEING_WRITTEN
+    assert (out / "theirs.txt").read_text() == "keep"
+
+
+def test_a_missing_creates_path_is_a_failure_that_names_the_task_and_the_path(project):
+    path = project / "gen" / "x.h"
+    envelope, _ = run_in_worker(project, "def t():\n    pass\n", creates=(("gen/x.h", str(path)),))
+    assert envelope.status == protocol.FAILED and envelope.error is not None
+    assert "`t`" in envelope.error.message and str(path) in envelope.error.message
+
+
+def test_scratch_directories_go_where_the_work_item_says(project):
+    parent = project / "scratch-here"
+    source = "def t(tmp):\n    return str(tmp)\n"
+    envelope, _ = run_in_worker(project, source, scratch=("tmp",), scratch_dir=str(parent))
+    assert envelope.status == protocol.OK and envelope.value is not None
+    assert pickle.loads(envelope.value).startswith(str(parent))
+
+
+# whole invocations ---------------------------------------------------------------------------------------
+
+OUT_TASK = """
+    from pathlib import Path
+    from zest import Out
+
+    def build(*, out: Out):
+        print("saw", sorted(p.name for p in out.iterdir()))
+        (out / "mine.txt").write_text("made")
+"""
+
+
+def test_a_second_run_empties_out_deletes_its_own_files_and_rescues_foreign_ones(project):
+    write_zestfile(project, OUT_TASK)
+    first = zest(project, "build")
+    assert first.returncode == 0, first.stderr
+    (out,) = (project / "zest-out" / "build").iterdir()
+    (out / "foreign.txt").write_text("not zest's")
+    second = zest(project, "build")
+    assert second.returncode == 0, second.stderr
+    assert "saw []" in second.stdout
+    rescued = [p for p in (project / ".zest" / "rescued").rglob("*") if p.is_file()]
+    assert [p.name for p in rescued] == ["foreign.txt"] and rescued[0].read_text() == "not zest's"
+    assert "warning:" in second.stderr and "foreign.txt" in second.stderr and ".zest/rescued" in second.stderr
+
+
+def test_a_run_fails_when_a_creates_path_doesnt_exist_afterwards_and_dependants_dont_run(project):
+    write_zestfile(
+        project,
+        """
+        from zest import creates, needs
+
+        @creates("gen/regs.h")
+        def gen():
+            pass
+
+        def use(g=needs(gen)):
+            print("use ran")
+    """,
+    )
+    r = zest(project, "use")
+    assert r.returncode == 1
+    assert "gen" in r.stderr and "gen/regs.h" in r.stderr and "use ran" not in r.stdout
+
+
+WRITER_READER = """
+    from pathlib import Path
+    from zest import creates, each, needs, source
+
+    @creates("gen/regs.h")
+    def writer():
+        Path("gen").mkdir(exist_ok=True)
+        Path("gen/regs.h").write_text("h")
+"""
+
+
+def test_a_static_source_covering_a_creates_path_stops_the_invocation_before_anything_runs(project):
+    write_zestfile(
+        project,
+        WRITER_READER
+        + """
+    def reader(files=needs(source("gen/*.h", allow_empty=True))):
+        print("reader ran")
+    """,
+    )
+    r = zest(project, "reader", "writer")
+    assert r.returncode == 2, r.stderr
+    assert "gen/regs.h" in r.stderr and "@source" in r.stderr
+    assert "needs(writer)" in r.stderr
+    assert not (project / "gen").exists() and "reader ran" not in r.stdout
+
+
+def test_a_static_source_covering_a_creates_path_is_reported_before_the_source_is_evaluated(project):
+    write_zestfile(
+        project,
+        WRITER_READER
+        + """
+    def reader(files=needs(source("gen/*.h"))):
+        print("reader ran")
+    """,
+    )
+    r = zest(project, "reader", "writer")
+    assert r.returncode == 2, r.stderr
+    assert "needs(writer)" in r.stderr
+    assert "matches no file" not in r.stderr and "rerun with" not in r.stderr
+
+
+def test_a_dynamic_source_listing_a_written_path_fails_the_check_without_a_rerun_hint(project):
+    write_zestfile(
+        project,
+        WRITER_READER
+        + """
+    @source
+    def headers():
+        return [Path("gen/regs.h")]
+
+    def reader(files=needs(headers)):
+        print("reader ran")
+    """,
+    )
+    r = zest(project, "reader", "writer")
+    assert r.returncode == 2, r.stderr
+    assert "gen/regs.h" in r.stderr and "rerun with" not in r.stderr
+    assert not (project / "gen").exists()
+
+
+def test_the_access_check_runs_before_a_source_is_evaluated(project):
+    write_zestfile(
+        project,
+        """
+        from pathlib import Path
+        from zest import creates, needs, source
+
+        @source
+        def noisy():
+            Path("evaluated").write_text("yes")
+            return []
+
+        @creates("gen/x")
+        def one(n=needs(noisy)): pass
+
+        @creates("gen/x")
+        def two(): pass
+    """,
+    )
+    r = zest(project, "one", "two")
+    assert r.returncode == 2, r.stderr
+    assert "gen/x" in r.stderr
+    assert not (project / "evaluated").exists()
+
+
+FAN_OUT = """
+    from pathlib import Path
+    from zest import creates, each, needs, source
+
+    {props}
+
+    @creates("gen/shared.h")
+    def prove(prop: str):
+        print("prove ran")
+
+    def top(r=needs(prove, prop=each(props))):
+        print("top ran")
+"""
+
+
+PROPS_SOURCE = """@source
+    def props():
+        return ["a", "b"]"""
+
+PROPS_TASK = """@creates("gen/p")
+    def props():
+        Path("gen").mkdir(exist_ok=True)
+        Path("gen/p").write_text("p")
+        return ["a", "b"]"""
+
+
+@pytest.mark.parametrize("props", [PROPS_SOURCE, PROPS_TASK], ids=["source", "task"])
+def test_points_of_a_fan_out_that_write_one_path_are_never_scheduled(project, props):
+    write_zestfile(project, FAN_OUT.format(props=props))
+    r = zest(project, "top")
+    assert r.returncode in (1, 2), r.stderr
+    assert "gen/shared.h" in r.stderr
+    assert "prove ran" not in r.stdout and "top ran" not in r.stdout
+
+
+KEEP_GOING_FAN_OUTS = """
+    from pathlib import Path
+    from zest import creates, each, needs
+
+    @creates("gen/props")
+    def props():
+        Path("gen").mkdir(exist_ok=True)
+        Path("gen/props").write_text("p")
+        return ["a", "b"]
+
+    @creates("gen/props2")
+    def props2(p=needs(props)):
+        Path("gen/props2").write_text("p")
+        return ["a"]
+
+    @creates("gen/shared.h")
+    def clash(prop: str):
+        print("clash ran")
+
+    def top(r=needs(clash, prop=each(props))):
+        print("top ran")
+
+    @creates("gen/shared.h")
+    def lone(prop: str):
+        Path("gen/shared.h").write_text("h")
+        print("lone ran")
+
+    def later(r=needs(lone, prop=each(props2))):
+        print("later ran")
+"""
+
+
+def test_points_a_check_rejects_leave_no_writes_behind_for_later_fan_outs(project):
+    write_zestfile(project, KEEP_GOING_FAN_OUTS)
+    r = zest(project, "--keep-going", "top", "later")
+    assert "gen/shared.h" in r.stderr
+    assert "clash ran" not in r.stdout and "top ran" not in r.stdout
+    assert "lone ran" in r.stdout and "later ran" in r.stdout
+
+
+# the access set of an invocation -------------------------------------------------------------------------
+
+
+def _inv(specs):
+    inv = Invocation(argmod.parse([]), None)
+    inv._specs = {"/z": {s.name: s for s in specs}}
+    inv._loaded = {"/z": SimpleNamespace(directory="/proj")}  # ty: ignore[invalid-assignment]
+    return inv
+
+
+def _hashed_spec(name):
+    out = ParamSlot("out", ir.OUT, "", encode("zest-out/shared/{hash}"))
+    return TaskSpec(
+        id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=ir.TASK, flags=0,
+        name=name, params=(ParamSlot("seed", ir.VALUE, "", None), out), outputs=Outputs(template="shared/{hash}"),
+    )  # fmt: skip
+
+
+class _Ask:
+    def convert(self, task, name, raw):
+        return encode(raw)
+
+    def each(self, callback, assignment):
+        return []
+
+
+def _top(name, *links):
+    return TaskSpec(
+        id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=ir.TASK, flags=0,
+        name=name, params=tuple(ParamSlot(link.param, ir.NEEDS, "", None, True, False) for link in links),
+        links=links,
+    )  # fmt: skip
+
+
+def _paths(specs, requested, monkeypatch=None):
+    table = {s.id: s for s in specs}
+    graph = Expander(table, {}, _Ask())([ir.task_id(r) for r in requested])
+    inv = _inv(specs)
+    return graph, inv.run_paths(graph, graph.order)
+
+
+def test_the_same_task_with_different_values_on_one_hashed_path_is_a_hash_clash(monkeypatch):
+    monkeypatch.setattr("zest.core.expand.location_hash", lambda *_: "same")
+    monkeypatch.setattr("zest.core.locations.location_hash", lambda *_, **__: "same")
+    sim = _hashed_spec("sim")
+    link = Link("r", sim.id, each=(Each("seed", ir.EACH_LIST, (encode(1), encode(2))),))
+    graph, runs = _paths([sim, _top("top", link)], ["top"])
+    assert all(w.hashed for r in runs for w in r.writes)
+    errors = check_access(graph, runs)
+    assert len(errors) == 1 and "hash clash" in str(errors[0])
+
+
+def test_two_different_tasks_on_one_hashed_path_are_not_a_hash_clash(monkeypatch):
+    monkeypatch.setattr("zest.core.expand.location_hash", lambda *_: "same")
+    monkeypatch.setattr("zest.core.locations.location_hash", lambda *_, **__: "same")
+    one, two = _hashed_spec("one"), _hashed_spec("two")
+    links = (Link("a", one.id, fixed=(("seed", encode(1)),)), Link("b", two.id, fixed=(("seed", encode(1)),)))
+    graph, runs = _paths([one, two, _top("top", *links)], ["top"])
+    errors = check_access(graph, runs)
+    assert len(errors) == 1 and "hash clash" not in str(errors[0]) and "`one" in str(errors[0])
+
+
+def test_the_values_behind_a_location_are_those_its_template_names_and_its_hash_covers():
+    names = ["seed", "config", "jobs"]
+    keyed = ["seed", "config"]
+    assert locations.values_behind(None, names, keyed) == ["seed", "config"]
+    assert locations.values_behind("out/{seed}/{hash}", names, keyed) == ["seed", "config"]
+    assert locations.values_behind("out/{seed}", names, keyed) == ["seed"]
+    assert locations.values_behind("out/{jobs}", names, keyed) == ["jobs"]
+    assert locations.values_behind("out", names, keyed) == []
+
+
+def test_a_source_a_task_sweeps_over_is_checked_for_the_paths_it_lists(project):
+    write_zestfile(
+        project,
+        WRITER_READER
+        + """
+    @source
+    def headers():
+        return [Path("gen/regs.h")]
+
+    def sweeper(header: Path = each(headers)):
+        print("sweeper ran")
+    """,
+    )
+    r = zest(project, "sweeper", "writer")
+    assert r.returncode == 2, r.stderr
+    assert "gen/regs.h" in r.stderr
+    assert "sweeper ran" not in r.stdout and not (project / "gen").exists()
+
+
+def test_run_paths_reads_every_path_parameter_of_a_task_and_of_a_source(project):
+    def slot(name, default, role=ir.VALUE):
+        return ParamSlot(name, role, "", encode(default))
+
+    def make(name, kind, *params):
+        return TaskSpec(
+            id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=kind, flags=0,
+            name=name, params=params,
+        )  # fmt: skip
+
+    task = make("task", ir.TASK, slot("n", 1), slot("second", Path("/p/second.h")))
+    src = make("src", ir.SOURCE, slot("data", Path("/p/data.csv")))
+    plain = make("plain", ir.SOURCE, slot("n", 1))
+    link_src = Link("a", src.id)
+    link_plain = Link("b", plain.id)
+    top = TaskSpec(
+        id=ir.task_id("top"), full_path="/z:top", locator=ir.Locator("/z", "m", "top"), kind=ir.TASK, flags=0,
+        name="top", params=tuple(ParamSlot(n, ir.NEEDS, "", None, True, False) for n in "abc"),
+        links=(link_src, link_plain, Link("c", task.id)),
+    )  # fmt: skip
+    specs = [task, src, plain, top]
+    _, runs = _paths(specs, ["top"])
+    by_name = {r.name: r for r in runs}
+    assert by_name["task"].reads == ("/p/second.h",)
+    assert by_name["src"].reads == ("/p/data.csv",)
+    assert "plain" not in by_name
+    assert all(r.writes == () for r in runs if r.name in ("src", "task"))

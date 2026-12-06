@@ -58,7 +58,9 @@ class WorkItem(NamedTuple):
     for a value that couldn't be pickled and is converted again by the worker, with the values its `needs` link fixed.
     `inputs` is a pickled dict from a parameter to the result of its dependency, or to the results of a fan-out (see
     `Runtime`). `args` are the pickled pass-through arguments, `outs` the `(name, absolute path)` of each output
-    directory and `scratch` the names of the `Scratch` parameters."""
+    directory and `scratch` the names of the `Scratch` parameters. `creates` are the `(template, absolute path)` of
+    each `@creates`. `keyed` is `(location, ((name, tag, text), ...))` for each output location: the values behind
+    its hash. `scratch_dir` is where `Scratch` directories go, None for the temp directory."""
 
     invocation: str
     run: str
@@ -70,6 +72,9 @@ class WorkItem(NamedTuple):
     outs: tuple = ()
     inputs: bytes = b""
     scratch: tuple = ()
+    creates: tuple = ()
+    keyed: tuple = ()
+    scratch_dir: str | None = None
 
 
 class ErrorInfo(NamedTuple):
@@ -77,6 +82,7 @@ class ErrorInfo(NamedTuple):
     message: str
     traceback: str  # empty when only the message is to be shown
     task_failed: bool
+    notes: tuple[str, ...] = ()  # lines shown after the failure, such as where a `Scratch` directory was kept
 
 
 class ResultEnvelope(NamedTuple):

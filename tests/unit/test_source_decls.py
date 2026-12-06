@@ -524,6 +524,12 @@ class _Hooks:
     def fan_out(self, node, results):
         return {}
 
+    def check_added(self, runs):
+        return None
+
+    def check_source(self, run, envelope):
+        return None
+
     def record(self, record):
         pass
 

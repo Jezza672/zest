@@ -7,7 +7,10 @@ from zest.core.errors import UsageError
 from zest.core.ir import TaskSpec
 
 if TYPE_CHECKING:
+    from zest.core.check import AccessSet, RunPaths
+    from zest.core.errors import CheckError
     from zest.core.expand import Graph
+    from zest.core.ir import Write
     from zest.exec.executors.local import LocalExecutor
     from zest.exec.protocol import ResultEnvelope
     from zest.frontend.callbacks import Callbacks
@@ -68,6 +71,9 @@ class Invocation:
         self._dropped: list[tuple[str, str]] = []  # requested tasks left out under -k: (task, failed source name)
         self._pickled: dict = {}  # encoded value -> pickled value, or None when it can't be pickled
         self.callbacks: Callbacks | None = None
+        self._access: AccessSet | None = None  # the writes and reads of the graph, once it is expanded
+        self._written: list[tuple[RunPaths, Write]] = []  # every write of a run that passed the access check
+        self._static: dict[str, tuple[RunPaths, tuple, str]] = {}  # static source runs: label, patterns, directory
 
     # step 2
     def locate(self) -> None:
@@ -320,6 +326,7 @@ class Invocation:
                     self._dropped.append((specs[waiting.requested].name, producer.name))
                     if not self.args.flag("plan"):
                         self.console.not_run(typed[waiting.requested])
+        self._check_access(graph)
         if evaluate == "all":
             self._evaluate_sources(expander, graph, _Hooks(self, graph, typed))
             if self._failed and not self.args.flag("keep_going"):
@@ -336,6 +343,122 @@ class Invocation:
         files = {spec.locator.zestfile: self._loaded[spec.locator.zestfile] for spec in used}
         values.warn_conflicts(files.values(), self.console.warning)
         return expander, graph, wanted
+
+    def run_paths(self, graph: Graph, rids, reads: bool = True) -> list[RunPaths]:
+        """What each of the runs `rids` writes and, when `reads`, the `Path` values it receives, as plain data.
+        A source writes nothing, and is left out when it receives no `Path`.
+
+        Raises:
+            UsageError: a `@creates` path or an output template names a value the task doesn't have.
+        """
+        from zest.core import ir, locations
+        from zest.core.check import READER_TASK, RunPaths
+        from zest.core.encoding import paths_in
+
+        specs = self.all_specs()
+        found = []
+        for rid in rids:
+            run = graph.runs[rid]
+            spec = specs[run.task]
+            writes = []
+            if spec.kind != ir.SOURCE:
+                directory = self._loaded[spec.locator.zestfile].directory
+                assignment = dict(run.assignment)
+                if any(p.role == ir.OUT for p in spec.params):
+                    template = spec.outputs.template
+                    hashed = template is None or "{hash}" in template
+                    writes.append(ir.Write(self.run_location(graph, rid), ir.WRITE_OUT, hashed))
+                for template in spec.outputs.creates:
+                    rendered = locations.render_template(template, assignment, run.keyed)
+                    writes.append(ir.Write(locations.templated_location(directory, rendered), ir.WRITE_CREATES))
+            read = [p for _, enc in run.own for p in paths_in(enc)] if reads else []
+            if spec.kind == ir.SOURCE and not read:
+                continue
+            keyed = tuple((n, e.data) for n, e in run.assignment if n in run.keyed)
+            found.append(
+                RunPaths(
+                    rid, _label(spec.name, run.own), spec.name, run.task, tuple(writes), tuple(read), READER_TASK, keyed
+                )
+            )
+        return found
+
+    def _check_access(self, graph: Graph) -> None:
+        """Check the writes and the `Path` reads of every run in the graph, before anything runs.
+
+        Raises:
+            CheckError: two runs write the same place, one reads what another writes without being ordered, or
+                a static source covers a path a task writes.
+        """
+        from zest.core.check import AccessSet, check_access, format_errors
+        from zest.core.errors import CheckError
+
+        access = self._access = AccessSet(graph)
+        self._written = []
+        self._static = {}
+        runs = self.run_paths(graph, graph.order)
+        errors = check_access(graph, runs, access)
+        errors += self._static_errors(graph, graph.order, runs)
+        for rid, envelope in self._evaluated.items():
+            errors += self._source_errors(rid, envelope)
+        if errors:
+            raise CheckError(format_errors(errors))
+
+    def _static_errors(self, graph: Graph, rids, runs: list[RunPaths]) -> list[CheckError]:
+        """The errors for static sources among `rids` that cover a path some run writes, and for writes of
+        `runs` that a static source covers. `runs` are the runs `rids` give, as `run_paths` returns them.
+
+        A static source lists files by name, so a path a task creates is in it from the first invocation, whether
+        or not the file exists yet. Records the writes it saw, for static sources that are added later.
+        """
+        from zest.core import ir
+        from zest.core.check import READER_STATIC, RunPaths, static_source_conflict
+        from zest.frontend import globbing
+
+        assert self.callbacks is not None
+        specs = self.all_specs()
+        added = []
+        for rid in rids:
+            run = graph.runs[rid]
+            decl = self.callbacks.tasks[run.task][1]
+            if decl.static is None or specs[run.task].kind != ir.SOURCE:
+                continue
+            spec = specs[run.task]
+            base = spec.locator.directory or os.path.dirname(spec.locator.zestfile)
+            label = RunPaths(rid, spec.name, spec.name, run.task, (), (), READER_STATIC)
+            added.append((rid, label, decl.static[0], base))
+        new = [(r, w) for r in runs for w in r.writes]
+        errors = []
+        for _, label, patterns, base in added:
+            errors += [
+                static_source_conflict(label, w.path, r, w)
+                for r, w in self._written
+                if globbing.covers(patterns, base, w.path, w.kind == ir.WRITE_OUT)
+            ]
+        for label, patterns, base in (*self._static.values(), *((a, b, c) for _, a, b, c in added)):
+            errors += [
+                static_source_conflict(label, w.path, r, w)
+                for r, w in new
+                if globbing.covers(patterns, base, w.path, w.kind == ir.WRITE_OUT)
+            ]
+        if not errors:
+            self._static.update({rid: (label, patterns, base) for rid, label, patterns, base in added})
+            self._written.extend(new)
+        return errors
+
+    def _source_errors(self, rid: str, envelope: ResultEnvelope) -> list[CheckError]:
+        """The errors for a source that finished and lists a path another run writes without being ordered
+        against it. The listed paths are recorded as reads of the source."""
+        from zest.core.check import READER_SOURCE, READER_STATIC, RunPaths
+
+        access = self._access
+        if access is None or not envelope.paths:
+            return []
+        found = access.graph.runs[rid]
+        spec = self.all_specs()[found.task]
+        assert self.callbacks is not None
+        decl = self.callbacks.tasks[found.task][1]
+        kind = READER_STATIC if decl.static is not None else READER_SOURCE
+        return access.add_reads(RunPaths(rid, spec.name, spec.name, found.task, (), tuple(envelope.paths), kind))
 
     def failed(self) -> bool:
         """Whether a task or source has failed in this invocation."""
@@ -359,8 +482,17 @@ class Invocation:
 
     def locations_of(self, graph: Graph, spec: TaskSpec) -> list[str]:
         """The output directories of the requested runs of a task."""
+        from zest.core import ir
+
         key = self.key_of(spec)
-        return [self.run_location(graph, r) for r in graph.requested if graph.runs[r].task == key]
+        found = []
+        for r in graph.requested:
+            if graph.runs[r].task != key:
+                continue
+            if any(p.role == ir.OUT for p in spec.params):
+                found.append(self.run_location(graph, r))
+            found.extend(w.path for w in self.run_paths(graph, [r], False)[0].writes if w.kind == ir.WRITE_CREATES)
+        return found
 
     def plan(self) -> list[tuple[str, str, str, str]] | None:
         """What a run would do, as (task, number of runs or "?", outcome, reason) for each task. Sources are
@@ -432,6 +564,7 @@ class Invocation:
     def _run_sources(self, expander, graph: Graph, hooks: _Hooks, todo: set[str], keep_going: bool) -> None:
         """Evaluate the source runs `todo`, which need nothing but each other, one worker at a time, and keep
         the envelopes of the ones that finish, failed or not, in `_evaluated`."""
+        from zest.core.errors import CheckError
         from zest.exec import scheduler
 
         if not todo:
@@ -449,7 +582,13 @@ class Invocation:
             only=todo,
             done=self._evaluated,
         )
-        summary = sched.run()
+        hooks.checking_sources = True
+        try:
+            summary = sched.run()
+        finally:
+            hooks.checking_sources = False
+        if hooks.check_failures:
+            raise CheckError("\n".join(hooks.check_failures))
         for rid, status in summary.status.items():
             if rid in summary.results and status in (scheduler.DONE, scheduler.FAILED):
                 self._evaluated[rid] = summary.results[rid]
@@ -466,6 +605,7 @@ class Invocation:
         Without `--keep-going` the step stops there.
         """
         from zest.core import ir
+        from zest.core.errors import CheckError
         from zest.exec import protocol
         from zest.exec.protocol import ErrorInfo
 
@@ -492,7 +632,7 @@ class Invocation:
             for node in ready:
                 try:
                     values = hooks.fan_out(node, self._evaluated)
-                    expander.deferred(graph, node.id, values)
+                    delta = expander.deferred(graph, node.id, values)
                 except UsageError as e:
                     skipped.add(node.id)
                     self._unusable.add(node.consumer)
@@ -503,6 +643,10 @@ class Invocation:
                     hooks.failed(node.consumer, error)
                     if not keep_going:
                         return
+                    continue
+                problem = hooks.check_added([r.id for r in delta.runs])
+                if problem is not None:
+                    raise CheckError(problem)
             hooks.prepare()
 
     def _ok(self, rid: str) -> bool:
@@ -754,6 +898,15 @@ class Invocation:
 
 _NOT_RUN_SHOWN = 10  # requested tasks listed as not run after a failure
 
+
+def _label(name: str, own) -> str:
+    """A run as shown in a message: its task and the values it receives."""
+    shown = [f"{n}={e.text}" for n, e in own][:4]
+    if len(own) > 4:
+        shown.append("\u2026")
+    return f"{name} ({' '.join(shown)})" if shown else name
+
+
 _REASONS = {
     "source": "evaluated on every invocation",
     "interactive": "interactive",
@@ -763,6 +916,14 @@ _REASONS = {
     "not-cached": "not cached",
     "no-entry": "no entry yet",
 }
+
+
+def _values_behind(run, template: str | None) -> tuple[tuple[str, str, str], ...]:
+    """The (name, tag, text) of the values that the location `template` gives a run depends on."""
+    from zest.core import locations
+
+    names = set(locations.values_behind(template, (n for n, _ in run.assignment), run.keyed))
+    return tuple((n, e.tag, e.text) for n, e in run.assignment if n in names)
 
 
 def _relative(path: str, start: str) -> str:
@@ -803,6 +964,8 @@ class _Hooks:
         self._consumers: dict[str, list[str]] = {}
         self._indexed = -1
         self._prepared: dict[str, tuple[tuple, tuple]] = {}
+        self.checking_sources = False  # set while step 6 evaluates sources
+        self.check_failures: list[str] = []  # the access check's messages for the sources that step 6 evaluated
 
     def prepare(self) -> None:
         """Convert and pickle the values of every run that is known, so that anything that can be refused is
@@ -877,6 +1040,16 @@ class _Hooks:
                 inputs[edge.param] = ("one", results[edge.producers[0]].value)
         outs = tuple((s.name, inv.run_location(self.graph, rid)) for s in spec.params if s.role == ir.OUT)
         scratch = tuple(s.name for s in spec.params if s.role == ir.SCRATCH)
+        made = inv.run_paths(self.graph, [rid], False)[0].writes if spec.kind != ir.SOURCE else ()
+        creates = tuple(
+            (template, w.path)
+            for template, w in zip(spec.outputs.creates, (w for w in made if w.kind == ir.WRITE_CREATES), strict=True)
+        )
+        out_template = next((s.default.text for s in spec.params if s.role == ir.OUT and s.default is not None), None)
+        keyed = tuple(
+            (path, _values_behind(run, template))
+            for template, path in [(out_template, p) for _, p in outs] + list(creates)
+        )
         return protocol.WorkItem(
             invocation=inv.id,
             run=rid,
@@ -887,7 +1060,38 @@ class _Hooks:
             outs=outs,
             inputs=pickle.dumps(inputs),
             scratch=scratch,
+            creates=creates,
+            keyed=keyed,
+            scratch_dir=os.path.abspath(os.environ["ZEST_SCRATCH_DIR"]) if os.environ.get("ZEST_SCRATCH_DIR") else None,
         )
+
+    def check_added(self, runs) -> str | None:
+        """The error for runs that expansion added, checked against everything in the graph, or None. Runs
+        that fail the check aren't kept in the set of writes and reads."""
+        from zest.core.check import check_access, format_errors
+        from zest.core.errors import ZestError
+
+        access = self.inv._access
+        if access is None:
+            return None
+        try:
+            paths = self.inv.run_paths(self.graph, runs)
+        except ZestError as e:
+            return str(e)
+        errors = check_access(self.graph, paths, access)
+        errors += self.inv._static_errors(self.graph, runs, paths)
+        if errors:
+            access.forget(runs)
+            return format_errors(errors)
+        return None
+
+    def check_source(self, run, envelope) -> str | None:
+        """The error for a source that finished and lists a path another run writes without being ordered
+        against it, or None."""
+        from zest.core.check import format_errors
+
+        errors = self.inv._source_errors(run, envelope)
+        return format_errors(errors) if errors else None
 
     def fan_out(self, node, results):
         from zest.core import ir
@@ -911,6 +1115,9 @@ class _Hooks:
         """Report a failed run: the chain from the first requested task that needs it and the rerun command,
         then the other requested tasks that couldn't run."""
         inv = self.inv
+        if self.checking_sources and error.type == "CheckFailed":
+            self.check_failures.append(error.message)
+            return
         inv.mark_failed()
         chains = self._chains(run)
         first, *rest = chains

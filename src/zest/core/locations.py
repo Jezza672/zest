@@ -39,6 +39,22 @@ def template_fields(template: str) -> list[str]:
     return [m.group(1) for m in _FIELD.finditer(template)]
 
 
+def values_behind(template: str | None, assignment: Iterable[str], keyed: Iterable[str]) -> list[str]:
+    """The names, in the order of `assignment`, of the values a location depends on.
+
+    Those are the values the template names, and the keyed values that its `{hash}` covers. A location with no
+    template (the default directory) is covered by the hash alone, so every keyed value counts.
+    """
+    keyed = set(keyed)
+    if template is None:
+        wanted = keyed
+    else:
+        wanted = {f for f in template_fields(template) if f != "hash"}
+        if "hash" in template_fields(template):
+            wanted |= keyed
+    return [n for n in assignment if n in wanted]
+
+
 def render_template(
     template: str,
     assignment: Mapping[str, Encoded],

@@ -198,12 +198,21 @@ def _spec(
         doc=clean_doc(task.fn.__doc__),
         params=params,
         links=links,
+        outputs=ir.Outputs(template=_template(params), creates=task.creates),
         key=key,
         named=named and not name.startswith("_"),
     )
     if task.kind == ir.SOURCE:
         _check_source(spec, task)
     return spec
+
+
+def _template(params: tuple[ir.ParamSlot, ...]) -> str | None:
+    """The text of the first `Out` template among the parameters, or None when there is none."""
+    for p in params:
+        if p.role == ir.OUT and p.default is not None:
+            return p.default.text
+    return None
 
 
 def _check_source(spec: ir.TaskSpec, task: decl.TaskDecl) -> None:

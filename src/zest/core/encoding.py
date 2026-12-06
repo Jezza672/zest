@@ -109,3 +109,30 @@ def encode_param(owner: str, name: str, argument: Encoded) -> Encoded:
 def unencodable(type_name: str) -> Encoded:
     """A stand-in for a default value that has no canonical encoding. Its data is empty."""
     return Encoded(f"unencodable:{type_name}", b"", f"<{type_name}>")
+
+
+def paths_in(encoded: Encoded) -> list[str]:
+    """The paths a value holds, in order: the value itself when it is a `Path`, and every `Path` inside a list,
+    tuple, set or dict (keys included) or behind a `@parameter`."""
+    found: list[str] = []
+    _collect(encoded.data, found)
+    return found
+
+
+def _collect(data: bytes, found: list[str]) -> None:
+    taglen = int.from_bytes(data[:4], "big")
+    tag = data[4 : 4 + taglen].decode()
+    start = 4 + taglen + 8
+    payload = data[start:]
+    if tag == "path":
+        found.append(payload.decode("utf-8", "surrogateescape"))
+    elif tag.startswith("param:"):
+        _collect(payload, found)
+    elif tag in ("list", "tuple", "set", "dict"):
+        count = int.from_bytes(payload[:8], "big")
+        at = 8
+        for _ in range(count):
+            size = 4 + int.from_bytes(payload[at : at + 4], "big")
+            size += 8 + int.from_bytes(payload[at + size : at + size + 8], "big")
+            _collect(payload[at : at + size], found)
+            at += size

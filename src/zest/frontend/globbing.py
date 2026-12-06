@@ -79,6 +79,45 @@ def expand(
     return [Path(p) for p in found]
 
 
+def covers(patterns: Sequence[str | os.PathLike[str]], base: str, path: str, directory: bool = False) -> bool:
+    """Whether `patterns` could list `path`, an absolute normalised path, or a file inside it.
+
+    With `directory`, `path` is a directory that is written whole: a pattern that ends at the directory itself
+    doesn't cover it, because patterns list files, so only a pattern that goes on below it does.
+
+    This looks at names only and reads no directory. Wildcards and `**` follow the same rules as `expand`.
+    """
+    target = [p for p in path.split(os.sep) if p]
+    for pattern in patterns:
+        text = os.fspath(pattern)
+        parts = [p for p in os.path.normpath(os.path.join(base, text)).split(os.sep) if p]
+        if _covers(parts, target, is_glob(pattern), directory):
+            return True
+    return False
+
+
+def _covers(pattern: list[str], path: list[str], glob: bool, directory: bool) -> bool:
+    if not path:
+        return bool(pattern) or not directory
+    if not pattern:
+        return False
+    head, rest = pattern[0], pattern[1:]
+    if glob and head == "**":
+        if _covers(rest, path, glob, directory):
+            return True
+        name = path[0]
+        if name.startswith(".") or name in SKIPPED_DIRECTORIES:
+            return False
+        return _covers(pattern, path[1:], glob, directory)
+    if glob and any(c in head for c in WILDCARDS):
+        if path[0].startswith(".") and not head.startswith("."):
+            return False
+        matched = _regex(head).fullmatch(path[0]) is not None
+    else:
+        matched = head == path[0]
+    return matched and _covers(rest, path[1:], glob, directory)
+
+
 def _literal(pattern: str | os.PathLike[str], base: str, listed: dict[str, list[str] | None]) -> str:
     text = os.fspath(pattern)
     absolute = os.path.normpath(os.path.join(base, text))

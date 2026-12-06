@@ -548,10 +548,10 @@ class TestTemplates:
         project.zestfile(
             self.ZESTFILE
             + """
-    from zest import needs
+        from zest import needs
 
-    def top(s=needs(sim, seed=3), *, out: Out = ".build/top/{hash}/") -> Path:
-        return out / "x"
+        def top(s=needs(sim, seed=3), *, out: Out = ".build/top/{hash}/") -> Path:
+            return out / "x"
 """
         )
         assert project.out_dir("top", "config=a") != project.out_dir("top", "config=b")
@@ -589,7 +589,7 @@ class TestTemplates:
         r = project.zest("both", "seed=1")
         assert not r.ok, r
         assert project.count("sim") == 0 and project.count("both") == 0
-        assert ".build" in r.output or "seed_1" in r.output, r
+        assert os.path.join(".build", "sim", "seed_1") in r.output, r
 
 
 class TestOutputDirSetting:
@@ -907,6 +907,7 @@ class TestOneWriterPerFile:
         project.zestfile(self.READER_WRITER.format(decorator=""))
         r = project.zest("reader", "writer")
         assert not r.ok, r
+        assert "gen/regs.h" in r.output and "needs(writer)" in r.output, r
         assert project.count("reader") == 0 and project.count("writer") == 0
 
     def test_adding_a_needs_puts_them_in_order(self, project):

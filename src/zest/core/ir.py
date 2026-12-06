@@ -34,6 +34,11 @@ EACH_LIST = 0  # values given in the declaration
 EACH_CALLBACK = 1  # a function of parameters, called in the invoker
 EACH_TASK = 2  # the result of a task or source
 
+# Write kinds
+WRITE_OUT = 0  # an output directory
+WRITE_CREATES = 1  # a `@creates` path
+WRITE_MODIFIES = 2  # the directory a `@modifies` pattern starts from
+
 TaskId = str
 RunId = str
 
@@ -83,6 +88,12 @@ Link.__doc__ = """A dependency. `param` is the parameter that receives its resul
 `target` is a task key, None when `choose` picks it. `fixed` are (name, Encoded) pairs and `each` is a tuple of
 `Each`, one per swept parameter."""
 Outputs = namedtuple("Outputs", "template creates modifies local fingerprint", defaults=(None, (), (), (), None))
+Outputs.__doc__ = """What a task declares it writes. `template` is the text of its `Out` template, None for the default
+directory; `creates` and `modifies` are path templates and patterns, relative to the Zestfile."""
+
+Write = namedtuple("Write", "path kind hashed", defaults=(WRITE_OUT, False))
+Write.__doc__ = """A place a run writes: an absolute path, one of the WRITE_ kinds, and whether the path comes from a
+hash of the run's keyed values (the default directory, or a template that uses `{hash}`)."""
 
 
 class TaskSpec(

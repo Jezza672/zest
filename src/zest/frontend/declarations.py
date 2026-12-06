@@ -40,6 +40,7 @@ class TaskDecl:
         self.fn = fn
         self.kind = kind
         self.local: tuple = ()
+        self.creates: tuple[str, ...] = ()
         self.name = fn.__name__
         self.flags = flags
         self.fixed: dict = fixed or {}
@@ -69,6 +70,7 @@ class TaskDecl:
             self.kind,
         )
         alias.local = self.local
+        alias.creates = self.creates
         alias.links = list(self.links)
         alias.static = self.static
         return alias
@@ -241,6 +243,21 @@ def source(*args, allow_empty: bool = False) -> TaskDecl:
     task.kind = ir.SOURCE
     task.flags |= ALWAYS | HIDDEN
     return task
+
+
+def creates(*paths: str):
+    """Declare the paths a task writes at fixed places, relative to its Zestfile, as `@creates("gen/{block}.h")`.
+    A path can use the task's parameters. Several paths, and several uses of the decorator, add up."""
+    for path in paths:
+        if not isinstance(path, str):
+            raise TypeError(f"@creates takes paths as strings, not {type(path).__name__}")
+
+    def apply(fn):
+        task = _task_of(fn, "creates")
+        task.creates = (*task.creates, *paths)
+        return task
+
+    return apply
 
 
 def cached(fn=None, *, local=()):
