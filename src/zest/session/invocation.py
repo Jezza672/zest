@@ -250,10 +250,8 @@ class Invocation:
     def all_specs(self) -> dict[str, TaskSpec]:
         """Every loaded task spec, by key. A task's key is the id of the task its Zestfile binds to the spec's
         name, which is the spec's `id` except for an alias made with `bind`."""
-        from zest.core import ir
-
         return {
-            ir.spec_key(spec): spec
+            spec.table_key: spec
             for specs in self._specs.values()
             for spec in specs.values()
         }
@@ -261,9 +259,7 @@ class Invocation:
     @staticmethod
     def key_of(spec: TaskSpec) -> str:
         """The key of a spec in the table `all_specs` returns."""
-        from zest.core import ir
-
-        return ir.spec_key(spec)
+        return spec.table_key
 
     def expand_graph(self):
         """Expand the requested tasks into a graph of runs (lifecycle step 5) and check it (step 7).

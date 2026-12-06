@@ -5,6 +5,7 @@ USAGE = "usage: zest [options] [task ...] [name=value ...]"
 FLAG_HELP = """\
   --help, -h            with task names, everything about those tasks; otherwise this text
   --list [--all]        list tasks; --all includes hidden ones
+  --where               print the output directory of each named task
   --plan                show what would run, without running anything
   --keep-going, -k      keep running independent tasks after one fails
   -C <dir>              run as if zest were started in <dir>

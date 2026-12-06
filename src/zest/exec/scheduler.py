@@ -252,6 +252,8 @@ class Scheduler:
         if envelope.status == protocol.OK:
             self._status[rid] = DONE
             for waiter in self._waiters.pop(rid, ()):
+                if waiter not in self._needs:
+                    continue  # a node that was dropped when another producer failed
                 self._needs[waiter].discard(rid)
                 self._settle(waiter)
         else:

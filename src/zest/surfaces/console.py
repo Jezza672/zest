@@ -52,7 +52,7 @@ class Console:
         """`text`, with the arrows of a failure chain spelled `->` when the terminal can't show them."""
         try:
             "\u2192".encode(getattr(self.err, "encoding", None) or "ascii")
-        except (UnicodeEncodeError, LookupError):
+        except UnicodeEncodeError, LookupError:
             return text.replace("\u2192", "->")
         return text
 

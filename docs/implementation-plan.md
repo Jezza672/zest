@@ -248,16 +248,15 @@ class Decision:
 
 ## The five interfaces (§9)
 ```python
-class Expand(Protocol):
-    def __call__(self, specs: Mapping[TaskId, TaskSpec], requested: Sequence[Request],
-                 raw: RawValues, ask: Callbacks) -> Graph: ...            # runs, edges, deferred
-    def deferred(self, graph: Graph, node: DeferredId, values: Sequence[Encoded]) -> GraphDelta: ...
+class Expander:
+    def __init__(self, specs: Mapping[TaskId, TaskSpec], raw: Mapping[str, str], ask: Callbacks): ...
+    def __call__(self, requested: Sequence[TaskId]) -> Graph: ...        # runs, edges, deferred
+    def deferred(self, graph: Graph, node: DeferredId,
+                 values: Mapping[str, Sequence[Encoded]]) -> GraphDelta: ...   # swept parameter -> its values
 
-class Check(Protocol):
-    def __call__(self, graph: Graph, resources: ResourceView, force: bool) -> list[CheckError]: ...
+def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]: ...
 
-class Decide(Protocol):
-    def __call__(self, facts: Facts) -> Decision: ...
+def decide(facts: Facts) -> Decision: ...
 
 class Hash(Protocol):                                                     # state
     def files(self, paths: Sequence[str]) -> list[FileDigest]: ...
@@ -358,7 +357,7 @@ Each milestone lists its goal, modules, what it implements, the tests it turns g
 - **Goal:** tasks link into a graph of runs, values flow down links, fan-outs and choices expand, results reach dependants, and a failure stops what depends on it.
 - **Modules:** `core/expand`; `core/decide` (evaluate, run and unknown only); `core/check` (structural errors); `frontend/points`, `callbacks` (`each(lambda ...)`); `exec/scheduler` (the event loop with one worker); `surfaces/console` (failure chains and rerun commands); `surfaces/reports` (`--plan` with `× 3` and `× ?`).
 - **Implements:** §3 value flow; §4 *Runs* and *Expansion*, with every fan-out over a task's result deferred, because there is no cache yet; §5 *One decision function* in part; §7 *Failures* and `--keep-going`. J14, J17, J18, J38 (failures).
-- **Green:** `test_dependencies.py` all but the classes that use `include` (M10); `test_fanout.py` TestMapping, TestKeysAndLookup, TestCombinations, TestEachArguments, TestSweepingOwnParameter, TestResultShape; `test_parameters.py` TestOneSetOfValuesPerInvocation, TestCommandLineParametersIncludeDependencies.
+- **Green:** `test_dependencies.py` all but `TestDeclaredGraph::test_count_is_known_when_values_come_from_a_source` (M4), `TestDeclaredGraph::test_count_is_known_when_values_come_from_a_cached_task` and `TestWhenADependencyFails::test_failed_point_is_not_cached_but_the_others_are` (M6), and `TestNeeds::test_task_from_another_zestfile` and `TestTasksLinkExplicitly::test_task_with_the_same_name_in_another_zestfile_does_not_link`, which use `include` (M10); `test_fanout.py` TestMapping, TestKeysAndLookup, TestCombinations, TestEachArguments, TestResultShape, and TestSweepingOwnParameter all but `test_the_default_sweep_is_cached_per_point` (M6); `test_parameters.py` TestOneSetOfValuesPerInvocation all but `test_value_reaches_tasks_in_included_zestfiles` (M10), and TestCommandLineParametersIncludeDependencies; `test_cli_session.py` TestFailureMessage.
 - **Unit tests:** expansion over plain specs: the value order of §3, a shared dependency is one run, runs that differ only in `Unkeyed` values stay two, combinations, a self-sweep with and without a value, `choose`, deferred nodes, mapping keys; the scheduler's failure handling with a fake executor.
 - **Done when:** `--plan` shows `prove × 3` for a list and `prove × ?` for a task's result; a failed run's dependants are not run; the invocation exits 1 with the chain and the rerun command.
 - **Risks:** named-tuple keys must unpickle in workers and in later invocations; mapping order must be the order of the swept values.
@@ -519,8 +518,8 @@ Claims and the tidy-up come after the rest is stable, because they change when w
 | `test_parameter_types.py` | M2 | M2 | |
 | `test_parameters.py` | M2 | M10 | prefixes for includes |
 | `test_shared_parameters.py` | M2 | M10 | scope per Zestfile |
-| `test_dependencies.py` | M3 | M10 | includes |
-| `test_fanout.py` | M3 | M11 | points in parallel |
+| `test_dependencies.py` | M3 | M10 | includes; `TestDeclaredGraph::test_count_is_known_when_values_come_from_a_source` is M4, `TestDeclaredGraph::test_count_is_known_when_values_come_from_a_cached_task` and `TestWhenADependencyFails::test_failed_point_is_not_cached_but_the_others_are` are M6 |
+| `test_fanout.py` | M3 | M11 | points in parallel; `TestSweepingOwnParameter::test_the_default_sweep_is_cached_per_point` is M6 |
 | `test_sources.py` | M4 | M17 | completion runs the top level |
 | `test_outputs.py` | M5 | M10 | `output-dir` (after restore safety in M7 and `--what` in M9) |
 | `test_creates.py` | M5 | M8 | overlap with `@modifies` |

@@ -99,7 +99,7 @@ Settings are read lazily, only when a command needs one, from the five places in
 ## Runs
 A **run** is a task with one parameter assignment: every value the run receives, including `Unkeyed` ones, plus the values of every parameter in its dependencies that isn't fixed by code inside that closure. Two requests for the same run are one run, so a shared dependency runs once and a shared source is evaluated once. Two runs that differ only in `Unkeyed` values stay two runs, and so conflict over their output directory rather than being silently merged.
 
-The output directory of a run is `zest-out/<task>/<hash>/` next to its Zestfile (or under `output-dir`, or its template). `<hash>` is 12 hex characters of a hash over the keyed part of its parameter assignment, with a `Path` counted by its path; a template's `{hash}` covers the values the template doesn't name. It depends on parameter values only, so it is known before anything runs, without sources or the cache.
+The output directory of a run is `zest-out/<task>/<hash>/` next to its Zestfile (or under `output-dir`, or its template). `<hash>` is 12 hex characters of a hash over the keyed part of its parameter assignment, which includes the free parameters of its dependencies, with a `Path` counted by its path; a template's `{hash}` covers the values the template doesn't name. It depends on parameter values only, so it is known before anything runs, without sources or the cache.
 
 ## Expansion
 Starting from the requested tasks, expansion follows links and creates runs:

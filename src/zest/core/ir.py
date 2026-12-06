@@ -43,14 +43,6 @@ def task_id(full_path: str) -> TaskId:
     return hashlib.sha256(full_path.encode()).hexdigest()
 
 
-def spec_key(spec: TaskSpec) -> TaskId:
-    """The key a task spec has in the table of an invocation: its `id`, except for an alias made with `bind`,
-    which shares the original's `id` and so is keyed by the id of the path that names the alias."""
-    if spec.full_path.rpartition(":")[2] == spec.name:
-        return spec.id
-    return task_id(f"{spec.locator.zestfile}:{spec.name}")
-
-
 # Plain tuples rather than `typing.NamedTuple` or dataclasses: on Python 3.14 those import `annotationlib`
 # and `ast`, which the fast path mustn't (R18).
 
@@ -70,7 +62,11 @@ ParamSlot.__doc__ = (
     "default."
 )
 
-Each = namedtuple("Each", "param kind values target callback args", defaults=(EACH_LIST, (), None, None, ()))
+Each = namedtuple(
+    "Each",
+    "param kind values target callback args",
+    defaults=(EACH_LIST, (), None, None, ()),
+)
 Each.__doc__ = """The values a swept parameter takes. `values` are `Encoded` for EACH_LIST; `target` is a task key for
 EACH_TASK; `callback` names a function for EACH_CALLBACK, which takes the parameters named in `args`."""
 
@@ -78,7 +74,9 @@ Choose = namedtuple("Choose", "param branches default", defaults=((), None))
 Choose.__doc__ = """A dependency picked by the value of the parameter `param`: `branches` are (choice, task key) pairs and
 `default` an `Encoded` or None."""
 
-Link = namedtuple("Link", "param target fixed each choose", defaults=(None, None, (), (), None))
+Link = namedtuple(
+    "Link", "param target fixed each choose", defaults=(None, None, (), (), None)
+)
 Link.__doc__ = """A dependency. `param` is the parameter that receives its result, None for the decorator form.
 `target` is a task key, None when `choose` picks it. `fixed` are (name, Encoded) pairs and `each` is a tuple of
 `Each`, one per swept parameter."""
@@ -90,13 +88,21 @@ Outputs = namedtuple(
 class TaskSpec(
     namedtuple(
         "TaskSpec",
-        "id full_path locator kind flags name doc params links outputs uses runs_on version marks code_digest",
-        defaults=("", (), (), Outputs(), (), (), None, (), None),
+        "id full_path locator kind flags name doc params links outputs uses runs_on version marks code_digest key",
+        defaults=("", (), (), Outputs(), (), (), None, (), None, ""),
     )
 ):
-    """A task as plain data. `full_path` is the absolute Zestfile path, a colon and the task's name (§2)."""
+    """A task as plain data. `full_path` is the absolute Zestfile path, a colon and the task's name (§2).
+
+    `key` is the spec's key in the table of an invocation; it is empty when that is the `id`. An alias made
+    with `bind` shares the original's `id` and `full_path`, and has a key of its own."""
 
     __slots__ = ()
+
+    @property
+    def table_key(self) -> TaskId:
+        """The key of the spec in the table of an invocation."""
+        return self.key or self.id
 
     @property
     def hidden(self) -> bool:

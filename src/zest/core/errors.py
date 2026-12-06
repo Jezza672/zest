@@ -28,4 +28,6 @@ class RunFailed(ZestError):
 
 
 Error = namedtuple("Error", "message")
-Error.__doc__ = "What a callback returns when it can't give a value: a message for the user."
+Error.__doc__ = (
+    "What a callback returns when it can't give a value: a message for the user."
+)

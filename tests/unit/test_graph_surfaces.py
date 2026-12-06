@@ -41,6 +41,11 @@ def test_plan_shows_counts_and_unknown_counts():
     assert lines[2].startswith("one run")
 
 
+def test_the_flag_help_lists_where_and_plan():
+    text = reports.usage()
+    assert "--where" in text and "--plan" in text
+
+
 def zest(project, *args):
     exe = Path(sys.executable).with_name("zest")
     return subprocess.run(

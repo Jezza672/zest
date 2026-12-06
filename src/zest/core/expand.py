@@ -22,7 +22,10 @@ from zest.core.locations import location_hash
 
 DeferredId = str
 
-_VALUES = (VALUE, INTERACTIVE)  # the roles whose value comes from the command line, a default or a link
+_VALUES = (
+    VALUE,
+    INTERACTIVE,
+)  # the roles whose value comes from the command line, a default or a link
 
 Run = namedtuple("Run", "id task assignment own location_hash keyed", defaults=((),))
 Run.__doc__ = """A task with one parameter assignment. `own` holds the values the task receives, `Unkeyed` ones
@@ -168,16 +171,24 @@ class Expander:
                 todo.extend(e.target for e in link.each if e.kind == EACH_TASK)
         return seen
 
-    def _linked(self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, set[str]]:
+    def _linked(
+        self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]
+    ) -> dict[TaskId, set[str]]:
         """For each task, the names that every link reaching it fixes. A requested task has none: the command
         line reaches it directly."""
         fixed: dict[TaskId, set[str]] = {}
         for spec in reachable.values():
             for link in spec.links:
-                targets = [t for _, t in link.choose.branches] if link.choose is not None else [link.target]
+                targets = (
+                    [t for _, t in link.choose.branches]
+                    if link.choose is not None
+                    else [link.target]
+                )
                 names = {n for n, _ in link.fixed} | {e.param for e in link.each}
                 for target in targets:
-                    fixed[target] = fixed[target] & names if target in fixed else set(names)
+                    fixed[target] = (
+                        fixed[target] & names if target in fixed else set(names)
+                    )
         for tid in requested:
             fixed[tid] = set()
         return fixed
@@ -192,7 +203,9 @@ class Expander:
             if not dot:
                 prefix, name = None, given
             chosen = {
-                tid: spec for tid, spec in reachable.items() if prefix is None or spec.name == prefix
+                tid: spec
+                for tid, spec in reachable.items()
+                if prefix is None or spec.name == prefix
             }
             if not chosen:
                 names = sorted({spec.name for spec in reachable.values()})
@@ -201,18 +214,35 @@ class Expander:
                 raise UsageError(
                     f"nothing in this invocation is called `{prefix}`, so `{given}` has no task to go to.{hint}"
                 )
-            found = [(tid, slot) for tid, spec in chosen.items() for slot in spec.params if slot.name == name]
-            if any(slot.settable and slot.name not in linked.get(tid, ()) for tid, slot in found):
+            found = [
+                (tid, slot)
+                for tid, spec in chosen.items()
+                for slot in spec.params
+                if slot.name == name
+            ]
+            if any(
+                slot.settable and slot.name not in linked.get(tid, ())
+                for tid, slot in found
+            ):
                 continue
             if found:
                 tid, slot = found[0]
-                raise UsageError(_why_not(slot, chosen[tid].name, slot.name in linked.get(tid, ())))
+                raise UsageError(
+                    _why_not(slot, chosen[tid].name, slot.name in linked.get(tid, ()))
+                )
             settable = sorted(
-                {slot.name for spec in chosen.values() for slot in spec.params if slot.settable}
+                {
+                    slot.name
+                    for spec in chosen.values()
+                    for slot in spec.params
+                    if slot.settable
+                }
             )
             close = difflib.get_close_matches(name, settable, n=3)
             if close:
-                raise UsageError(f"nothing in this invocation takes `{given}`. Did you mean `{close[0]}`?")
+                raise UsageError(
+                    f"nothing in this invocation takes `{given}`. Did you mean `{close[0]}`?"
+                )
             known = ", ".join(f"`{n}`" for n in settable) or "none"
             raise UsageError(
                 f"nothing in this invocation takes `{given}`\nthe parameters you can set are: {known}"

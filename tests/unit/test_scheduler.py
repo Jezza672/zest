@@ -289,25 +289,68 @@ def test_a_run_whose_dependencies_are_already_done_starts_once():
     )
 
 
-def test_a_new_point_that_shares_an_already_failed_run_leaves_the_consumer_not_run():
-    props = spec("props")
-    prove = spec("prove", [value("prop")])
-    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
-    top = spec(
-        "top",
-        [needs("r")],
-        [Link("early", prove.id, fixed=(("prop", encode("a")),)), link],
+def test_a_deferred_node_with_two_producers_survives_one_failing_and_the_other_finishing():
+    p1, p2 = spec("p1"), spec("p2")
+    prove = spec("prove", [value("a"), value("b")])
+    link = Link(
+        "r",
+        prove.id,
+        each=(
+            Each("a", ir.EACH_TASK, target=p1.id),
+            Each("b", ir.EACH_TASK, target=p2.id),
+        ),
     )
+    top = spec("top", [needs("r")], [link])
     r = schedule(
-        [props, prove, top],
-        ["top", "prove"],
-        {"props": ["a", "b"], "prove": BROKEN},
+        [p1, p2, prove, top, spec("independent")],
+        ["top", "independent"],
+        {"p1": BROKEN, "p2": ["x"]},
+        keep_going=True,
+    )
+    by_name = {n: k for k, n in r.names.items()}
+    assert sorted(r.executor.started) == ["independent", "p1", "p2"]
+    assert r.summary.status[by_name["p2"]] == scheduler.DONE
+    assert r.summary.status[by_name["independent"]] == scheduler.DONE
+    assert r.summary.status[by_name["top"]] == scheduler.NOT_RUN
+    assert r.summary.cause[by_name["top"]] == by_name["p1"]
+
+
+def gated_specs(prove_links=(), prove_params=()):
+    gen = spec("gen")
+    props = spec("props", [needs("g")], [Link("g", gen.id)])
+    prove = spec("prove", [value("prop"), *prove_params], list(prove_links))
+    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    return gen, props, prove, link
+
+
+def test_a_new_point_that_shares_an_already_failed_run_leaves_the_consumer_not_run():
+    gen, props, prove, link = gated_specs()
+    top = spec("top", [needs("r")], [link])
+    r = schedule(
+        [gen, props, prove, top],
+        ["prove", "top"],
+        {"props": ["a"], "prove": BROKEN},
         raw={"prop": "a"},
         keep_going=True,
     )
-    failed = next(k for k, n in r.names.items() if n == "prove")
-    assert (
-        r.summary.status[next(k for k, n in r.names.items() if n == "top")]
-        == scheduler.NOT_RUN
+    by_name = {n: k for k, n in r.names.items()}
+    assert r.executor.started.count("prove") == 1
+    assert r.summary.status[by_name["top"]] == scheduler.NOT_RUN
+    assert r.summary.cause[by_name["top"]] == by_name["prove"]
+
+
+def test_a_new_point_whose_dependency_already_failed_is_not_run():
+    lib = spec("lib")
+    gen, props, prove, link = gated_specs([Link("l", lib.id)], [needs("l")])
+    top = spec("top", [needs("r")], [link])
+    r = schedule(
+        [lib, gen, props, prove, top],
+        ["lib", "top"],
+        {"props": ["a"], "lib": BROKEN},
+        keep_going=True,
     )
-    assert r.summary.cause[next(k for k, n in r.names.items() if n == "top")] == failed
+    by_name = {n: k for k, n in r.names.items()}
+    assert "prove" not in r.executor.started
+    assert r.summary.status[by_name["prove"]] == scheduler.NOT_RUN
+    assert r.summary.status[by_name["top"]] == scheduler.NOT_RUN
+    assert r.summary.cause[by_name["top"]] == by_name["lib"]

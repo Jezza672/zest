@@ -315,7 +315,7 @@ class TestFailureMessage:
 
     @staticmethod
     def _rerun_line(output: str) -> str:
-        line = next((line for line in output.splitlines() if re.search(r"rerun", line, re.IGNORECASE)), None)
+        line = next((line for line in output.splitlines() if re.search(r"^\s*rerun with:", line, re.IGNORECASE)), None)
         assert line, output
         return line
 

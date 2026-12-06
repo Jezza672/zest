@@ -185,7 +185,9 @@ def test_choose_adds_a_parameter_with_the_choices(project):
         "asic",
     ]
     target = slots(specs["flow"])["target"]
-    assert target.default.text == "fpga" and target.type_ref == "Literal['fpga', 'asic']"
+    assert (
+        target.default.text == "fpga" and target.type_ref == "Literal['fpga', 'asic']"
+    )
     assert cb.convert(specs["flow"].id, "target", "fpag").message.endswith(
         "Did you mean `fpga`?"
     )
@@ -302,7 +304,7 @@ def test_the_runtime_passes_values_results_mappings_and_directories(project):
         "many": (
             "many",
             ("seed",),
-            (((1,), pickle.dumps("r1")), ((2,), pickle.dumps("r2"))),
+            (((2,), pickle.dumps("r2")), ((1,), pickle.dumps("r1"))),
         ),
         "none": ("one", pickle.dumps(None)),
     }
@@ -324,8 +326,8 @@ def test_the_runtime_passes_values_results_mappings_and_directories(project):
     assert pickle.loads(envelope.value) == [
         8,
         "single",
-        [key(1), key(2)],
-        ["r1", "r2"],
+        [key(2), key(1)],
+        ["r2", "r1"],
         "r2",
         None,
     ]
@@ -345,6 +347,34 @@ def test_the_runtime_passes_positional_parameters_before_varargs(project):
         args=(pickle.dumps("x"), pickle.dumps("y")),
     )
     assert pickle.loads(envelope.value) == [1, 5, ["x", "y"], 9]
+
+
+def test_values_given_by_a_link_for_a_shared_parameter_carry_its_tag(project):
+    _, specs, _ = lowered(
+        project,
+        """
+        from zest import choose, each, needs, parameter
+
+        @parameter
+        def tool(name: str = "x"):
+            return name.upper()
+
+        def build(tool): pass
+        def other(tool): pass
+        def swept(b=needs(build, tool=each(["p", "q"]))): pass
+        def fixed(b=needs(build, tool="p")): pass
+        def chosen(b=needs(choose("flow", one=build, two=other), tool="p")): pass
+        """,
+    )
+    tag = slots(specs["build"])["tool"].type_ref
+    assert tag.startswith("param:")
+    [swept] = specs["swept"].links
+    assert [e.tag for e in swept.each[0].values] == [tag, tag]
+    assert [e.text for e in swept.each[0].values] == ["p", "q"]
+    [fixed] = specs["fixed"].links
+    assert [e.tag for _, e in fixed.fixed] == [tag]
+    [chosen] = specs["chosen"].links
+    assert [e.tag for _, e in chosen.fixed] == [tag]
 
 
 # fixes -------------------------------------------------------------------------------------------------
