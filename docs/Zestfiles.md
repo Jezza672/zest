@@ -164,7 +164,10 @@ A static source gives a list of absolute `Path`s. Each argument is a file name o
 - A `str` with a `*` or `?` is a glob, and any other `str` is a file name. `*` matches any characters within one name, `?` one character, and `**` any number of directories, so `rtl/**/*.sv` finds every `.sv` file under `rtl`. `[` and `]` are ordinary characters. Patterns use `/` on every platform.
 - A `Path` argument is always a file name, never a glob.
 - Names are compared exactly, in every part of a pattern and on every platform, so `Rtl/*.sv` doesn't match `rtl/top.sv` even where the file system ignores case.
-- A wildcard doesn't match a name that starts with `.`, unless the pattern's own part starts with one. `**` doesn't go into directories that start with `.`, such as `.git`, or into `zest-out`. A path you write out, such as `zest-out/synth/*.v`, can name files in them.
+- A wildcard doesn't match a name that starts with `.`, unless the pattern's own part starts with one.
+- `**` doesn't go into directories that start with `.`, such as `.git`, or into the places tasks put their outputs: any directory named `zest-out`, the directory the `output-dir` [setting](#settings) gives, and the directories of `Out` templates. In a template, each `{...}` stands for part of one name, so `build/{top}/` keeps `**` out of every directory that matches `build/*`. The output locations are those of the source's own Zestfile and the Zestfiles it includes, so a source lists the same files wherever `zest` is run from. A static source isn't ordered after any task, so a file it found in an output location could be read before or while a task writes it.
+- A path you write out, or a pattern that names the directory, reaches files in those directories: `zest-out/synth/*.v` or `build/*/*.v`.
+- `exclude=` leaves files out: `source("**/*.sv", exclude=["vendor/**", "rtl/old_*.sv"])`. Its names and globs follow the same rules as the source's own and start at the same directory, and a file that any of them matches isn't listed. A pattern that ends in `/**` leaves out everything below that directory, whatever the names, and `**` doesn't go into it. An `exclude` pattern that matches nothing isn't an error, but a glob whose files it all leaves out counts as matching nothing.
 - Only files are listed. A link to a file is listed under its own path, and `**` follows links to directories. The paths are absolute and normalised, and links in them aren't resolved.
 - Relative patterns start at the directory of the Zestfile that owns the source. A source that no Zestfile owns, such as one a library defines at its top level, starts at the project root.
 
@@ -212,7 +215,7 @@ def sim(seed: int, config: str, *, out: Out = ".build/sim/seed_{seed}/{hash}/"):
 - If a template leaves some values out, parameterisations that differ only in those share the directory and replace each other's outputs. Zest restores whichever one is needed.
 - Two runs in one invocation that would use the same directory are an error (see [Rules for outputs](#rules-for-outputs)).
 
-The `output-dir` [setting](#settings) moves `zest-out`. Templates aren't affected by it.
+The `output-dir` [setting](#settings) moves `zest-out`. Templates aren't affected by it. `**` in a static source doesn't go into either (see [Sources](#sources)).
 
 Some tools leave scratch files in their working directory. Give those tasks a `Scratch` directory instead:
 
@@ -257,7 +260,8 @@ Each change, therefore, is applied at most once per file state. That makes edits
 - Zest checks these rules before running anything. In one invocation, it is an error if:
   - two tasks, or two runs of one task, would write the same file or directory;
   - two `@modifies` tasks would change the same files;
-  - a task reads files that another task writes, and neither depends on the other. Add a `needs` to put them in order.
+  - a task reads files that another task writes, and neither depends on the other. A task given a directory reads everything below it, including other tasks' outputs (see [What makes a task rerun](#what-makes-a-task-rerun)), and a static source could list any file its patterns cover. Give the task only what it reads, such as a narrower directory or a list of files from a source; narrow the source's patterns or add `exclude=`; or add a `needs` if the task should read those files after they are written.
+- Two invocations running at once, such as `zest lint` in one terminal and `zest synth` in another, aren't checked against each other, and a task in one can see files that the other is half-way through writing. So running two conflicting tasks in separate invocations isn't a way round the error.
 - Restoring from the cache doesn't destroy your work. Zest only replaces or removes an existing file if it has a copy of the file's current content, because Zest wrote it or recorded it as a `@modifies` *before* state. Otherwise Zest stops with an error that names the file and tells you to delete it or pass `--force`.
 - Return values must be picklable, because they may be cached, or passed between processes and machines.
 
@@ -274,6 +278,13 @@ A cached task reruns only when one of these changes:
 Zest can't track every piece of Python a task might reach, so a task can also be given a version number, and changing it forces a rerun: `@cached(version=2)`.
 
 Zest treats a `Path` as "the content of this file is an input". A `str` is just a string, even if it happens to look like a path.
+
+A `Path` that names a directory stands for every file below it, at any depth: names that start with `.` too, files reached through links to directories, and the outputs other tasks write there. Only Zest's own `.zest/` directory and the task's own outputs are left out. Zest can't tell which of those files a tool reads, so a task given a directory reruns when anything below it changes, or when a file is added or removed, including version-control files such as `.git/` and the outputs of other tasks. Give a task the narrowest directory it reads, or a list of files from a source:
+
+```python
+def lint(files=needs(source("rtl/**/*.sv"))):
+    sh(t"linter {files}")
+```
 
 A dependency counts by what it *produced*, not by what it was given. So if an edit, such as a changed comment, leaves a dependency's output unchanged, the tasks after it don't rerun.
 

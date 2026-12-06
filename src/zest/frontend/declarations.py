@@ -48,7 +48,8 @@ class TaskDecl:
         self.links: list[Needs] = []
         self.owner = ownership.current_owner()
         self.module = ownership.current_module()
-        self.static: tuple[tuple[str | os.PathLike[str], ...], bool] | None = None  # arguments, `allow_empty`
+        # arguments, `allow_empty`, `exclude`
+        self.static: tuple[tuple[str | os.PathLike[str], ...], bool, tuple[str | os.PathLike[str], ...]] | None = None
         self.__wrapped__ = fn
         self.__doc__ = fn.__doc__
         self.__module__ = fn.__module__
@@ -198,46 +199,78 @@ def choose(param: str, default: str | None = None, **branches) -> ChooseDecl:
     return ChooseDecl(param, default, **branches)
 
 
-def static_paths(patterns: Sequence[str | os.PathLike[str]], allow_empty: bool = False) -> list[Path]:
+def static_paths(
+    patterns: Sequence[str | os.PathLike[str]],
+    allow_empty: bool = False,
+    exclude: Sequence[str | os.PathLike[str]] = (),
+    owner: str | None = None,
+) -> list[Path]:
     """The files that the arguments of a static source name, as absolute paths (see `frontend.globbing`).
 
     Relative patterns start at the working directory, which is the directory of the Zestfile that owns the
-    source, or the project root for a source no Zestfile owns.
+    source, or the project root for a source no Zestfile owns. `owner` is the module name of that Zestfile:
+    `**` doesn't go into the output locations its declarations give (`frontend.loader.output_locations`).
 
     Raises:
         TaskFailed: a name that isn't a file, or a glob that matches nothing and isn't allowed to.
     """
-    from zest.frontend import globbing
+    from zest.frontend import globbing, loader
 
+    skip = loader.owner_locations(owner)
     try:
-        return globbing.expand(patterns, os.getcwd(), allow_empty)
+        return globbing.expand(patterns, os.getcwd(), allow_empty, exclude, skip)
     except globbing.EvaluationError as e:
         raise TaskFailed(str(e)) from None
 
 
-def _static_source(patterns: tuple[str | os.PathLike[str], ...], allow_empty: bool):
+def _static_source(
+    patterns: tuple[str | os.PathLike[str], ...],
+    allow_empty: bool,
+    exclude: tuple[str | os.PathLike[str], ...],
+    owner: str | None,
+):
     def static_source():
-        return static_paths(patterns, allow_empty)
+        return static_paths(patterns, allow_empty, exclude, owner)
 
     shown = ", ".join(repr(os.fspath(p)) for p in patterns)
     static_source.__name__ = static_source.__qualname__ = f"source({shown})"
     return static_source
 
 
-def source(*args, allow_empty: bool = False) -> TaskDecl:
+def _exclusions(exclude: object) -> tuple[str | os.PathLike[str], ...]:
+    """The `exclude` argument of a static source as a tuple, or a `TypeError` when it isn't a list or tuple of
+    names and globs. A set or a dict is refused because it has no order."""
+    if exclude is None:
+        return ()
+    found = tuple(exclude) if isinstance(exclude, (list, tuple)) else None
+    if found is None or not all(isinstance(e, (str, os.PathLike)) for e in found):
+        raise TypeError('`exclude` takes a list of file names and globs: pass a list, such as `exclude=["vendor/**"]`')
+    return found
+
+
+def source(*args, allow_empty: bool = False, exclude: Sequence[str | os.PathLike[str]] | None = None) -> TaskDecl:
     """Declare a source: evaluated on every invocation and hidden.
 
     `@source` on a function makes a dynamic source. `source("a.toml", "dir/*.yaml")` makes a static source,
     whose result is the list of absolute `Path`s that its file names and globs match. A glob that matches
-    nothing is an error, unless `allow_empty=True`.
+    nothing is an error, unless `allow_empty=True`. `exclude` lists names and globs, with the same rules as
+    the arguments, whose files the source leaves out; `exclude=["vendor/**"]` leaves out everything below
+    `vendor`.
+
+    Raises:
+        TypeError: `allow_empty` or `exclude` on a dynamic source, or an argument that isn't a function, a name
+            or a glob, or an `exclude` that isn't a list of names and globs.
     """
     if len(args) == 1 and isinstance(args[0], (TaskDecl, types.FunctionType)):
         if allow_empty:
             raise TypeError("`allow_empty` belongs to a static source, which lists files")
+        if exclude is not None:
+            raise TypeError("`exclude` belongs to a static source, which lists files")
         task = _task_of(args[0], "source")
     elif args and all(isinstance(a, (str, os.PathLike)) for a in args):
-        task = TaskDecl(_static_source(args, allow_empty))
-        task.static = (args, allow_empty)
+        omitted = _exclusions(exclude)
+        task = TaskDecl(_static_source(args, allow_empty, omitted, ownership.current_owner()))
+        task.static = (args, allow_empty, omitted)
     else:
         raise TypeError("`source` takes a function, or the file names and globs of a static source")
     task.kind = ir.SOURCE

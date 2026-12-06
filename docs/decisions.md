@@ -78,6 +78,12 @@ A name that doesn't exist, and a glob that matches nothing, are errors. A typo i
 
 **Rejected:** `[...]` wildcards, which are rare in file lists and make a name with brackets hard to write; one sort of the whole result, which would move a file that has to come first.
 
+`**` doesn't go into the places tasks put their outputs: `zest-out`, the `output-dir` location and the directories of `Out` templates, taken from the source's own Zestfile and the Zestfiles it includes. `exclude=` leaves out anything else.
+
+**Why:** a static source isn't ordered after any task, so a file it lists from another task's output location could be read before or while that task writes it. Every such match is either a conflict error or a race between invocations, and the author of `**/*.sv` doesn't mean the files in `build/`. The locations come from the source's own Zestfile and its includes, not from whatever else an invocation loaded, so the same source lists the same files wherever `zest` is run from. A template in some other Zestfile that points into the tree isn't known there, and `exclude=` is the answer for it.
+
+**Rejected:** following `.gitignore` in `**`. Generated inputs, such as the register headers in the guide, are usually ignored by version control, so real inputs would be dropped without a sign, and the result would depend on a file that isn't part of any key.
+
 # Outputs
 ## Outputs are declared, not discovered
 The declarations are:
@@ -133,6 +139,12 @@ In one invocation, it is an error if two tasks or runs would write the same file
 - Running two writers one after the other doesn't help: the second destroys the first one's outputs, which a dependant may still need.
 - Two `@modifies` tasks give a result that depends on their order, and their at-most-once records assume one task changes the files at a time. The author states the order once with `needs`.
 - A task reading files that another task writes, with no order between them, would see them before or after the change depending on timing, and its cache key could be worked out from content that then changes.
+- A task given a directory reads all of it, because Zest can't see which files a tool reads inside a directory. Leaving other tasks' outputs out of its content would let a restored result differ from a fresh run, so they stay in, and a writer inside the directory is a conflict. The remedy is a narrower input, and the error says so before it suggests `needs`.
+- The check covers one invocation. Two invocations running a reader and a writer at once aren't checked against each other, because readers would have to register what they read and writers wait for them, which would hold up a regeneration behind a long build that reads the old files. A result whose inputs changed while it ran isn't stored.
+
+**Rejected:**
+- Putting the reader after the writer automatically. A lint would wait hours for synthesis in `zest ci` but not in `zest lint`, and its key would come from different content depending on what else was asked for.
+- Leaving declared outputs out of a directory's content, for the reason above.
 
 # Caching
 ## What decides whether a task reruns

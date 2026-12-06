@@ -68,7 +68,7 @@ def test_a_static_source_is_a_hidden_source_that_is_evaluated_every_time(tmp_pat
     found = decl.source("a.toml", Path("b.toml"), allow_empty=True)
     assert found.kind == ir.SOURCE
     assert found.flags & ir.HIDDEN and found.flags & ir.ALWAYS
-    assert found.static == (("a.toml", Path("b.toml")), True)
+    assert found.static == (("a.toml", Path("b.toml")), True, ())
     with pytest.raises(decl.TaskFailed, match="`b.toml` doesn't exist"):
         found()
 
@@ -100,13 +100,48 @@ def test_source_takes_a_function_or_file_names_only():
         decl.source(lambda: 1, allow_empty=True)
 
 
+def test_exclude_belongs_to_a_static_source():
+    with pytest.raises(TypeError, match="`exclude` belongs to a static source"):
+        decl.source(lambda: 1, exclude=["a"])
+    with pytest.raises(TypeError, match="`exclude` belongs to a static source"):
+        decl.source(lambda: 1, exclude=[])
+    for bad in ("a.sv", [3], 4, {"a.sv": 1}, {"a.sv"}):
+        with pytest.raises(TypeError, match="`exclude` takes a list"):
+            decl.source("*.sv", exclude=bad)  # ty: ignore[invalid-argument-type]
+
+
+def test_a_static_source_records_its_exclude_patterns():
+    found = decl.source("*.sv", exclude=["vendor/**", Path("x.sv")])
+    assert found.static == (("*.sv",), False, ("vendor/**", Path("x.sv")))
+    assert found.bind().static == found.static
+
+
+def test_a_static_source_leaves_out_what_exclude_matches(tmp_path, monkeypatch):
+    for name in ["rtl/a.sv", "rtl/old_b.sv", "vendor/c.sv", "vendor/.h/d.sv"]:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("")
+    monkeypatch.chdir(tmp_path)
+    found = decl.source("**/*.sv", exclude=["vendor/**", "rtl/old_*.sv"])()
+    assert found == [tmp_path / "rtl" / "a.sv"]
+
+
 def test_a_static_source_in_a_zestfile_is_hidden_and_named_by_its_variable(project):
     _, specs = load(project, 'from zest import source\nconfigs = source("a.toml")\n')
     assert specs.public["configs"].kind == ir.SOURCE and specs.public["configs"].hidden
     assert specs.public["configs"].locator.name == "configs" and specs.public["configs"].named
 
 
-@pytest.mark.parametrize("call", ['source("rtl/**.sv")', 'source("a\\\\b.sv")', 'source("ok.sv", "")'])
+@pytest.mark.parametrize(
+    "call",
+    [
+        'source("rtl/**.sv")',
+        'source("a\\\\b.sv")',
+        'source("ok.sv", "")',
+        'source("ok.sv", exclude=["rtl/**.sv"])',
+        'source("ok.sv", exclude=["a\\\\b"])',
+        'source("ok.sv", exclude=[""])',
+    ],
+)
 def test_a_pattern_of_the_wrong_shape_is_refused_when_the_zestfile_is_lowered(project, call):
     with pytest.raises(UsageError, match="configs"):
         load(project, f"from zest import source\nconfigs = {call}\n")
@@ -700,3 +735,69 @@ def test_a_source_no_zestfile_owns_converts_its_parameters_with_its_own_hints(pr
     assert source_decl is not None
     slot = next(p for p in values.slots(loaded, source_decl) if p.name == "n")
     assert slot.shared is None and type(slot.converter).__name__ == "IntType"
+
+
+OUT_TEMPLATES = """
+    from zest import Out, source
+
+    configs = source("**/*.sv")
+
+    def synth(top: str = "t", *, out: Out = "build/{top}/"):
+        pass
+
+    def sim(seed: int = 1, *, out: Out = "out/seed_{seed}/{hash}/"):
+        pass
+
+    def fixed(*, out: Out = "reports/"):
+        pass
+
+    def plain(*, out: Out):
+        pass
+"""
+
+
+def test_the_output_locations_of_a_zestfile_come_from_its_out_templates(project):
+    loaded, _ = load(project, OUT_TEMPLATES)
+    root = str(project)
+    assert set(loader.output_locations(loaded.module)) == {
+        f"{root}/zest-out",
+        f"{root}/build/*",
+        f"{root}/out/seed_*/*",
+        f"{root}/reports",
+    }
+    assert loader.output_locations(None) == ()
+
+
+def test_a_double_star_source_skips_the_template_directories_of_its_zestfile(project, monkeypatch):
+    for name in ["rtl/a.sv", "build/x/gen.sv", "out/seed_1/ab/s.sv", "reports/r.sv", "other/o.sv", "build/top.sv"]:
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("")
+    loaded, _ = load(project, OUT_TEMPLATES)
+    monkeypatch.chdir(project)
+    found = loaded.bound["configs"]()
+    assert sorted(p.relative_to(project).as_posix() for p in found) == ["build/top.sv", "other/o.sv", "rtl/a.sv"]
+
+
+def test_a_source_that_no_zestfile_owns_skips_only_zest_out(project, monkeypatch):
+    for name in ["rtl/a.sv", "build/x/gen.sv", "zest-out/t/z.sv"]:
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("")
+    monkeypatch.chdir(project)
+    found = decl.source("**/*.sv")()
+    assert sorted(p.relative_to(project).as_posix() for p in found) == ["build/x/gen.sv", "rtl/a.sv"]
+
+
+def test_the_exclude_error_shows_how_to_write_the_list():
+    with pytest.raises(TypeError, match=r'pass a list, such as `exclude=\["vendor/\*\*"\]`'):
+        decl.source("*.sv", exclude="vendor/**")
+
+
+def test_a_source_whose_owner_isnt_loaded_is_an_internal_error(project):
+    with pytest.raises(RuntimeError, match="isn't loaded"):
+        loader.owner_locations("zest.zestfiles.nobody")
+
+
+def test_the_owner_locations_of_a_loaded_zestfile_are_its_output_locations(project):
+    loaded, _ = load(project, OUT_TEMPLATES)
+    assert loader.owner_locations(loaded.module_name) == loader.output_locations(loaded.module)
+    assert loader.owner_locations(None) == ()

@@ -4,6 +4,7 @@ import importlib
 import os
 import sys
 
+from zest.core import ir
 from zest.core.errors import UsageError
 from zest.frontend import importhook
 from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, ParameterDecl, TaskDecl
@@ -47,6 +48,41 @@ def bound(module) -> dict[str, TaskDecl]:
         if isinstance(value, TaskDecl) and value.owner == module.__name__ and not name.startswith("__"):
             found.setdefault(name, value)
     return found
+
+
+def output_locations(module) -> tuple[str, ...]:
+    """The directories `**` in a static source doesn't enter, as `globbing.output_locations` gives them, for
+    the source of the Zestfile `module`: the output directory next to it and the directory of each `Out`
+    template of the tasks it owns. They come from the Zestfile's declarations alone, so they are the same
+    wherever the source is evaluated. A source that no Zestfile owns (`module` is None) has none beyond the
+    directories that are skipped by name."""
+    from zest.frontend import globbing, types
+
+    if module is None:
+        return ()
+    templates = set()
+    for task in bound(module).values():
+        try:
+            infos = types.classify(task.fn)
+        except Exception:  # noqa: BLE001, S112 -- lowering reports a task whose signature is wrong
+            continue
+        templates.update(i.template for i in infos if i.role == ir.OUT and i.template is not None)
+    return globbing.output_locations(os.path.dirname(module.__file__), sorted(templates))
+
+
+def owner_locations(owner: str | None) -> tuple[str, ...]:
+    """`output_locations` for the Zestfile module named `owner`, which is None for a source no Zestfile owns.
+    Used by the invoker and by workers, so both skip the same directories.
+
+    Raises:
+        RuntimeError: `owner` names a module that isn't loaded.
+    """
+    if owner is None:
+        return output_locations(None)
+    module = sys.modules.get(owner)
+    if module is None:
+        raise RuntimeError(f"internal error: the Zestfile module `{owner}` that owns a source isn't loaded")
+    return output_locations(module)
 
 
 def find(loaded: LoadedZestfile, name: str) -> TaskDecl | None:

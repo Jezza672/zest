@@ -8,7 +8,6 @@ from zest.core import ir
 from zest.core.check import (
     ERRORS_SHOWN,
     READER_SOURCE,
-    READER_STATIC,
     AccessSet,
     RunPaths,
     check_access,
@@ -126,17 +125,6 @@ def test_unrelated_read_is_fine():
     assert check_access(Graph(), [_run("w", [ir.Write("/p/x", 1)]), _run("r", reads=["/p/y"])]) == []
 
 
-def test_static_source_error_names_the_path_and_the_way_out():
-    access = AccessSet(Graph())
-    assert access.add_writes(_run("w", [ir.Write("/p/gen/a.h", 1)], name="regs")) == []
-    (error,) = access.add_reads(_run("s", reads=["/p/gen/a.h"], kind=READER_STATIC, name="source('gen/*.h')"))
-    msg = str(error)
-    assert "/p/gen/a.h" in msg
-    assert "@source" in msg
-    assert "needs(regs)" in msg
-    assert "needs(regs (" not in msg
-
-
 def test_a_source_ordered_after_the_task_is_fine():
     access = AccessSet(_graph(("s", "w")))
     access.add_writes(_run("w", [ir.Write("/p/gen/a.h", 1)]))
@@ -230,10 +218,116 @@ def test_trie_remove_takes_out_only_the_named_owner():
 def test_static_source_conflict_uses_the_writers_task_name():
     writer = _run("w", [ir.Write("/p/gen/a.h", 1)], name="regs")
     source = _run("s", name="source('gen/*.h')")
-    error = static_source_conflict(source, "/p/gen/a.h", writer, writer.writes[0])
+    error = static_source_conflict(source, "/p/gen/a.h", writer, writer.writes[0], "gen/*.h", "/p")
     assert "needs(regs)" in str(error)
     assert "needs(regs (" not in str(error)
     assert "@source" in str(error)
+
+
+# the messages of reads against writes ---------------------------------------------------------------------
+
+
+def _conflict(reader, writer):
+    """The single error of a reader against a writer that no edge orders."""
+    errors = check_access(Graph(), [writer, reader])
+    assert len(errors) == 1
+    return str(errors[0])
+
+
+def test_a_read_of_a_created_file_says_the_two_could_race_and_suggests_needs():
+    writer = _run("w", [ir.Write("/p/gen/regs.h", ir.WRITE_CREATES)], name="writer")
+    reader = _run("r", reads=["/p/gen/regs.h"], name="reader")
+    first, second = _conflict(reader, writer).split("\n")
+    assert first.startswith("`reader (block=r)` reads `/p/gen/regs.h`, which `writer (block=w)` creates, and neither")
+    assert "could read it before or while" in first
+    assert second == "add `needs(writer)` to `reader` to put them in order"
+
+
+def test_a_read_inside_a_written_directory_names_the_directory_and_suggests_needs():
+    writer = _run("w", [ir.Write("/p/out/x", ir.WRITE_OUT)], name="writer")
+    reader = _run("r", reads=["/p/out/x/a.v"], name="reader")
+    first, second = _conflict(reader, writer).split("\n")
+    assert "reads `/p/out/x/a.v`, which is inside `/p/out/x`, which `writer (block=w)` writes" in first
+    assert "needs(writer)" in second
+
+
+def test_a_read_of_a_directory_around_a_write_says_zest_cant_see_inside_and_narrows_before_needs():
+    writer = _run("w", [ir.Write("/p/zest-out/synth/3f2a", ir.WRITE_OUT)], name="synth")
+    reader = _run("r", reads=["/p"], name="lint")
+    first, second = _conflict(reader, writer).split("\n")
+    assert "reads the directory `/p`, which contains `/p/zest-out/synth/3f2a/`, which `synth (block=w)` writes" in first
+    assert "Zest can't tell which files a tool reads inside a directory" in first
+    assert first.endswith("so `lint` could read those files half-written")
+    assert first.count("lint (") == 1 and second.count("lint (") == 0
+    assert second.index("narrower directory") < second.index("needs(synth)")
+    assert "list of files from a source" in second
+    assert "add `needs(synth)` to `lint`" in second
+
+
+@pytest.mark.parametrize(
+    ("kind", "verb"), [(ir.WRITE_OUT, "writes"), (ir.WRITE_CREATES, "creates"), (ir.WRITE_MODIFIES, "modifies")]
+)
+def test_the_verb_of_a_directory_read_conflict_matches_the_kind_of_write(kind, verb):
+    writer = _run("w", [ir.Write("/p/g/x", kind)], name="synth")
+    reader = _run("r", reads=["/p/g"], name="lint")
+    assert f"`synth (block=w)` {verb}" in _conflict(reader, writer)
+
+
+def test_a_source_result_reads_as_returns_in_both_shapes():
+    writer = _run("w", [ir.Write("/p/gen/regs.h", ir.WRITE_CREATES), ir.Write("/p/o/x", ir.WRITE_OUT)], name="writer")
+    file_level = _conflict(_run("s", reads=["/p/gen/regs.h"], kind=READER_SOURCE, name="src"), writer)
+    assert "`src (block=s)` returns `/p/gen/regs.h`" in file_level
+    assert "needs(writer)" in file_level
+    around = _conflict(_run("s", reads=["/p/o"], kind=READER_SOURCE, name="src"), writer)
+    assert "returns the directory `/p/o`" in around
+    assert "narrower directory" in around
+
+
+def test_a_static_source_whose_pattern_goes_inside_a_written_directory_doesnt_suggest_needs():
+    writer = _run("w", [ir.Write("/p/build/x", ir.WRITE_OUT)], name="gen")
+    source = _run("s", name="rtl")
+    error = str(static_source_conflict(source, "/p/build/x", writer, writer.writes[0], "**/*.sv", "/p"))
+    first, second = error.split("\n")
+    assert first.startswith("`rtl (block=s)` could list files in `/p/build/x/`, which `gen (block=w)` writes")
+    assert "its pattern `**/*.sv` goes inside it" in first
+    assert "a static source isn't ordered after any task" in first
+    assert "needs(" not in error
+    assert " lists " not in error
+    assert "narrow the pattern so it doesn't reach `build/x/`" in second
+    assert 'exclude=["build/x/**"]' in second
+
+
+def test_the_hint_of_a_static_source_is_relative_to_its_base_even_outside_it():
+    writer = _run("w", [ir.Write("/q/build", ir.WRITE_OUT)], name="gen")
+    error = str(
+        static_source_conflict(_run("s", name="rtl"), "/q/build", writer, writer.writes[0], "../q/**", "/p/rtl")
+    )
+    assert 'exclude=["../../q/build/**"]' in error
+
+
+def test_a_static_source_whose_pattern_matches_a_created_file_says_how_to_list_it_after_the_task():
+    writer = _run("w", [ir.Write("/p/src/generated/x.svh", ir.WRITE_CREATES)], name="regs")
+    error = str(
+        static_source_conflict(
+            _run("s", name="rtl"), "/p/src/generated/x.svh", writer, writer.writes[0], "src/**/*.svh", "/p"
+        )
+    )
+    first, second = error.split("\n")
+    assert first.startswith("`rtl (block=s)` could list `/p/src/generated/x.svh`, which `regs (block=w)` creates")
+    assert "its pattern `src/**/*.svh` matches it" in first
+    assert 'narrow the pattern or add `exclude=["src/generated/x.svh"]` if `rtl (block=s)` shouldn\'t list it' in second
+    assert "write a `@source` that takes the task with `needs(regs)` and list the files there" in second
+    assert "separate invocations" not in error
+
+
+def test_a_static_source_over_a_modified_directory_doesnt_suggest_excluding_it():
+    writer = _run("w", [ir.Write("/p/gen", ir.WRITE_MODIFIES)], name="fmt")
+    error = str(static_source_conflict(_run("s", name="rtl"), "/p/gen", writer, writer.writes[0], "**/*.sv", "/p"))
+    first, second = error.split("\n")
+    assert "which `fmt (block=w)` modifies" in first
+    assert "exclude" not in error
+    assert "narrow the pattern" in second
+    assert "write a `@source` that takes the task with `needs(fmt)`" in second
 
 
 def test_format_errors_lists_each_message_once_and_says_how_many_more():
@@ -295,3 +389,71 @@ def test_a_static_source_covers_a_written_directory_only_by_listing_something_in
     from zest.frontend import globbing
 
     assert globbing.covers(patterns, "/p", path, directory=True) is expected
+
+
+@pytest.mark.parametrize(
+    ("patterns", "path", "directory", "skip", "expected"),
+    [
+        (["**/*.sv"], "/p/build/x", True, ["/p/build/*"], False),
+        (["**/*.sv"], "/p/build/x", True, [], True),
+        (["**/*.sv"], "/p/out/seed_1/ab", True, ["/p/out/seed_*/*"], False),
+        (["**/*.sv"], "/p/out/seed_1", True, ["/p/out/seed_*/*"], True),
+        (["**/*.sv"], "/p/gen/regs.sv", False, ["/p/gen"], False),
+        (["**/*.sv"], "/p/rtl/regs.sv", False, ["/p/gen"], True),
+        (["build/*/*.sv"], "/p/build/x", True, ["/p/build/*"], True),
+        (["build/x/a.sv"], "/p/build/x/a.sv", False, ["/p/build/*"], True),
+    ],
+)
+def test_covers_leaves_out_the_directories_of_output_templates_for_a_double_star_only(
+    patterns, path, directory, skip, expected
+):
+    from zest.frontend import globbing
+
+    assert globbing.covers(patterns, "/p", path, directory=directory, skip=skip) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "directory", "exclude", "expected"),
+    [
+        ("/p/src/generated/x.svh", False, ["src/generated/x.svh"], False),
+        ("/p/src/generated/x.svh", False, ["src/generated/*.svh"], False),
+        ("/p/src/generated/x.svh", False, ["src/generated/**"], False),
+        ("/p/src/generated/x.svh", False, ["src/other/**"], True),
+        ("/p/src/.gen/x.svh", False, ["src/.gen/**"], False),
+        ("/p/src/generated/x.svh", False, ["*/generated/**"], False),
+        ("/p/src/generated/x.svh", False, ["nothing.sv"], True),
+        ("/p/src/generated/x.svh", False, [Path("src/generated/*.svh")], True),
+        ("/p/build/x", True, ["build/x/**"], False),
+        ("/p/build/x/sub", True, ["build/x/**"], False),
+        ("/p/build/x", True, ["build/**"], False),
+        ("/p/build", True, ["build/x/**"], True),
+        ("/p/build/x", True, ["build/x/*.sv"], True),
+    ],
+)
+def test_covers_honours_exclude(path, directory, exclude, expected):
+    from zest.frontend import globbing
+
+    assert globbing.covers(["**/*.svh", "build/**/*.sv"], "/p", path, directory=directory, exclude=exclude) is expected
+
+
+def test_covering_names_the_first_pattern_that_covers():
+    from zest.frontend import globbing
+
+    assert globbing.covering(["a/*.sv", "**/*.svh", "src/**"], "/p", "/p/src/x.svh") == "**/*.svh"
+    assert globbing.covering([Path("a.sv")], "/p", "/p/b.sv") is None
+
+
+@pytest.mark.parametrize(
+    ("patterns", "path", "exclude", "expected"),
+    [
+        (["build/*/*.sv"], "/p/build/x", ["build/x/**"], False),
+        (["build/*/*.sv"], "/p/build/y", ["build/x/**"], True),
+        (["build/x/a.sv"], "/p/build/x", ["build/x/**"], False),
+        (["build/x/a.sv"], "/p/build/x", ["build/y/**"], True),
+        (["build/x/*.sv"], "/p/build/x", ["build/x/old/**"], True),
+    ],
+)
+def test_covers_honours_a_directory_exclude_for_patterns_with_explicit_components(patterns, path, exclude, expected):
+    from zest.frontend import globbing
+
+    assert globbing.covers(patterns, "/p", path, directory=True, exclude=exclude) is expected

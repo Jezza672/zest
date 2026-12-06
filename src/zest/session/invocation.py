@@ -1,6 +1,7 @@
 """One invocation: lifecycle steps 2 to 9, wiring the layers below together (architecture.md §1)."""
 
 import os
+from collections import namedtuple
 from typing import TYPE_CHECKING
 
 from zest.core.errors import UsageError
@@ -50,6 +51,11 @@ class Plan:
         return closure(self.after, index)
 
 
+_StaticSource = namedtuple("_StaticSource", "covering base")
+_StaticSource.__doc__ = """What a static source lists, for the check against writes: `covering(path, directory)`
+(see `globbing.coverage`) and the directory its patterns start from."""
+
+
 class Invocation:
     def __init__(self, args, console):
         self.args = args
@@ -73,7 +79,7 @@ class Invocation:
         self.callbacks: Callbacks | None = None
         self._access: AccessSet | None = None  # the writes and reads of the graph, once it is expanded
         self._written: list[tuple[RunPaths, Write]] = []  # every write of a run that passed the access check
-        self._static: dict[str, tuple[RunPaths, tuple, str]] = {}  # static source runs: label, patterns, directory
+        self._static: dict[str, tuple[RunPaths, _StaticSource]] = {}  # static source runs: label, what they list
 
     # step 2
     def locate(self) -> None:
@@ -412,7 +418,7 @@ class Invocation:
         """
         from zest.core import ir
         from zest.core.check import READER_STATIC, RunPaths, static_source_conflict
-        from zest.frontend import globbing
+        from zest.frontend import globbing, loader
 
         assert self.callbacks is not None
         specs = self.all_specs()
@@ -425,30 +431,34 @@ class Invocation:
             spec = specs[run.task]
             base = spec.locator.directory or os.path.dirname(spec.locator.zestfile)
             label = RunPaths(rid, spec.name, spec.name, run.task, (), (), READER_STATIC)
-            added.append((rid, label, decl.static[0], base))
+            skip = loader.owner_locations(decl.owner)
+            covering = globbing.coverage(decl.static[0], base, decl.static[2], skip)
+            added.append((rid, label, _StaticSource(covering, base)))
         new = [(r, w) for r in runs for w in r.writes]
         errors = []
-        for _, label, patterns, base in added:
-            errors += [
-                static_source_conflict(label, w.path, r, w)
-                for r, w in self._written
-                if globbing.covers(patterns, base, w.path, w.kind == ir.WRITE_OUT)
-            ]
-        for label, patterns, base in (*self._static.values(), *((a, b, c) for _, a, b, c in added)):
-            errors += [
-                static_source_conflict(label, w.path, r, w)
-                for r, w in new
-                if globbing.covers(patterns, base, w.path, w.kind == ir.WRITE_OUT)
-            ]
+
+        def conflicts(label: RunPaths, source: _StaticSource, writes) -> list[CheckError]:
+            found = []
+            for r, w in writes:
+                pattern = source.covering(w.path, w.kind != ir.WRITE_CREATES)
+                if pattern is not None:
+                    found.append(static_source_conflict(label, w.path, r, w, pattern, source.base))
+            return found
+
+        for _, label, source in added:
+            errors += conflicts(label, source, self._written)
+        for label, source in (*self._static.values(), *((a, b) for _, a, b in added)):
+            errors += conflicts(label, source, new)
         if not errors:
-            self._static.update({rid: (label, patterns, base) for rid, label, patterns, base in added})
+            self._static.update({rid: (label, source) for rid, label, source in added})
             self._written.extend(new)
         return errors
 
     def _source_errors(self, rid: str, envelope: ResultEnvelope) -> list[CheckError]:
-        """The errors for a source that finished and lists a path another run writes without being ordered
-        against it. The listed paths are recorded as reads of the source."""
-        from zest.core.check import READER_SOURCE, READER_STATIC, RunPaths
+        """The errors for a source function that finished and returns a path another run writes without being
+        ordered against it. The returned paths are recorded as reads of the source. A static source isn't
+        recorded: the check against what it could list covers the paths it lists (`_static_errors`)."""
+        from zest.core.check import READER_SOURCE, RunPaths
 
         access = self._access
         if access is None or not envelope.paths:
@@ -457,8 +467,10 @@ class Invocation:
         spec = self.all_specs()[found.task]
         assert self.callbacks is not None
         decl = self.callbacks.tasks[found.task][1]
-        kind = READER_STATIC if decl.static is not None else READER_SOURCE
-        return access.add_reads(RunPaths(rid, spec.name, spec.name, found.task, (), tuple(envelope.paths), kind))
+        if decl.static is not None:
+            return []
+        paths = tuple(envelope.paths)
+        return access.add_reads(RunPaths(rid, spec.name, spec.name, found.task, (), paths, READER_SOURCE))
 
     def failed(self) -> bool:
         """Whether a task or source has failed in this invocation."""

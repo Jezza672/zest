@@ -196,3 +196,215 @@ def test_a_file_below_a_directory_that_cant_be_listed_is_still_found(tmp_path):
         assert expand(["a.toml"], str(outer / "proj")) == [outer / "proj" / "a.toml"]
     finally:
         outer.chmod(0o755)
+
+
+# output locations and exclude ---------------------------------------------------------------------------
+
+
+def test_output_locations_turn_each_template_field_into_a_wildcard():
+    found = globbing.output_locations("/p", ["build/{top}/", "out/seed_{seed}/{hash}/", "reports/"])
+    assert found == ("/p/zest-out", "/p/build/*", "/p/out/seed_*/*", "/p/reports")
+
+
+def test_output_locations_take_an_output_dir_and_further_locations():
+    found = globbing.output_locations("/p/sub", ["../up/{x}"], output_dir="o", more=["/p/other/*"])
+    assert found == ("/p/sub/o", "/p/up/*", "/p/other/*")
+
+
+def test_a_double_star_doesnt_go_into_a_directory_that_matches_a_skipped_location(tmp_path):
+    make(tmp_path, ["rtl/a.sv", "build/x/g.sv", "build/y/z/h.sv", "build/top.sv", "out/seed_1/ab/s.sv", "r/q.sv"])
+    skip = globbing.output_locations(str(tmp_path), ["build/{top}/", "out/seed_{seed}/{hash}/", "r/"])
+    found = expand(["**/*.sv"], str(tmp_path), skip=skip)
+    assert names(found, tmp_path) == ["build/top.sv", "rtl/a.sv"]
+
+
+def test_a_template_without_a_field_names_one_directory(tmp_path):
+    make(tmp_path, ["reports/a.sv", "reports2/b.sv", "x/reports/c.sv"])
+    skip = globbing.output_locations(str(tmp_path), ["reports/"])
+    assert names(expand(["**/*.sv"], str(tmp_path), skip=skip), tmp_path) == ["reports2/b.sv", "x/reports/c.sv"]
+
+
+def test_a_component_that_names_a_skipped_directory_still_reaches_it(tmp_path):
+    make(tmp_path, ["build/x/g.sv", "build/x/deep/d.sv", "reports/r.sv"])
+    skip = globbing.output_locations(str(tmp_path), ["build/{top}/", "reports/"])
+    assert names(expand(["build/*/*.sv"], str(tmp_path), skip=skip), tmp_path) == ["build/x/g.sv"]
+    assert names(expand(["reports/r.sv"], str(tmp_path), skip=skip), tmp_path) == ["reports/r.sv"]
+    assert names(expand(["build/x/**/*.sv"], str(tmp_path), skip=skip), tmp_path) == [
+        "build/x/deep/d.sv",
+        "build/x/g.sv",
+    ]
+
+
+def test_exclude_leaves_out_the_files_its_names_and_globs_match(tmp_path):
+    make(tmp_path, ["rtl/a.sv", "rtl/old_b.sv", "rtl/sub/old_c.sv", "rtl/c.sv"])
+    found = expand(["rtl/**/*.sv"], str(tmp_path), exclude=["rtl/old_*.sv", Path("rtl/c.sv")])
+    assert names(found, tmp_path) == ["rtl/a.sv", "rtl/sub/old_c.sv"]
+    assert names(expand(["rtl/**/*.sv"], str(tmp_path), exclude=["**/old_*.sv"]), tmp_path) == ["rtl/a.sv", "rtl/c.sv"]
+
+
+def test_exclude_applies_to_a_listed_name_too(tmp_path):
+    make(tmp_path, ["a.toml", "b.toml"])
+    assert names(expand(["a.toml", "b.toml"], str(tmp_path), exclude=["a.toml"]), tmp_path) == ["b.toml"]
+
+
+def test_a_path_exclude_is_a_literal_name_and_not_a_glob(tmp_path):
+    make(tmp_path, ["a.sv", "b.sv"])
+    assert names(expand(["*.sv"], str(tmp_path), exclude=[Path("*.sv")]), tmp_path) == ["a.sv", "b.sv"]
+
+
+def test_an_exclude_that_matches_nothing_is_fine(tmp_path):
+    make(tmp_path, ["a.sv"])
+    assert names(expand(["*.sv"], str(tmp_path), exclude=["nope/**", "zzz*.sv", "gone.sv"]), tmp_path) == ["a.sv"]
+
+
+def test_an_exclude_ending_in_double_star_leaves_out_everything_below_whatever_the_names(tmp_path):
+    make(tmp_path, ["vendor/a.sv", "vendor/.h/b.sv", "vendor/x/y/c.sv", "vendors/d.sv", "top.sv"])
+    found = expand(["**/*.sv", "vendor/.h/b.sv", "vendor/a.sv"], str(tmp_path), exclude=["vendor/**"])
+    assert names(found, tmp_path) == ["top.sv", "vendors/d.sv"]
+
+
+def test_an_exclude_directory_can_have_wildcards_in_its_prefix(tmp_path):
+    make(tmp_path, ["a/gen/x.sv", "b/gen/y.sv", "b/src/z.sv"])
+    assert names(expand(["**/*.sv"], str(tmp_path), exclude=["*/gen/**"]), tmp_path) == ["b/src/z.sv"]
+
+
+def test_a_double_star_doesnt_walk_into_an_excluded_directory(tmp_path, monkeypatch):
+    make(tmp_path, ["vendor/a.sv", "top.sv"])
+    entered = []
+    real = globbing._entries
+    monkeypatch.setattr(globbing, "_entries", lambda d: (entered.append(os.path.basename(d)), real(d))[1])
+    expand(["**/*.sv"], str(tmp_path), exclude=["vendor/**"])
+    assert "vendor" not in entered
+
+
+def test_covers_skips_template_directories_for_double_star_only():
+    skip = ("/p/build/*",)
+    assert not globbing.covers(["**/*.sv"], "/p", "/p/build/x", directory=True, skip=skip)
+    assert globbing.covers(["build/*/*.sv"], "/p", "/p/build/x", directory=True, skip=skip)
+    assert not globbing.covers(["**/*.sv"], "/p", "/p/build/x/g.sv", skip=skip)
+    assert globbing.covers(["**/*.sv"], "/p", "/p/rtl/g.sv", skip=skip)
+
+
+def test_adjacent_template_fields_make_one_wildcard_and_not_a_double_star():
+    assert globbing.output_locations("/p", ["{a}{b}/", "x{a}-{b}/"]) == ("/p/zest-out", "/p/*", "/p/x*-*")
+
+
+def test_a_wildcard_character_of_a_template_matches_only_itself(tmp_path):
+    make(tmp_path, ["a*b/x.sv", "axb/y.sv", "q?/z.sv", "qq/w.sv"])
+    skip = globbing.output_locations(str(tmp_path), ["a*b/", "q?/"])
+    assert names(expand(["**/*.sv"], str(tmp_path), skip=skip), tmp_path) == ["axb/y.sv", "qq/w.sv"]
+
+
+def test_adjacent_fields_skip_the_directories_of_one_level_and_not_the_files_beside_them(tmp_path):
+    make(tmp_path, ["top.sv", "rtl/a.sv", "build/x/g.sv"])
+    skip = globbing.output_locations(str(tmp_path), ["{a}{b}/"])
+    assert names(expand(["**/*.sv"], str(tmp_path), skip=skip), tmp_path) == ["top.sv"]
+    skip = globbing.output_locations(str(tmp_path), ["build/{a}{b}/"])
+    assert names(expand(["**/*.sv"], str(tmp_path), skip=skip), tmp_path) == ["rtl/a.sv", "top.sv"]
+
+
+@pytest.mark.parametrize(
+    ("patterns", "exclude", "files"),
+    [
+        (["rtl/**/*.sv"], ["rtl/old/**"], ["rtl/old/a.sv", "rtl/old/sub/b.sv"]),
+        (["rtl/old/**/*.sv"], ["rtl/old/**"], ["rtl/old/a.sv", "rtl/old/sub/b.sv"]),
+        (["rtl/old/*.sv"], ["rtl/old/*.sv"], ["rtl/old/a.sv"]),
+        (["rtl/*.sv", "rtl/old/*.sv"], ["rtl/old/*.sv", "rtl/a.sv"], ["rtl/old/a.sv", "rtl/a.sv"]),
+    ],
+)
+def test_a_glob_whose_files_are_all_excluded_matches_no_file(tmp_path, patterns, exclude, files):
+    make(tmp_path, files)
+    with pytest.raises(EvaluationError, match="matches no file .`exclude` leaves out everything it matches"):
+        expand(patterns, str(tmp_path), exclude=exclude)
+    assert expand(patterns, str(tmp_path), allow_empty=True, exclude=exclude) == []
+
+
+def test_a_glob_that_matches_nothing_doesnt_blame_an_unrelated_exclude(tmp_path):
+    make(tmp_path, ["rtl/a.sv", "vendor/b.sv"])
+    with pytest.raises(EvaluationError, match="matches no file") as caught:
+        expand(["rlt/*.sv"], str(tmp_path), exclude=["vendor/**"])
+    assert "exclude" not in str(caught.value).split("If that's expected")[0]
+
+
+def test_an_exclude_that_leaves_other_files_in_a_glob_isnt_an_error(tmp_path):
+    make(tmp_path, ["rtl/a.sv", "rtl/old/b.sv"])
+    assert names(expand(["rtl/**/*.sv"], str(tmp_path), exclude=["rtl/old/**"]), tmp_path) == ["rtl/a.sv"]
+
+
+def test_an_exclude_doesnt_reach_a_dot_directory_through_a_wildcard(tmp_path):
+    make(tmp_path, [".a/gen/x.sv", "b/gen/y.sv"])
+    assert names(
+        expand([".a/gen/*.sv", "b/gen/*.sv"], str(tmp_path), allow_empty=True, exclude=["*/gen/**"]), tmp_path
+    ) == [".a/gen/x.sv"]
+
+
+def test_exclude_names_are_compared_exactly(tmp_path):
+    make(tmp_path, ["rtl/a.sv"])
+    assert names(expand(["rtl/*.sv"], str(tmp_path), exclude=["RTL/a.sv"]), tmp_path) == ["rtl/a.sv"]
+
+
+def test_an_exclude_can_start_with_up_directory_from_a_subdirectory(tmp_path):
+    make(tmp_path, ["sub/a.sv", "sub/b.sv", "other/c.sv"])
+    base = str(tmp_path / "sub")
+    found = expand(["*.sv", "../other/*.sv"], base, allow_empty=True, exclude=["../other/**", "b.sv"])
+    assert names(found, tmp_path) == ["sub/a.sv"]
+
+
+def test_an_exclude_directory_with_a_trailing_slash_leaves_out_everything_below(tmp_path):
+    make(tmp_path, ["vendor/a.sv", "top.sv"])
+    assert names(expand(["**/*.sv"], str(tmp_path), exclude=["vendor/**/"]), tmp_path) == ["top.sv"]
+
+
+def test_a_double_star_doesnt_reach_the_directory_of_a_template_in_its_own_pattern(tmp_path):
+    make(tmp_path, ["build/x/g.sv", "build/top.sv"])
+    skip = globbing.output_locations(str(tmp_path), ["build/{top}/"])
+    assert names(expand(["build/**/*.sv"], str(tmp_path), skip=skip), tmp_path) == ["build/top.sv"]
+
+
+def test_a_double_star_pattern_below_a_template_directory_still_lists_files_there(tmp_path):
+    make(tmp_path, ["build/x/g.sv", "build/x/sub/h.sv"])
+    skip = globbing.output_locations(str(tmp_path), ["build/{top}/"])
+    assert names(expand(["build/x/**/*.sv"], str(tmp_path), skip=skip), tmp_path) == [
+        "build/x/g.sv",
+        "build/x/sub/h.sv",
+    ]
+
+
+TREE = [
+    "rtl/a.sv",
+    "rtl/sub/b.sv",
+    "rtl/old/c.sv",
+    "build/x/g.sv",
+    "build/x/deep/h.sv",
+    "zest-out/t/z.sv",
+    ".hidden/d.sv",
+    "vendor/e.sv",
+    "vendor/.h/f.sv",
+    "vendor/k/l.sv",
+    "gen/m.sv",
+]
+
+
+@pytest.mark.parametrize(
+    ("patterns", "exclude", "templates"),
+    [
+        (["**/*.sv"], [], []),
+        (["**/*.sv"], [], ["build/{top}/"]),
+        (["**/*.sv"], ["vendor/**"], ["build/{top}/"]),
+        (["**/*.sv"], ["rtl/old/*.sv", "gen/m.sv"], []),
+        (["build/**/*.sv"], [], ["build/{top}/"]),
+        (["build/*/*.sv"], ["build/x/**"], ["build/{top}/"]),
+        (["build/*/*.sv", "rtl/*.sv", "rtl/**/*.sv"], [], ["build/{top}/"]),
+        (["vendor/**/*.sv", ".hidden/*.sv"], ["vendor/k/**"], []),
+        (["**/*.sv"], ["*/old/**"], ["gen/"]),
+        (["**/*.sv"], [], ["{a}{b}/"]),
+    ],
+)
+def test_expand_and_covers_agree_on_a_real_tree(tmp_path, patterns, exclude, templates):
+    make(tmp_path, TREE)
+    root = str(tmp_path)
+    skip = globbing.output_locations(root, templates)
+    listed = {str(p) for p in expand(patterns, root, allow_empty=True, exclude=exclude, skip=skip)}
+    every = {str(tmp_path / n) for n in TREE}
+    covered = {f for f in every if globbing.covers(patterns, root, f, exclude=exclude, skip=skip)}
+    assert listed == covered

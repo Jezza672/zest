@@ -220,7 +220,7 @@ def _check_source(spec: ir.TaskSpec, task: decl.TaskDecl) -> None:
 
     Raises:
         UsageError: a source with an output directory, a cache, a test or interactive run, or an executor of
-            its own; or a static source whose pattern has the wrong shape.
+            its own; or a static source whose pattern or `exclude` pattern has the wrong shape.
     """
     from zest.frontend import globbing
 
@@ -247,7 +247,7 @@ def _check_source(spec: ir.TaskSpec, task: decl.TaskDecl) -> None:
             "a source is evaluated on every invocation and makes no files; "
             "use a task for work that writes output or is cached"
         )
-    for pattern in task.static[0] if task.static is not None else ():
+    for pattern in (*task.static[0], *task.static[2]) if task.static is not None else ():
         problem = globbing.shape_error(pattern)
         if problem is not None:
             raise UsageError(f"`{spec.name}`: {problem}")

@@ -39,8 +39,16 @@ def project(tmp_path):
     importhook._State.executed.clear()
 
 
-def zest(project, *args):
-    return subprocess.run([ZEST, *args], cwd=project, capture_output=True, text=True, timeout=60, check=False)
+def zest(project, *args, env=None):
+    return subprocess.run(
+        [ZEST, *args],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env=None if env is None else {**os.environ, **env},
+    )
 
 
 def write_zestfile(project, source):
@@ -257,6 +265,144 @@ def test_a_static_source_covering_a_creates_path_stops_the_invocation_before_any
     assert not (project / "gen").exists() and "reader ran" not in r.stdout
 
 
+def test_a_double_star_source_doesnt_conflict_with_the_template_directory_of_a_task_in_its_zestfile(project):
+    (project / "rtl").mkdir()
+    (project / "rtl" / "a.sv").write_text("")
+    (project / "build" / "a").mkdir(parents=True)
+    (project / "build" / "a" / "old.sv").write_text("")
+    write_zestfile(
+        project,
+        """
+        from zest import Out, needs, source
+
+        def gen(x: str = "a", *, out: Out = "build/{x}/"):
+            (out / "gen.sv").write_text("")
+
+        def lint(files=needs(source("**/*.sv"))):
+            print("lint", [p.name for p in files])
+        """,
+    )
+    r = zest(project, "lint", "gen")
+    assert r.returncode == 0, r.stderr
+    assert "lint ['a.sv']" in r.stdout
+    assert "old.sv" not in r.stdout
+
+
+def test_a_double_star_source_still_conflicts_with_a_created_file_under_it(project):
+    write_zestfile(
+        project,
+        """
+        from pathlib import Path
+        from zest import Out, creates, needs, source
+
+        def gen(x: str = "a", *, out: Out = "build/{x}/"):
+            pass
+
+        @creates("src/generated/x.svh")
+        def regs():
+            pass
+
+        def lint(files=needs(source("**/*.svh", allow_empty=True))):
+            pass
+        """,
+    )
+    r = zest(project, "lint", "regs", "gen")
+    assert r.returncode == 2, r.stderr
+    assert "could list `" in r.stderr and "src/generated/x.svh" in r.stderr
+    assert "build/" not in r.stderr
+    assert 'exclude=["src/generated/x.svh"]' in r.stderr
+
+
+def test_exclude_keeps_a_source_off_a_created_file(project):
+    write_zestfile(
+        project,
+        """
+        from zest import creates, needs, source
+
+        @creates("src/generated/x.svh")
+        def regs():
+            from pathlib import Path
+            Path("src/generated").mkdir(parents=True, exist_ok=True)
+            Path("src/generated/x.svh").write_text("")
+
+        def lint(files=needs(source("**/*.svh", allow_empty=True, exclude=["src/generated/**"]))):
+            print("lint", [p.name for p in files])
+        """,
+    )
+    r = zest(project, "lint", "regs")
+    assert r.returncode == 0, r.stderr
+    assert "could list" not in r.stderr
+    assert "lint []" in r.stdout
+
+
+def test_exclude_keeps_a_source_off_an_output_directory_its_pattern_names(project):
+    (project / "build" / "b").mkdir(parents=True)
+    (project / "build" / "b" / "z.sv").write_text("")
+    source = """
+        from zest import Out, needs, source
+
+        def gen(x: str = "a", *, out: Out = "build/{x}/"):
+            (out / "g.sv").write_text("")
+
+        def lint(files=needs(source("build/*/*.sv", %s))):
+            print("lint", [p.name for p in files])
+    """
+    write_zestfile(project, source % "exclude=['build/a/**']")
+    r = zest(project, "lint", "gen")
+    assert r.returncode == 0, r.stderr
+    assert "could list" not in r.stderr
+    assert "lint ['z.sv']" in r.stdout
+    write_zestfile(project, source % "allow_empty=True")
+    r = zest(project, "lint", "gen")
+    assert r.returncode == 2
+    assert "could list files in" in r.stderr
+
+
+def test_a_source_no_zestfile_owns_skips_only_zest_out_so_it_conflicts_with_a_template_directory(project):
+    (project / "lib").mkdir()
+    (project / "lib" / "plugin_sources.py").write_text(
+        "from zest import source\nall_sv = source('**/*.sv', allow_empty=True)\n"
+    )
+    write_zestfile(
+        project,
+        """
+        from plugin_sources import all_sv
+        from zest import Out, needs
+
+        def gen(x: str = "a", *, out: Out = "build/{x}/"):
+            pass
+
+        def lint(files=needs(all_sv)):
+            pass
+        """,
+    )
+    r = zest(
+        project,
+        "lint",
+        "gen",
+        env={"PYTHONPATH": os.pathsep.join(filter(None, [str(project / "lib"), os.environ.get("PYTHONPATH")]))},
+    )
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "could list files in" in r.stderr
+
+
+def test_a_worker_evaluates_a_static_source_without_the_template_directories_of_its_zestfile(project, monkeypatch):
+    for name in ["build/x/g.sv", "rtl/a.sv"]:
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("")
+    source = """
+        from zest import Out, source
+
+        configs = source("**/*.sv")
+
+        def gen(x: str = "x", *, out: Out = "build/{x}/"):
+            pass
+    """
+    monkeypatch.chdir(project)
+    envelope, _ = run_in_worker(project, source, name="configs")
+    assert [Path(p).relative_to(project).as_posix() for p in envelope.paths] == ["rtl/a.sv"]
+
+
 def test_a_static_source_covering_a_creates_path_is_reported_before_the_source_is_evaluated(project):
     write_zestfile(
         project,
@@ -270,6 +416,34 @@ def test_a_static_source_covering_a_creates_path_is_reported_before_the_source_i
     assert r.returncode == 2, r.stderr
     assert "needs(writer)" in r.stderr
     assert "matches no file" not in r.stderr and "rerun with" not in r.stderr
+
+
+def test_a_static_source_that_lists_a_file_a_fan_out_point_creates_gives_one_error(project):
+    (project / "gen").mkdir()
+    (project / "gen" / "regs.h").write_text("h")
+    write_zestfile(
+        project,
+        """
+        from zest import creates, each, needs, source
+
+        files = source("gen/*.h")
+
+        @source
+        def names():
+            return ["regs"]
+
+        @creates("gen/{n}.h")
+        def writer(n: str):
+            pass
+
+        def top(a=needs(writer, n=each(names)), f=needs(files)):
+            print("top ran")
+        """,
+    )
+    r = zest(project, "top")
+    assert r.returncode == 2, r.stderr
+    assert r.stderr.count("gen/regs.h`, which `writer") == 1, r.stderr
+    assert "top ran" not in r.stdout
 
 
 def test_a_dynamic_source_listing_a_written_path_fails_the_check_without_a_rerun_hint(project):

@@ -1,13 +1,14 @@
 """Checks before anything runs (architecture.md §4): structural errors, runs that write the same place, and runs
 that read what another run writes without being ordered after it."""
 
+import os
 from collections import namedtuple
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from zest.core.errors import CheckError
 from zest.core.expand import Graph
-from zest.core.ir import VALUE, WRITE_CREATES, RunId, TaskId, TaskSpec, Write
+from zest.core.ir import VALUE, WRITE_CREATES, WRITE_MODIFIES, WRITE_OUT, RunId, TaskId, TaskSpec, Write
 from zest.core.pathtrie import PathTrie
 
 # RunPaths.kind: what reads
@@ -150,8 +151,8 @@ def format_errors(errors: Sequence[CheckError]) -> str:
     return "\n".join(shown)
 
 
-def _kind(write: Write) -> str:
-    return "creates" if write.kind == WRITE_CREATES else "writes"
+def _verb(write: Write) -> str:
+    return {WRITE_CREATES: "creates", WRITE_MODIFIES: "modifies"}.get(write.kind, "writes")
 
 
 _ONE_WRITER = (
@@ -175,31 +176,92 @@ def _write_conflict(run: RunPaths, write: Write, other: RunPaths, other_write: W
         )
     if mine == theirs:
         return CheckError(
-            f"`{run.label}` {_kind(write)} `{mine}`, and `{other.label}` {_kind(other_write)} it too\n{_ONE_WRITER}"
+            f"`{run.label}` {_verb(write)} `{mine}`, and `{other.label}` {_verb(other_write)} it too\n{_ONE_WRITER}"
         )
     if mine.startswith(theirs.rstrip("/") + "/"):
-        where = f"`{mine}`, which is inside `{theirs}`, a path that `{other.label}` {_kind(other_write)}"
+        where = f"`{mine}`, which is inside `{theirs}`, a path that `{other.label}` {_verb(other_write)}"
     else:
-        where = f"`{mine}`, which contains `{theirs}`, a path that `{other.label}` {_kind(other_write)}"
-    return CheckError(f"`{run.label}` {_kind(write)} {where}\n{_ONE_WRITER}")
+        where = f"`{mine}`, which contains `{theirs}`, a path that `{other.label}` {_verb(other_write)}"
+    return CheckError(f"`{run.label}` {_verb(write)} {where}\n{_ONE_WRITER}")
+
+
+def _directory(path: str) -> str:
+    return path.rstrip("/") + "/"
+
+
+def _shown(write: Write) -> str:
+    """A written path as a message names it: an output directory ends in `/`."""
+    return _directory(write.path) if write.kind == WRITE_OUT else write.path
+
+
+def _relative(path: str, base: str) -> str:
+    """`path` relative to `base` with `/` separators, as an `exclude` pattern that starts at `base` names it.
+    A path on another drive is returned as it is."""
+    try:
+        return os.path.relpath(path, base).replace(os.sep, "/")
+    except ValueError:
+        return path
+
+
+def _contains(outer: str, inner: str) -> bool:
+    return inner.startswith(outer.rstrip("/") + "/")
 
 
 def _read_conflict(reader: RunPaths, path: str, writer: RunPaths, write: Write) -> CheckError:
-    verb = "creates" if write.kind == WRITE_CREATES else "writes"
-    where = f"`{path}`" if path == write.path else f"`{path}`, which overlaps `{write.path}`"
-    if reader.kind == READER_STATIC:
+    """The error for a run, or a source function that finished, that reads or returns `path` where the run
+    `writer` writes `write` and nothing orders them."""
+    verb = _verb(write)
+    label = f"`{reader.label}`"
+    made = f"`{writer.label}` {verb}"
+    reads = "returns" if reader.kind == READER_SOURCE else "reads"
+    if _contains(path, write.path) and path != write.path:
         return CheckError(
-            f"`{reader.label}` lists {where}, which `{writer.label}` {verb}, but a static source isn't ordered "
-            f"after a task\nwrite a `@source` that takes the task with `needs({writer.name})`, and list the files there"
+            f"{label} {reads} the directory `{path}`, which contains `{_shown(write)}`, which {made}, and neither "
+            f"depends on the other; Zest can't tell which files a tool reads inside a directory, so "
+            f"`{reader.name}` could read those files half-written\n"
+            f"give `{reader.name}` only what it reads, such as a narrower directory or a list of files from a "
+            f"source, or add `needs({writer.name})` to `{reader.name}` if it should read what `{writer.name}` writes"
         )
-    what = "lists" if reader.kind == READER_SOURCE else "reads"
+    where = f"`{path}`," if path == write.path else f"`{path}`, which is inside `{write.path}`,"
     return CheckError(
-        f"`{reader.label}` {what} {where}, which `{writer.label}` {verb}, and neither depends on the other\n"
+        f"{label} {reads} {where} which {made}, and neither depends on the other, so {label} could read it "
+        f"before or while `{writer.label}` writes it\n"
         f"add `needs({writer.name})` to `{reader.name}` to put them in order"
     )
 
 
-def static_source_conflict(source: RunPaths, path: str, writer: RunPaths, write: Write) -> CheckError:
-    """The error for a static source `source` whose patterns cover `path`, which the run `writer` writes as
-    `write`. A static source isn't ordered after anything, so the files it lists can't depend on a task."""
-    return _read_conflict(source._replace(kind=READER_STATIC), path, writer, write)
+def static_source_conflict(
+    source: RunPaths, path: str, writer: RunPaths, write: Write, pattern: str, base: str
+) -> CheckError:
+    """The error for a static source `source` whose pattern `pattern` covers `path`, which the run `writer`
+    writes as `write`. A static source isn't ordered after anything, so the files it lists can't depend on a
+    task. `base` is the directory the source's patterns start from, which paths in the hint are relative to.
+
+    For an output directory the hint is to narrow the pattern or leave the directory out. For a created path
+    it also says how to list the files after the task. For a directory that a task modifies, leaving it out
+    would empty the source, so the hint is to narrow the pattern or list the files after the task.
+    """
+    label = f"`{source.label}`"
+    shown = _relative(path, base)
+    verb = _verb(write)
+    if write.kind == WRITE_OUT:
+        leave = _directory(shown)
+        return CheckError(
+            f"{label} could list files in `{_directory(path)}`, which `{writer.label}` writes: its pattern "
+            f"`{pattern}` goes inside it, and a static source isn't ordered after any task\n"
+            f"narrow the pattern so it doesn't reach `{leave}`, or leave the directory out with "
+            f'`exclude=["{leave}**"]`'
+        )
+    if write.kind == WRITE_MODIFIES:
+        return CheckError(
+            f"{label} could list files in `{_directory(path)}`, which `{writer.label}` {verb}: its pattern "
+            f"`{pattern}` goes inside it, and a static source isn't ordered after any task\n"
+            f"narrow the pattern so it doesn't reach `{_directory(shown)}`, or write a `@source` that takes the task "
+            f"with `needs({writer.name})` and list the files there, after the task has changed them"
+        )
+    return CheckError(
+        f"{label} could list `{path}`, which `{writer.label}` {verb}: its pattern `{pattern}` matches it, and a "
+        f"static source isn't ordered after any task\n"
+        f'narrow the pattern or add `exclude=["{shown}"]` if {label} shouldn\'t list it; to list it, write a '
+        f"`@source` that takes the task with `needs({writer.name})` and list the files there"
+    )
