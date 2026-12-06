@@ -208,9 +208,9 @@ class TestStaticSource:
             [project.path("config.toml"), project.path("configs/a.yaml"), project.path("configs/b.yaml")]
         )
 
-    def test_result_is_a_sorted_list_of_absolute_paths(self, project):
-        """ "A static source gives a sorted list of absolute `Path`s, so its order is the same on every
-        machine." """
+    def test_result_is_a_list_of_absolute_paths_in_argument_order(self, project):
+        """ "Each argument's files in turn, sorted within the argument": a file that several arguments match is
+        listed once, at its first place, so a file written first stays first."""
         project.zestfile("""
             from pathlib import Path
             from zest import needs, source
@@ -231,10 +231,9 @@ class TestStaticSource:
         assert event["is_list"] and event["all_paths"]
         files = [Path(f) for f in event["files"]]
         assert all(f.is_absolute() for f in files)
-        assert files == sorted(files)
-        assert _resolved(files) == _resolved(
-            [project.path(p) for p in ("config.toml", "configs/a.yaml", "configs/b.yaml", "configs/z.yaml")]
-        )
+        assert [f.resolve() for f in files] == [
+            project.path(p).resolve() for p in ("configs/z.yaml", "configs/a.yaml", "configs/b.yaml", "config.toml")
+        ]
 
     def test_paths_are_relative_to_the_zestfile(self, project):
         """ "relative to this Zestfile" - not to the directory `zest` was run from."""

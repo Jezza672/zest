@@ -40,7 +40,7 @@ A local worker lives for one invocation and runs many items, one at a time (§7)
 - "Sources are evaluated in parallel" (architecture.md). Workers give real parallelism, including for sources that walk large trees in Python.
 - Their results already have to be picklable, because dependants may run on a farm.
 
-**Cost:** a source waits for the first worker. The worker is started straight after the command line is parsed (§1), so its start-up overlaps loading and expansion. The fast paths need no sources and start no worker.
+**Cost:** a source waits for the first worker. The worker is started straight after the command line is parsed (§1), so its start-up overlaps loading and expansion. Listing, `--help` and completion need no sources and start no worker; `--plan` and `--where` start one when a fan-out or a sweep takes its values from a source.
 
 **Rejected:** a thread pool in the invoker, the obvious alternative. It can't give each source its own working directory, since the working directory is per process, so a dynamic source doing `Path("rtl").rglob(...)` would see the directory `zest` was run from. Its output can't be captured at the file-descriptor level per source either.
 
@@ -92,6 +92,8 @@ decisions.md: sources and tasks belong to the Zestfile that creates them, includ
 - `rtl = sv_sources(top="soc")` at a Zestfile's top level: the nearest module frame is the Zestfile's, so it is owned.
 - `from plugin import rtl_files`, where the plugin's own top level creates `rtl_files`: the nearest module frame is the plugin's, so it isn't owned, even though the Zestfile caused the import.
 - Nested includes: the included Zestfile's own module frame is nearer, so its objects are its own.
+
+A worker has to find an object again in a fresh process. A source bound to a name is found by that name, in its Zestfile or in the module that created it. One bound to no name is found by the links that lead to it from a named task, which the invoker and the worker read from the same declarations, so no counter has to agree between processes.
 
 **Rejected:**
 - "Created while the Zestfile was loading": a plugin imported for the first time by a Zestfile would have its module-level sources attributed to that Zestfile.
@@ -473,7 +475,7 @@ Workers and jobs don't have this problem, because the invoker passes them its ow
 - **NUL-separated candidates**, which would allow a filename or a value that contains a newline or a tab. Every shell's script would have to handle them, for a case that hardly happens in practice. Instead, a candidate that contains a newline or a tab is left out.
 
 ## J44. `--where` says so when it can't know a location yet
-`--where` prints the output locations of the runs it names, computed from parameter values alone (J13), without running anything. When a run's points come from a task that hasn't run, such as `zest sim --where` for a task that sweeps its own parameter over another task's result, it prints the locations it can work out and says which can't be known until that task has run, and exits non-zero.
+`--where` prints the output locations of the runs it names, computed from parameter values alone (J13), without running any task. When a requested task sweeps one of its own parameters over a source that needs no task, `--where` evaluates that source, because the points depend on its result; it doesn't when the command line gives the values. When a run's points come from a task that hasn't run, or from a source that needs one, such as `zest sim --where` for a task that sweeps its own parameter over another task's result, it prints the locations it can work out and says which can't be known until that task has run, and exits non-zero.
 
 **Why:** details.md says `--where` runs nothing and prints an absolute path containing the task name. That holds for every location that depends only on parameter values, which is every default location. For the rest, running a producer would break "runs nothing", and guessing would print a path that may never exist.
 
@@ -481,6 +483,8 @@ Workers and jobs don't have this problem, because the invoker passes them its ow
 
 ## J45. Fast-path import discipline is tested
 **Why:** the fast paths depend on not importing heavy modules, and an innocent import in the wrong place would quietly break the completion target. A project test that runs fast-path commands and inspects which modules were loaded makes that visible in review. pytest is on its list (J46).
+
+The one allowance is `--where` for a task that sweeps over a source, which evaluates the source and so starts a worker.
 
 ## J46. Test marks come from `zest.mark`
 `from zest import mark` and `@mark.nightly` record a mark on a task. The pytest plugin turns recorded marks into real pytest marks, so `pytest -m nightly` works as before. `@pytest.mark.nightly` on a task still works.

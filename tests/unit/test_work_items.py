@@ -33,7 +33,7 @@ def load(root, text):
 
 
 def resolve(loaded, names, given=()):
-    specs = lower.lower(loaded)
+    specs = lower.lower(loaded).public
     requests = [values.Request(specs[n], loaded, loaded.tasks[n]) for n in names]
     return values.resolve(requests, list(given), [], "/cwd")
 
@@ -101,7 +101,7 @@ def test_values_that_encode_equal_but_differ_in_type_are_pickled_apart(project):
 
 def test_a_bind_alias_with_the_same_values_is_the_same_run(project):
     loaded = load(project, "def synth(width: int = 32): pass\nsmall = synth.bind(width=8)\n")
-    specs = lower.lower(loaded)
+    specs = lower.lower(loaded).public
     base, alias = (
         resolve(loaded, ["synth", "small"], [])[0],
         resolve(loaded, ["small"])[0],
@@ -116,7 +116,7 @@ def test_run_ids_frame_names_and_values(project):
         project,
         "def t(ab: str = 'c', a: str = 'bc'): pass\ndef u(ab: str = 'cb', a: str = 'c'): pass\n",
     )
-    specs = lower.lower(loaded)
+    specs = lower.lower(loaded).public
     t, u = resolve(loaded, ["t", "u"])
     assert run_id(specs["t"], t) != run_id(specs["u"], u)
 

@@ -3,11 +3,17 @@
 They only record what they were given; nothing is analysed while a Zestfile loads.
 """
 
+import os
 import types
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from zest.core import ir
 from zest.core.ir import ALWAYS, CACHED, HIDDEN
 from zest.frontend import ownership
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TaskFailed(Exception):
@@ -18,7 +24,8 @@ class TaskDecl:
     """A task: a function defined in a Zestfile, with the flags its decorators gave it.
 
     `fixed` holds the values `bind` gave to an alias, and `base` is the task an alias was made from.
-    `links` holds what the decorator form of `needs` recorded, outermost first. `kind` says whether it is a
+    `module` is the module whose top-level code created it, which is where a worker finds it again when it
+    has no owner. `links` holds what the decorator form of `needs` recorded, outermost first. `kind` says whether it is a
     task or a source, and `local` holds the paths a `@cached(local=...)` keeps out of the shared cache.
     """
 
@@ -39,7 +46,8 @@ class TaskDecl:
         self.base = base
         self.links: list[Needs] = []
         self.owner = ownership.current_owner()
-        self.index = ownership.next_index(self.owner)
+        self.module = ownership.current_module()
+        self.static: tuple[tuple[str | os.PathLike[str], ...], bool] | None = None  # arguments, `allow_empty`
         self.__wrapped__ = fn
         self.__doc__ = fn.__doc__
         self.__module__ = fn.__module__
@@ -62,6 +70,7 @@ class TaskDecl:
         )
         alias.local = self.local
         alias.links = list(self.links)
+        alias.static = self.static
         return alias
 
 
@@ -187,9 +196,48 @@ def choose(param: str, default: str | None = None, **branches) -> ChooseDecl:
     return ChooseDecl(param, default, **branches)
 
 
-def source(fn) -> TaskDecl:
-    """Declare a dynamic source: a function evaluated on every invocation. It is hidden."""
-    task = _task_of(fn, "source")
+def static_paths(patterns: Sequence[str | os.PathLike[str]], allow_empty: bool = False) -> list[Path]:
+    """The files that the arguments of a static source name, as absolute paths (see `frontend.globbing`).
+
+    Relative patterns start at the working directory, which is the directory of the Zestfile that owns the
+    source, or the project root for a source no Zestfile owns.
+
+    Raises:
+        TaskFailed: a name that isn't a file, or a glob that matches nothing and isn't allowed to.
+    """
+    from zest.frontend import globbing
+
+    try:
+        return globbing.expand(patterns, os.getcwd(), allow_empty)
+    except globbing.EvaluationError as e:
+        raise TaskFailed(str(e)) from None
+
+
+def _static_source(patterns: tuple[str | os.PathLike[str], ...], allow_empty: bool):
+    def static_source():
+        return static_paths(patterns, allow_empty)
+
+    shown = ", ".join(repr(os.fspath(p)) for p in patterns)
+    static_source.__name__ = static_source.__qualname__ = f"source({shown})"
+    return static_source
+
+
+def source(*args, allow_empty: bool = False) -> TaskDecl:
+    """Declare a source: evaluated on every invocation and hidden.
+
+    `@source` on a function makes a dynamic source. `source("a.toml", "dir/*.yaml")` makes a static source,
+    whose result is the list of absolute `Path`s that its file names and globs match. A glob that matches
+    nothing is an error, unless `allow_empty=True`.
+    """
+    if len(args) == 1 and isinstance(args[0], (TaskDecl, types.FunctionType)):
+        if allow_empty:
+            raise TypeError("`allow_empty` belongs to a static source, which lists files")
+        task = _task_of(args[0], "source")
+    elif args and all(isinstance(a, (str, os.PathLike)) for a in args):
+        task = TaskDecl(_static_source(args, allow_empty))
+        task.static = (args, allow_empty)
+    else:
+        raise TypeError("`source` takes a function, or the file names and globs of a static source")
     task.kind = ir.SOURCE
     task.flags |= ALWAYS | HIDDEN
     return task
@@ -216,7 +264,6 @@ class ParameterDecl:
         self.choices = choices
         self.definition = None  # read lazily by `frontend.values`
         self.owner = ownership.current_owner()
-        self.index = ownership.next_index(self.owner)
         self.__doc__ = fn.__doc__
 
     def __call__(self, *args, **kwargs):

@@ -33,7 +33,7 @@ def load(root, text, sub=None):
 
 
 def requests(loaded, *names):
-    specs = lower.lower(loaded)
+    specs = lower.lower(loaded).public
     return [values.Request(specs[n], loaded, loaded.tasks[n]) for n in names]
 
 
@@ -330,20 +330,20 @@ def test_the_same_definition_in_two_zestfiles_doesnt_warn(project):
 
 def test_lowering_records_roles_defaults_and_flags(project):
     loaded = load(project, ZESTFILE)
-    slots = {p.name: p for p in lower.lower(loaded)["synth"].params}
+    slots = {p.name: p for p in lower.lower(loaded).public["synth"].params}
     assert slots["width"].role == ir.VALUE and slots["width"].default.text == "32" and slots["width"].settable
     assert slots["jobs"].keyed is False
     assert slots["d"].role == ir.NEEDS and not slots["d"].settable
     assert slots["out"].role == ir.OUT and not slots["out"].settable
     assert slots["top"].shared and slots["top"].type_ref.endswith("::top")
-    assert lower.lower(loaded)["sim"].params[-1].role == ir.ARGS
-    small = {p.name: p for p in lower.lower(loaded)["small"].params}
+    assert lower.lower(loaded).public["sim"].params[-1].role == ir.ARGS
+    small = {p.name: p for p in lower.lower(loaded).public["small"].params}
     assert small["width"].fixed and not small["width"].settable and small["width"].default.text == "8"
 
 
 def test_an_alias_is_a_task_of_its_own_whose_runs_are_runs_of_the_original(project):
     loaded = load(project, ZESTFILE)
-    specs = lower.lower(loaded)
+    specs = lower.lower(loaded).public
     assert specs["small"].name == "small"
     assert specs["small"].id == specs["synth"].id
     assert specs["small"].full_path == specs["synth"].full_path
@@ -472,7 +472,7 @@ def test_a_bound_value_with_no_encoding_is_an_error_naming_the_parameter(project
 
 def test_a_value_fixed_by_a_link_with_no_encoding_is_an_error(project):
     loaded = load(project, "def show(cfg=None): pass\n")
-    request = values.Request(lower.lower(loaded)["show"], loaded, loaded.tasks["show"], {"cfg": Opaque(1)})
+    request = values.Request(lower.lower(loaded).public["show"], loaded, loaded.tasks["show"], {"cfg": Opaque(1)})
     with pytest.raises(UsageError, match=r"`cfg` of `show`.*@parameter"):
         values.resolve([request], [], [], "/cwd")
 

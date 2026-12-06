@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from zest.core.errors import UsageError
-from zest.frontend import importhook, loader, ownership
+from zest.frontend import importhook, loader
 
 
 @pytest.fixture
@@ -59,7 +59,6 @@ def test_a_traceback_of_a_failing_zestfile_names_that_file(project):
     text = "def t():\n    pass\n\nraise ValueError('boom')\n"
     paths = [write(project, f"{d}/Zestfile.py", text) for d in "cd"]
     for path in paths:
-        ownership.reset()
         with pytest.raises(UsageError) as info:
             loader.load(project, path)
         message = str(info.value)

@@ -163,6 +163,29 @@ class TestSourcesAreHidden:
         assert everything.ok, everything
         assert listed(everything.output, "wobble_configs"), everything
 
+    def test_a_source_named_with_an_underscore_or_no_name_is_usable_but_neither_listed_nor_runnable(self, project):
+        """ "Functions whose names start with `_` are not tasks." and sources are used in `needs(...)`"""
+        # ASSUMPTION: a source bound to a `_` name, or to no name, can be needed but not listed or run by name.
+        project.write("config.toml", "a = 1\n")
+        project.zestfile("""
+            from zest import needs, source
+            from zest_testing import record
+
+            _private = source("config.toml")
+
+            def wobble_use(c=needs(_private), d=needs(source("config.toml"))):
+                record("wobble_use", c=[p.name for p in c], d=[p.name for p in d])
+        """)
+        everything = project.zest("--list", "--all")
+        assert everything.ok, everything
+        assert listed(everything.output, "wobble_use") and not listed(everything.output, "_private")
+        named = project.zest("_private")
+        assert named.code == 2 and "unknown task" in named.output, named
+        r = project.zest("wobble_use")
+        assert r.ok, r
+        (event,) = project.events("wobble_use")
+        assert event["c"] == ["config.toml"] and event["d"] == ["config.toml"]
+
     def test_static_source_can_be_run(self, project):
         """ "Tasks marked `@hidden`, which includes all sources, can still be run\""""
         # ASSUMPTION: running a static source by name evaluates it and succeeds.

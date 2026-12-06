@@ -21,9 +21,14 @@ These are details of Zest's behaviour that [the guide](Zestfiles.md) doesn't sta
 
 ## Sources
 - A source shared by two tasks is evaluated once per invocation (`test_shared_source_evaluated_once_per_invocation`).
+- A static source's errors read: "`name` doesn't exist" with "Did you mean `other`?" for a missing name, "is a directory", "matches no file" with the `allow_empty=True` hint for an empty glob, and "Path arguments are literal; pass a str to use wildcards" for a `Path` that contains a wildcard. They fail the source with exit 1 and no traceback (`TestFailuresAtEvaluation`).
+- A pattern with `**` inside a name, such as `rtl/**.sv`, is an error when the Zestfile is loaded, with exit 2 (`test_a_wildcard_pattern_shape_error_stops_at_loading`).
+- Naming a source whose result isn't a list or tuple prints the text of the result, so a dict appears as its `repr` (`test_anything_else_is_printed_as_text`).
+- With `--keep-going`, `--plan` shows a failed source as `failed` and what waits for it as `not run` with the reason `source <name> failed` (`TestPlanWhenASourceFails`).
+- A task that sweeps one of its own parameters over a source that needs a task is an error with exit 2, which says to use `each(...)` on a `needs` link instead (`test_a_source_that_needs_a_task_is_refused_with_a_way_out`).
 
 ## Outputs
-- `--where` only prints an absolute path containing the task name, even before the first run, and runs nothing (`test_does_not_run_the_task`, `TestHelpFlag::test_where_outputs_go`).
+- `--where` only prints an absolute path containing the task name, even before the first run, and runs no task (`test_does_not_run_the_task`, `TestHelpFlag::test_where_outputs_go`).
 - "Declared up front" means `--help` shows where outputs go without running anything (`TestOutputsDeclaredUpFront`).
 - A cached return value can be a dataclass defined in the Zestfile (`test_restored_task_gives_dependants_its_return_value`).
 - A return value that can't be pickled fails the task with an error that names the task and mentions pickling, whether or not the task is cached (`test_unpicklable_return_value_is_reported`, `test_uncached_task_return_value_must_be_picklable_too`).

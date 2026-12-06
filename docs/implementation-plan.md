@@ -85,7 +85,7 @@ Source layout under `src/zest/`. The six layers of §1 are subpackages, with dep
 | `frontend/importhook.py` | frontend | Meta-path finder for `zest.zestfiles.*`; snapshots and bytecode in `.zest/code/` (J10, J48). |
 | `frontend/transform.py` | frontend | The syntax-tree transformation that wraps top-level public functions (J9). Imported only when bytecode isn't cached. |
 | `frontend/declarations.py` | frontend | Inert declaration objects: tasks, sources, links, includes, executors, pools, settings, presets, marks, and the parameter and output markers. |
-| `frontend/ownership.py` | frontend | The owner of an object: the nearest module-level frame (J8); a creation index per owner for anonymous declarations. |
+| `frontend/ownership.py` | frontend | The owner of an object, and the module that created it: the nearest module-level frames (J8). |
 | `frontend/loader.py` | frontend | Executes Zestfiles as modules in their own directory, collects each namespace's tasks and sources, follows includes, reads the root Zestfile for settings only (J11). |
 | `frontend/lower.py` | frontend | Lowers declarations to task specs (§2). |
 | `frontend/codedigest.py` | frontend | One pass per Zestfile: normalised body digests, helpers followed transitively, the f-string warning; memoised in `.zest/code/`. |
@@ -152,7 +152,7 @@ Digest = bytes                     # sha256
 class TaskSpec:
     id: TaskId
     full_path: str                 # absolute Zestfile path + name (§2)
-    locator: Locator               # how a worker finds the object again (R6)
+    locator: Locator               # how a worker finds the object again (§2)
     kind: Kind                     # TASK or SOURCE
     flags: Flags                   # cached, always, interactive, test, hidden, required
     params: tuple[ParamSlot, ...]
@@ -364,18 +364,19 @@ Each milestone lists its goal, modules, what it implements, the tests it turns g
 
 ## M4. Sources
 - **Goal:** static and dynamic sources, evaluated in local workers once per invocation, feeding parameters, `each` and dependants.
-- **Modules:** `frontend/declarations` and `loader` (sources, plugin sources, creation indexes); `frontend/lower` (locators); `core/expand` (`each` over a source, sources with `needs`); `session/invocation` (lifecycle step 6).
-- **Implements:** §2 *Declarations and ownership* for objects made by plugins; §4 *Expansion* from sources; lifecycle step 6; "Sources always go to local workers" (§7). J3, J8.
-- **Green:** `test_hiding.py` (all); `test_sources.py` all but the completion tests in TestTopLevelRunsOnEveryInvocation (M17) and anything that uses `include` (M10).
-- **Unit tests:** a static source's paths are absolute and sorted; locators for anonymous declarations are the same in the invoker and in a worker; a source shared by two tasks is one run.
+- **Modules:** `frontend/declarations`, `globbing` and `loader` (static and plugin sources, the names a worker finds them by); `frontend/lower` (identities, locators, what a source can't declare); `core/expand` (`each` over a source, a task's own sweep over a source, sources with `needs`); `session/invocation` (lifecycle step 6, `--plan` and `--where` evaluating sources, printing a named source's result); `exec/runtime` (a source's directory, absolute `Path`s in results).
+- **Implements:** §2 *Declarations and ownership* for objects made by plugins, including their identities and how a worker finds them; §4 *Expansion* from sources; lifecycle step 6; "Sources always go to local workers" (§7). J3, J8.
+- **Green:** `test_hiding.py` (all); `test_sources.py` except the tests that need the cache to find a dependant up to date (M6), the completion tests in TestTopLevelRunsOnEveryInvocation and TestSourceOnlyEvaluatedWhenNeeded (M17), and anything that uses `include` (M10); `test_dependencies.py::TestDeclaredGraph::test_count_is_known_when_values_come_from_a_source`; `test_source_evaluation.py` and `test_static_sources.py`.
+- **Unit tests:** a static source's paths are absolute, in argument order and sorted within each argument, with each failure of the evaluation named; locators for unnamed declarations lead a worker to the same object as in the invoker; a source shared by two tasks is one run; a source declaring what a source can't is refused.
 - **Done when:** a shared source is evaluated once per invocation, in a worker, in its Zestfile's directory, and isn't listed.
-- **Risks:** locating anonymous declarations in workers (R6). Sources are evaluated one at a time until M11 brings the worker pool.
+- **Risks:** a worker finding an unnamed source by its link path. Sources are evaluated one at a time until M11 brings the worker pool.
 
 ## M5. Outputs and write checks
 - **Goal:** tasks get output directories, `Scratch` and `@creates` paths; `out` is emptied safely before a run; conflicting writers are found before anything runs.
 - **Modules:** `core/locations` (templates, `{hash}`), `core/pathtrie`, `core/check` (outputs, reads against writes); `state/manifests` (writing, "being written"); `state/restore` (emptying with rescue only); `exec/runtime` (step 1, and the `@creates` and pickling checks of step 4).
 - **Implements:** §4 *Checks before anything runs* (outputs, reads against writes); §6 *Output manifests* (the writer's side); §7 *Job runtime* steps 1 and 4 in part. J13, J20, J36 (emptying).
 - **Green:** `test_outputs.py` TestOutputDirectory, TestDirectoryIsUnique, TestUnkeyedNotPartOfName, TestParameterisationsSideBySide, TestEmptiedBeforeTheRun, TestTemplates, TestScratch, TestOutputsDeclaredUpFront, TestReturnValuesPicklable; `test_creates.py` and TestOneWriterPerFile without their `@modifies` cases; `test_working_directories.py::test_creates_paths` and `::test_output_templates`.
+- **Also:** the write set includes the paths a source lists. A static source that covers a path a task creates isn't ordered after that task, so the check names the path and says to use `@source` with `needs(task)`. A source evaluated during execution is checked when it finishes, against every write in the graph, before its dependants start.
 - **Unit tests:** the path trie (same path, nesting, the hash-clash wording); reads against writes with and without a path in the graph; template rendering; a manifest gets a new identity on every write.
 - **Done when:** two runs writing one path stop the invocation before any worker runs, naming the path; a file someone left in `out` is moved to `.zest/rescued/` with a warning.
 - **Risks:** the exit code for check errors (R19).
@@ -387,7 +388,7 @@ Each milestone lists its goal, modules, what it implements, the tests it turns g
 - **Green:** `test_caching.py` all but TestModifiedFileContent and the `@modifies` case of TestWhichTasksAreCached (M8), and TestPlanAndWhy (M9); `test_test_tasks.py` (all); `test_sh.py` (all); `test_outputs.py` TestRestoredAsAUnit; `test_cli.py` TestRerunFlag; `test_caching_location.py` TestCacheDirectoryContents, TestClearingAndMoving, and TestProjectRoot except its `include` case (M10).
 - **Unit tests:** the file index (a matching stat isn't read; a same-size rewrite within the timestamp granularity is hashed again; two writers merge; a changed inode or device is a miss); the entry format (single file and directory forms; first stored wins; `--rerun` replaces); publishing fails on an existing name; lookups read only the header; restores keep permissions, symlinks and empty directories; component maps and their diffs; the canonical walk (sets, dicts, dataclasses, `Path`s collected); the code digest ignores comments, docstrings and formatting, follows helpers transitively, and covers `@parameter` and fingerprint functions; decide's table for these outcomes.
 - **Done when:** a second invocation of a cached task finds it up to date without starting a worker for it; editing a docstring doesn't rerun it, editing a helper does; a result whose input changed while it ran isn't stored, and a warning says so.
-- **Risks and spikes:** a spike on the entry format and on clones in the development container (overlayfs and tmpfs don't clone); racily clean files (R14); fingerprint digests after a restore (R12). History is keyed by the keyed values only (§6, J34), which `test_cli.py::TestLogFlag` relies on.
+- **Risks and spikes:** a spike on the entry format and on clones in the development container (overlayfs and tmpfs don't clone); racily clean files (R14); fingerprint digests after a restore (R12); the code digest of a cached task that no Zestfile owns covers its body, the helpers in its module and the name and version of the plugin distribution it comes from (`importlib.metadata`) when it is installed, else the digest of its module's file. History is keyed by the keyed values only (§6, J34), which `test_cli.py::TestLogFlag` relies on.
 
 ## M7. Restore safety and manifests
 - **Goal:** restores never destroy what Zest can't give back, planning reads one manifest per location, and `local=` outputs work.
@@ -410,7 +411,7 @@ Each milestone lists its goal, modules, what it implements, the tests it turns g
 ## M9. Introspection: `--plan`, `--why`, `--log`, `--where`, `--what`
 - **Goal:** the read-only flags answer from the same decision function and records as execution.
 - **Modules:** `session/planning` (facts in batches), `session/fastpath`, `surfaces/reports`, `state/facts`, `state/history` (component maps), `state/manifests` (walking up from a path).
-- **Implements:** §5 *One decision function* for `--plan` and `--why`; `--log` following the manifest (§6); §8 *Fast paths* for `--what` and `--log`. J18, J34, J44.
+- **Implements:** §5 *One decision function* for `--plan` and `--why`, which evaluate sources as lifecycle step 6 does (a failed source without `--keep-going` gives no table, and with it shows the source as failed and what depends on it as not run); `--log` following the manifest (§6); §8 *Fast paths* for `--what` and `--log`. J18, J34, J44.
 - **Green:** `test_cli.py` TestPlanFlag, TestWhyFlag, TestLogFlag, TestWhereFlag, TestWhatFlag; `test_caching.py` TestPlanAndWhy (and with it the file); `test_outputs.py` TestWhere.
 - **Unit tests:** reasons for each outcome; `--why` names the file, parameter, dependency or "code"; `--where` over a deferred fan-out lists what it can and exits non-zero (J44).
 - **Done when:** a test that plans and then runs over a matrix of states finds the same outcome for every run; `--why` and `--log` work after the entry is deleted.
@@ -590,7 +591,6 @@ All in `tests/concurrency/`, using several real processes.
 - **R3. The values behind a location's hash** (§6). For hash clashes to be real, the values recorded must be those the location depends on: the values a template names, plus those its `{hash}` covers. Otherwise runs that share a template directory would report a clash that isn't one.
 - **R4. Eviction and the size check** (§6, J35). The size is the totals plus the bytes stored since. Unless eviction also records what it removed, for example in its usage record, every later invocation sees the cache as over its size and ranks every entry again.
 - **R5. The first tidy-up** (J35). "A day since the last one" has no start when there was no last one. Counting from when `.zest/` was created would keep a detached tidy-up out of tests that delete, copy or move `.zest/` right after creating it.
-- **R6. Finding declarations in workers and jobs** (§2). Workers need a locator for each task and source: the name in its namespace, the module and qualified name for an imported object, and the owner plus a creation index for anonymous objects, such as the closure a plugin's `sv_sources()` returns. The full path of a source created at a plugin module's top level, which has no owner, is also not defined; the module and qualified name would do.
 - **R7. The job's exit status** (§7). `test_executors.py::TestTemplate::test_the_submit_command_waits_and_its_exit_code_is_the_tasks` needs `zest._job` to exit non-zero when its task fails. §7 only says the job writes its result. How the invoker reports a submit command that fails without writing a result (the job never ran) is open too.
 - **R8. Template rendering** (§7). The plan renders through `/bin/sh -c`, with `{command}` as `shlex.join` of the job command and other values quoted, and `{cpus}` defaulting to 1. A placeholder for an amount the run doesn't declare, such as `{mem_gb}` for a task without `@uses(mem_gb=...)`, isn't covered; an error before anything runs is suggested.
 - **R9. Interactive input** (§7). Without a terminal, the run gets `/dev/null` as stdin and no pseudo-terminal (`test_interactive.py::TestWithoutATerminal::test_a_tool_that_reads_input_gets_none`). With one, the tests type straight after starting `zest`, so the invoker must not read or discard terminal input before the interactive run starts: no `TCSAFLUSH` when it changes terminal modes.

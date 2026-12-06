@@ -193,6 +193,8 @@ def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] 
     """The parameters of a task with `@parameter` definitions applied and `bind` values fixed.
 
     A `choose` adds the parameter it picks by, and a function given to `each` adds the parameters it asks for.
+    A task or source that no Zestfile owns uses its own type hints, whichever Zestfile's `@parameter`
+    definitions are loaded.
 
     Raises `UsageError` when `bind` names a parameter the task doesn't have.
     """
@@ -211,7 +213,8 @@ def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] 
             raise UsageError(f"the value fixed for `{key}` of `{decl.name}`: {e}") from e
     found = []
     for info in infos:
-        shared = definition(loaded, info.name) if info.role in (ir.VALUE, ir.INTERACTIVE) else None
+        uses_definitions = decl.owner is not None and info.role in (ir.VALUE, ir.INTERACTIVE)
+        shared = definition(loaded, info.name) if uses_definitions else None
         fixed = "link" if info.name in (link_fixed or {}) else "bind" if info.name in decl.fixed else None
         default = fixed_values[info.name] if fixed else info.default
         if shared is not None and not fixed:

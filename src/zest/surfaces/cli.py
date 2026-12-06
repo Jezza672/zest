@@ -92,12 +92,14 @@ def _answer(inv, args, console, reports) -> int:
     from zest.session import fastpath
 
     if args.flag("plan"):
-        console.text(reports.plan(inv.plan()))
-        return 0
+        rows = inv.plan()
+        if rows is not None:
+            console.text(reports.plan(rows))
+        return 1 if inv.failed() else 0
     if args.flag("where") and not args.tasks:
         raise UsageError("`--where` needs a task: `zest <task> --where`")
     if args.flag("where"):
-        _, graph, _ = inv.expand_graph()
+        _, graph, _ = inv.expand_graph("sweeps")
         for rid in graph.requested:
             console.text(inv.run_location(graph, rid) + "\n")
         return 0

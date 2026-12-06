@@ -8,7 +8,7 @@ failure, and runs already started finish.
 
 import heapq
 from collections import namedtuple
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Protocol
 
 from zest.core import decide
@@ -58,7 +58,13 @@ class Hooks(Protocol):
 
 
 class Scheduler:
-    """Runs a graph on an executor, one run at a time unless `max_running` says more."""
+    """Runs a graph on an executor, one run at a time unless `max_running` says more.
+
+    `only` limits the scheduler to some runs of the graph, which must not wait for any other run or for a
+    fan-out. `done` holds the envelopes of runs that already finished, such as sources evaluated before the
+    fan-outs that depend on them were expanded; they aren't run again. A run in `done` whose envelope isn't
+    OK counts as failed: what depends on it isn't run, and its failure isn't reported again.
+    """
 
     def __init__(
         self,
@@ -69,6 +75,8 @@ class Scheduler:
         hooks: Hooks,
         keep_going: bool = False,
         max_running: int = 1,
+        only: Collection[RunId] | None = None,
+        done: Mapping[RunId, ResultEnvelope] | None = None,
     ):
         self.graph = graph
         self.specs = specs
@@ -77,6 +85,8 @@ class Scheduler:
         self.hooks = hooks
         self.keep_going = keep_going
         self.max_running = max_running
+        self._only = only
+        self._done = dict(done or {})
         self._status: dict[RunId, str] = {}
         self._results: dict[RunId, ResultEnvelope] = {}
         self._cause: dict[RunId, RunId] = {}
@@ -91,7 +101,7 @@ class Scheduler:
 
     def run(self) -> Summary:
         """Run everything in the graph that can run, and return what happened."""
-        self._add(list(self.graph.order))
+        self._add([r for r in self.graph.order if self._only is None or r in self._only or r in self._done])
         try:
             while True:
                 while self._ready and len(self._running) < self.max_running and self._may_start():
@@ -126,15 +136,31 @@ class Scheduler:
             self._status[rid] = PENDING
             self._rank[rid] = len(self._rank)
             self._needs[rid] = set()
+            if rid in self._done:
+                self._results[rid] = self._done[rid]
+                self._status[rid] = DONE if self._done[rid].status == protocol.OK else FAILED
+                self._failed = self._failed or self._status[rid] == FAILED
+        runs = [r for r in runs if self._status[r] == PENDING]
         doomed: list[tuple[RunId, RunId]] = []
         nodes: list[str] = []
         for rid in runs:
             for edge in self.graph.edges.get(rid, ()):
                 if edge.node is not None:
+                    node = self.graph.deferred[edge.node]
+                    if self._only is not None:
+                        raise ValueError(
+                            f"run {rid} waits for a fan-out, which a scheduler given only some runs can't expand"
+                        )
+                    failed = next((p for _, p in node.awaiting if self._status.get(p) in (FAILED, NOT_RUN)), None)
+                    if failed is not None:
+                        doomed.append((rid, failed))
+                        continue
                     self._wait(rid, edge.node)
                     nodes.append(edge.node)
-                    self._register_node(self.graph.deferred[edge.node])
+                    self._register_node(node)
                 for producer in edge.producers:
+                    if producer not in self._status:
+                        raise ValueError(f"run {rid} waits for run {producer}, which this scheduler wasn't given")
                     if self._status[producer] in (FAILED, NOT_RUN):
                         doomed.append((rid, producer))
                     else:

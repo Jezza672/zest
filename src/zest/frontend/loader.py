@@ -1,19 +1,23 @@
 """Executing Zestfiles and collecting what they declare (architecture.md §2)."""
 
+import importlib
 import os
+import sys
 
 from zest.core.errors import UsageError
-from zest.frontend import importhook, ownership
-from zest.frontend.declarations import ParameterDecl, TaskDecl
+from zest.frontend import importhook
+from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, ParameterDecl, TaskDecl
 
 
 class LoadedZestfile:
     """One executed Zestfile: its module, its digest, the tasks it owns in definition order and its shared
-    parameters by name."""
+    parameters by name. `bound` holds every task or source it owns that is bound to a name at its top level,
+    names that start with `_` included."""
 
-    __slots__ = ("digest", "directory", "module", "module_name", "parameters", "path", "source", "tasks")
+    __slots__ = ("bound", "digest", "directory", "module", "module_name", "parameters", "path", "source", "tasks")
 
-    def __init__(self, path, module, digest, source, tasks, parameters=None):
+    def __init__(self, path, module, digest, source, tasks, parameters=None, bound_names=None):
+        self.bound: dict[str, TaskDecl] = bound_names or {}
         self.path = path
         self.directory = os.path.dirname(path)
         self.parameters: dict[str, ParameterDecl] = parameters or {}
@@ -33,6 +37,71 @@ def collect(module) -> dict[str, TaskDecl]:
         if isinstance(value, TaskDecl) and value.owner == module.__name__ and name not in tasks:
             tasks[name] = value
     return tasks
+
+
+def bound(module) -> dict[str, TaskDecl]:
+    """The tasks and sources a module's Zestfile owns that are bound to a name at its top level, with names
+    that start with `_` included."""
+    found: dict[str, TaskDecl] = {}
+    for name, value in list(vars(module).items()):
+        if isinstance(value, TaskDecl) and value.owner == module.__name__ and not name.startswith("__"):
+            found.setdefault(name, value)
+    return found
+
+
+def find(loaded: LoadedZestfile, name: str) -> TaskDecl | None:
+    """The task or source a locator's name stands for in a loaded Zestfile, or None.
+
+    A name starts with the root: a name the Zestfile binds at its top level (`synth`), or `module:name` for an
+    object an imported module binds at its top level. Components follow, each after a `.`, that go along
+    links to a task or source that has no name: `needs[N]` for the N-th decorator `needs` of a task, the name
+    of a parameter whose default is `needs(...)` or `each(...)`, then the label of a `choose` branch or the
+    name of a parameter that the link sweeps with `each`. So `regress.runs.seed` is what `seed=each(...)`
+    gives the link `runs=needs(...)` of `regress`.
+    """
+    if ":" in name:
+        module_name, _, rest = name.partition(":")
+        attribute, _, links = rest.partition(".")
+        module = sys.modules.get(module_name)
+        if module is None:
+            try:
+                module = importlib.import_module(module_name)
+            except ImportError:
+                return None
+        found = getattr(module, attribute, None)
+    else:
+        head, _, links = name.partition(".")
+        found = loaded.bound.get(head)
+    for part in links.split(".") if links else ():
+        if found is None:
+            return None
+        found = _follow(found, part)
+    if isinstance(found, Needs):
+        found = None if isinstance(found.target, ChooseDecl) else found.target
+    return found if isinstance(found, TaskDecl) else None
+
+
+def _follow(found: object, part: str) -> object:
+    """The object a link `part` leads to from a task or from a `needs(...)`."""
+    import re
+
+    if isinstance(found, TaskDecl):
+        index = re.fullmatch(r"needs\[(\d+)\]", part)
+        if index is not None:
+            return found.links[int(index[1])] if int(index[1]) < len(found.links) else None
+        from zest.frontend import types
+
+        for parameter in types.read_parameters(found.fn):
+            if parameter.name == part:
+                default = parameter.default
+                return default.arg if isinstance(default, EachDecl) else default
+        return None
+    if isinstance(found, Needs):
+        if isinstance(found.target, ChooseDecl) and part in found.target.branches:
+            return found.target.branches[part]
+        swept = found.fixed.get(part)
+        return swept.arg if isinstance(swept, EachDecl) else None
+    return None
 
 
 def collect_parameters(module) -> dict[str, ParameterDecl]:
@@ -62,14 +131,15 @@ def load_snapshot(root: str, zestfile: str, digest: str, source: bytes) -> Loade
 
 
 def _execute(root: str, zestfile: str, found) -> LoadedZestfile:
-    ownership.reset(importhook.module_name(root, zestfile))
     try:
         module = importhook.import_zestfile(zestfile)
     except UsageError:
         raise
     except Exception as e:
         raise UsageError(_load_failure(zestfile, e)) from e
-    return LoadedZestfile(zestfile, module, found.digest, found.source, collect(module), collect_parameters(module))
+    return LoadedZestfile(
+        zestfile, module, found.digest, found.source, collect(module), collect_parameters(module), bound(module)
+    )
 
 
 def _load_failure(zestfile: str, error: Exception) -> str:

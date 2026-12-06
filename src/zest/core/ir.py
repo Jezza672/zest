@@ -46,8 +46,12 @@ def task_id(full_path: str) -> TaskId:
 # Plain tuples rather than `typing.NamedTuple` or dataclasses: on Python 3.14 those import `annotationlib`
 # and `ast`, which the fast path mustn't (R18).
 
-Locator = namedtuple("Locator", "zestfile module name")
-Locator.__doc__ = "How a worker finds a task again (R6): the Zestfile's path, its module and the task's name."
+Locator = namedtuple("Locator", "zestfile module name directory", defaults=("",))
+Locator.__doc__ = (
+    "How a worker finds a task again: the path of the Zestfile it loads, that Zestfile's module, the object's "
+    "name (see `frontend.loader.find`) and the directory the code runs in, which is the Zestfile's own when it "
+    "is empty."
+)
 
 ParamSlot = namedtuple(
     "ParamSlot",
@@ -84,14 +88,15 @@ Outputs = namedtuple("Outputs", "template creates modifies local fingerprint", d
 class TaskSpec(
     namedtuple(
         "TaskSpec",
-        "id full_path locator kind flags name doc params links outputs uses runs_on version marks code_digest key",
-        defaults=("", (), (), Outputs(), (), (), None, (), None, ""),
+        "id full_path locator kind flags name doc params links outputs uses runs_on version marks code_digest key named",
+        defaults=("", (), (), Outputs(), (), (), None, (), None, "", True),
     )
 ):
     """A task as plain data. `full_path` is the absolute Zestfile path, a colon and the task's name (§2).
 
     `key` is the spec's key in the table of an invocation; it is empty when that is the `id`. An alias made
-    with `bind` shares the original's `id` and `full_path`, and has a key of its own."""
+    with `bind` shares the original's `id` and `full_path`, and has a key of its own. `named` is False for a
+    task or source that can't be run or listed by name: one bound to a name starting with `_`, or to no name."""
 
     __slots__ = ()
 

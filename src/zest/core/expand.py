@@ -50,6 +50,19 @@ Instance = namedtuple("Instance", "swept points")
 Instance.__doc__ = "The runs one request of a task makes: the swept parameter names and (values, run id) pairs."
 
 
+class Awaiting(Exception):
+    """Expansion needs the result of a run before it can go on: a task sweeps one of its own parameters over
+    the result of a source. `producer` is that run, which is in `Expander.graph` with what it waits for. Once
+    its values are given to `Expander.supply`, the same expansion can be asked for again."""
+
+    def __init__(self, producer: RunId, task: str, param: str):
+        super().__init__(f"{task} sweeps {param} over the result of run {producer}")
+        self.producer = producer
+        self.task = task
+        self.param = param
+        self.requested: TaskId | None = None  # the requested task whose expansion was waiting
+
+
 class Callbacks(Protocol):
     """The way out of `expand`. Arguments are ids and encodings, so a compiled core could call it."""
 
@@ -104,6 +117,16 @@ class Expander:
         self._pending: dict[DeferredId, _Pending] = {}
         self._stack: list[TaskId] = []
         self._graph = Graph()
+        self._supplied: dict[RunId, list[Encoded]] = {}
+
+    @property
+    def graph(self) -> Graph:
+        """The graph being built; after `Awaiting`, the runs made so far."""
+        return self._graph
+
+    def supply(self, producer: RunId, values: Sequence[Encoded]) -> None:
+        """Give the values of the result of a run that expansion waited for (see `Awaiting`)."""
+        self._supplied[producer] = list(values)
 
     def __call__(self, requested: Sequence[TaskId]) -> Graph:
         """The graph of runs for the requested tasks.
@@ -111,12 +134,23 @@ class Expander:
         Raises:
             UsageError: a command-line name no task takes, a value that can't be converted, a required
                 parameter without a value, a dependency cycle or a link that names a parameter the target lacks.
+            Awaiting: a task sweeps one of its own parameters over the result of a source that hasn't been
+                evaluated. Expansion starts again, with the supplied values, on the next call.
         """
         self._check_names(requested)
         graph = self._graph = Graph()
+        self._memo.clear()
+        self._entries.clear()
+        self._pending.clear()
+        self._stack.clear()
         graph.raw = dict(self.raw)
         for tid in requested:
-            for _, rid in self._instantiate(tid, {}, {}).points:
+            try:
+                instance = self._instantiate(tid, {}, {})
+            except Awaiting as waiting:
+                waiting.requested = tid
+                raise
+            for _, rid in instance.points:
                 if rid not in graph.requested:
                     graph.requested.append(rid)
         return graph
@@ -132,14 +166,20 @@ class Expander:
         self._graph = graph
         first = len(graph.order)
         lists = [list(values[e.param]) if e.kind == EACH_TASK else pending.known[e.param] for e in pending.each_args]
-        res = self._expand_link(
-            d.param,
-            pending.target,
-            pending.flow,
-            pending.fixed,
-            pending.each_args,
-            lists,
-        )
+        try:
+            res = self._expand_link(
+                d.param,
+                pending.target,
+                pending.flow,
+                pending.fixed,
+                pending.each_args,
+                lists,
+            )
+        except Awaiting as waiting:
+            raise UsageError(
+                f"`{waiting.task}` sweeps `{waiting.param}` over a source, but it is reached only after another "
+                "task has run, so the source can't be evaluated first. Give the values with `each(...)` on the link"
+            ) from None
         edge = Edge(d.consumer, d.param, res.producers, res.swept, res.points, None)
         edges = graph.edges[d.consumer]
         edges[next(i for i, e in enumerate(edges) if e.node == node)] = edge
@@ -282,8 +322,12 @@ class Expander:
                 if given is None:
                     assert slot.sweep is not None, "only a parameter with a sweep waits for its values"
                     if slot.sweep.kind == EACH_TASK:
-                        raise UsageError(f"the default of `{slot.name}` can't sweep the result of a task")
-                    given = self._each_values(slot.sweep, vals)
+                        producer = self._producer(slot.sweep, vals)
+                        if producer not in self._supplied:
+                            raise Awaiting(producer, spec.name, slot.name)
+                        given = self._supplied[producer]
+                    else:
+                        given = self._each_values(slot.sweep, vals)
                 lists.append(given)
             swept = tuple(slot.name for slot, _ in sweeps)
             points = []

@@ -191,19 +191,27 @@ class Callbacks:
         except Exception as e:  # noqa: BLE001 -- the user's function may fail with anything
             return Error(f"the function given to `each` failed: {type(e).__name__}: {e}")
 
-    def result_values(self, pickled: bytes | None) -> list[Encoded] | Error:
-        """The values in a task's pickled result, which `each` sweeps over."""
+    def result_values(
+        self, pickled: bytes | None, task: str = "", producer: str = "", kind: str = "task"
+    ) -> list[Encoded] | Error:
+        """The values in the pickled result of a task or source, which `each` sweeps over, in order.
+
+        A list, a tuple or a range is accepted. `task` is the task that fans out, `producer` the task or
+        source whose result it is, and `kind` says which of the two it is, for the message of an `Error`.
+        """
         import pickle
 
+        who = f"{task}: each({producer})" if task else "each"
         try:
             result = pickle.loads(pickled) if pickled is not None else None
         except Exception as e:  # noqa: BLE001 -- unpickling can fail in many ways
-            return Error(f"can't read the result of the task given to `each`: {type(e).__name__}: {e}")
-        if result is None or isinstance(result, (str, bytes)) or not hasattr(result, "__iter__"):
-            return Error(
-                f"the result of the task given to `each` isn't a list of values (it is {type(result).__name__})"
-            )
+            return Error(f"{who} can't read the result of {kind} {producer}: {type(e).__name__}: {e}")
+        if not isinstance(result, (list, tuple, range)):
+            message = f"{who} needs a list, but {kind} {producer} returned {type(result).__name__}"
+            if isinstance(result, (set, frozenset)):
+                message += ". Sort it first, so that the order is the same every time"
+            return Error(message)
         try:
             return [self.values.encode(v) for v in result]
         except NotEncodable as e:
-            return Error(f"the result of the task given to `each` has a value that can't be used: {e}")
+            return Error(f"{who} can't use a value in the result of {kind} {producer}: {e}")

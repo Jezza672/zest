@@ -15,7 +15,7 @@ A Zestfile starts with `from zest import needs, sh, Out, ...`, like any Python m
 **Rejected:** injecting the names before the Zestfile runs, as Starlark-style build files do.
 
 ## Sources and tasks belong to the Zestfile that creates them
-They belong under the name they're assigned to. That includes functions it defines, and objects made by calls such as `source(...)`, `include(...)` or a plugin's source function. An imported source or task can be used in `needs(...)`, but isn't listed and can't be run by name.
+They belong under the name they're assigned to. That includes functions it defines, and objects made by calls such as `source(...)`, `include(...)` or a plugin's source function. An imported source or task can be used in `needs(...)`, but isn't listed and can't be run by name. A source that no Zestfile owns, such as one a plugin defines at its top level, is one source for every Zestfile in an invocation and runs in the project root.
 
 **Why:** it lets plugins provide sources without every import becoming a task, and it names things the same way `include` already does.
 
@@ -70,9 +70,13 @@ To summarise a partly failing fan-out, separate the work from the judgement. The
 **Rejected:** letting dependants opt in to receiving failed results.
 
 ## Sources are re-evaluated on every invocation
-Sources aren't cached. `@source` behaves like `@always` plus `@hidden`. The tasks that depend on a source rerun only if its result changes. A static source gives a sorted list of absolute paths.
+Sources aren't cached. `@source` behaves like `@always` plus `@hidden`. The tasks that depend on a source rerun only if its result changes. A static source gives a list of absolute paths: each argument's files in turn, sorted within the argument.
 
-**Why:** sources are how Zest learns about the world: file lists, tool versions and configuration. They have to be fresh, and they have to be cheap. For the same reason, a Zestfile's top level should be cheap, because it runs on every invocation, including tab completion. The list is sorted because glob order differs between filesystems, and an order that changed between machines would cause reruns and command lines that differ.
+**Why:** sources are how Zest learns about the world: file lists, tool versions and configuration. They have to be fresh, and they have to be cheap. For the same reason, a Zestfile's top level should be cheap, because it runs on every invocation, including tab completion. Each argument's files are sorted because directory order differs between filesystems, and an order that changed between machines would cause reruns and command lines that differ. The arguments keep the order the author wrote them in, so a file that has to come first, such as a top-level package, can be listed first.
+
+A name that doesn't exist, and a glob that matches nothing, are errors. A typo in a file list would otherwise drop a file with no sign of it, and the task would run without it. `allow_empty=True` is for a glob that may match nothing. Wildcards are `*`, `?` and `**` only, and names are compared exactly on every platform, so a list means the same on every machine.
+
+**Rejected:** `[...]` wildcards, which are rare in file lists and make a name with brackets hard to write; one sort of the whole result, which would move a file that has to come first.
 
 # Outputs
 ## Outputs are declared, not discovered
@@ -242,9 +246,9 @@ Each value in a t-string is quoted, and an iterable expands into separate argume
 **Rejected:** passing tasks list subclasses whose string form is space-separated. That breaks on values that need quoting, and it depends on how the user happens to format the list.
 
 ## Zest doesn't print return values
-Return values are for the tasks that depend on a task. A task that wants to show something prints it.
+Return values are for the tasks that depend on a task. A task that wants to show something prints it. A source named on the command line is the exception: its result is what it is for, so `zest design_files` prints it, one line for each item of a list.
 
-**Why:** opting in is a single `print`, while opting out would need a decorator.
+**Why:** opting in is a single `print`, while opting out would need a decorator. A source has no output to look at instead.
 
 ## Named tasks show their output live
 The tasks named on the command line stream their output as it happens, with each line prefixed by its task when more than one is running. Other tasks stay quiet unless they fail.

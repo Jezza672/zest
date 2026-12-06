@@ -33,7 +33,7 @@ def lowered(project, source):
     path.write_text(textwrap.dedent(source))
     cb = Callbacks()
     loaded = loader.load(str(project), str(path))
-    return loaded, lower.lower(loaded, cb), cb
+    return loaded, lower.lower(loaded, cb).public, cb
 
 
 def slots(spec):
@@ -394,18 +394,38 @@ def test_a_link_finds_a_task_by_the_name_it_is_bound_to(project):
     assert specs["use"].links[0].target == specs["build"].id
 
 
-def test_a_link_to_a_task_with_no_public_name_is_an_error(project):
-    with pytest.raises(UsageError, match="isn't bound to a public name"):
-        lowered(
-            project,
-            """
-            from zest import needs, cached
+def test_a_link_to_a_task_bound_to_a_private_name_has_a_spec_that_cant_be_run_by_name(project):
+    loaded, specs, _ = lowered(
+        project,
+        """
+        from zest import needs, cached
 
-            def _impl(): pass
-            _hidden = cached(_impl)
-            def use(b=needs(_hidden)): pass
-            """,
-        )
+        def _impl(): pass
+        _hidden = cached(_impl)
+        def use(b=needs(_hidden)): pass
+        """,
+    )
+    linked = lower.lower(loaded).linked
+    key = specs["use"].links[0].target
+    assert linked[key].locator.name == "_hidden" and not linked[key].named
+    assert linked[key].full_path == f"{loaded.path}:_hidden"
+    assert "_hidden" not in specs and "_impl" not in specs
+
+
+def test_a_link_to_a_task_with_no_name_is_identified_by_the_link(project):
+    loaded, specs, _ = lowered(
+        project,
+        """
+        from zest import needs, cached
+
+        def use(b=needs(cached(lambda: 1))): pass
+        """,
+    )
+    linked = lower.lower(loaded).linked
+    key = specs["use"].links[0].target
+    assert linked[key].locator.name == "use.b" and not linked[key].named
+    assert linked[key].full_path == f"{loaded.path}:use.b"
+    assert loader.find(loaded, "use.b") is not None
 
 
 def test_a_tasks_own_parameter_wins_over_a_function_given_to_each(project):
@@ -437,22 +457,30 @@ def test_relative_paths_in_links_are_made_absolute_against_the_zestfile(project)
     assert [e.text for e in link.each[0].values] == [str(project / "p"), "/abs"]
 
 
-@pytest.mark.parametrize("result", [[1, 2], (1, 2), {1, 2}, {1: "a", 2: "b"}])
-def test_result_values_reads_any_iterable_of_values(result):
+@pytest.mark.parametrize("result", [[1, 2], (1, 2), range(1, 3)])
+def test_result_values_reads_an_ordered_collection_of_values(result):
     got = Callbacks().result_values(pickle.dumps(result))
     assert [e.text for e in got] == ["1", "2"]
 
 
-@pytest.mark.parametrize("result", [5, None, "abc", b"abc", 2.5])
-def test_result_values_rejects_what_isnt_a_collection_of_values(result):
-    got = Callbacks().result_values(pickle.dumps(result))
-    assert isinstance(got, Error) and "isn't a list of values" in got.message
+@pytest.mark.parametrize("result", [5, None, "abc", b"abc", 2.5, {1, 2}, frozenset({1}), {1: "a"}])
+def test_result_values_rejects_what_isnt_an_ordered_collection(result):
+    got = Callbacks().result_values(pickle.dumps(result), "sim", "seeds", "source")
+    assert isinstance(got, Error)
+    assert got.message.startswith(f"sim: each(seeds) needs a list, but source seeds returned {type(result).__name__}")
+
+
+def test_result_values_tells_the_author_to_sort_a_set():
+    got = Callbacks().result_values(pickle.dumps({1, 2}), "sim", "seeds", "source")
+    assert isinstance(got, Error) and "Sort it first" in got.message
+    other = Callbacks().result_values(pickle.dumps("x"), "sim", "seeds", "source")
+    assert isinstance(other, Error) and "Sort" not in other.message
 
 
 def test_result_values_reports_unreadable_bytes_and_unencodable_values():
     cb = Callbacks()
-    unreadable = cb.result_values(b"not a pickle")
-    unencodable = cb.result_values(pickle.dumps([object]))
-    assert isinstance(unreadable, Error) and "can't read the result" in unreadable.message
-    assert isinstance(unencodable, Error) and "can't be used" in unencodable.message
+    unreadable = cb.result_values(b"not a pickle", "sim", "seeds", "task")
+    unencodable = cb.result_values(pickle.dumps([object]), "sim", "seeds", "task")
+    assert isinstance(unreadable, Error) and "can't read the result of task seeds" in unreadable.message
+    assert isinstance(unencodable, Error) and "can't use a value in the result of task seeds" in unencodable.message
     assert isinstance(cb.result_values(None), Error)

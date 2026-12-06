@@ -26,7 +26,7 @@ You can give any number of tasks on the command line. Zest runs them as one grap
 
 A task fails if it raises an exception. Raise `TaskFailed("message")` to fail with a message and no traceback.
 
-Zest doesn't print what a task returns. Return values are for the tasks that depend on it. To show something when a task runs, print it. To find the files a task built, use `--where`, which prints the task's output directory.
+Zest doesn't print what a task returns. Return values are for the tasks that depend on it. To show something when a task runs, print it. To find the files a task built, use `--where`, which prints the task's output directory. The one exception is a source named on the command line, which prints its result (see [Sources](#sources)).
 
 ## Helpers
 ### `sh`
@@ -131,7 +131,7 @@ def flow(impl=needs(choose("target", fpga=fpga_flow, asic=asic_flow))):
 ## The graph should always be declared
 Dependencies should only be declared with `needs`. A task shouldn't call another task while it runs, so that Zest knows the shape of the graph before anything runs, which allows `--plan`, `--help` and scheduling to work.
 
-The number of points in a fan-out can depend on results. Zest works it out before running anything when the values come from parameters, sources or cached tasks, and `--plan` shows it, e.g. `prove × 3`. When the values come from a task that has to run first, `--plan` shows the count as unknown: `prove × ?`.
+The number of points in a fan-out can depend on results. Zest works it out before running any task when the values come from parameters, sources or cached tasks, and `--plan` shows it, e.g. `prove × 3`. When the values come from a task that has to run first, or from a source that needs such a task, `--plan` shows the count as unknown: `prove × ?`.
 
 > [!NOTE]
 > With these restrictions, you can't write patterns that require a task to "keep trying until one works". Sweep the candidates and pick the best instead, which runs them in parallel and caches each one, or write the loop inside a single task.
@@ -159,9 +159,24 @@ def tool_version() -> str:
     return sh("synth-tool --version", quiet=True).out
 ```
 
-A static source gives a sorted list of absolute `Path`s, so its order is the same on every machine.
+A static source gives a list of absolute `Path`s. Each argument is a file name or a glob, and the files come in the order of the arguments, each argument's own files sorted by path, so the order is the same on every machine. A file that several arguments match is listed once, at its first place.
 
-A task uses a source the same way it uses any other dependency, e.g. `srcs=needs(design_files)`. A source can take parameters and use `needs` just like a task. `@source` behaves like `@always` plus `@hidden`: the source is evaluated every time, but the tasks that depend on it only rerun when its result changes.
+- A `str` with a `*` or `?` is a glob, and any other `str` is a file name. `*` matches any characters within one name, `?` one character, and `**` any number of directories, so `rtl/**/*.sv` finds every `.sv` file under `rtl`. `[` and `]` are ordinary characters. Patterns use `/` on every platform.
+- A `Path` argument is always a file name, never a glob.
+- Names are compared exactly, in every part of a pattern and on every platform, so `Rtl/*.sv` doesn't match `rtl/top.sv` even where the file system ignores case.
+- A wildcard doesn't match a name that starts with `.`, unless the pattern's own part starts with one. `**` doesn't go into directories that start with `.`, such as `.git`, or into `zest-out`. A path you write out, such as `zest-out/synth/*.v`, can name files in them.
+- Only files are listed. A link to a file is listed under its own path, and `**` follows links to directories. The paths are absolute and normalised, and links in them aren't resolved.
+- Relative patterns start at the directory of the Zestfile that owns the source. A source that no Zestfile owns, such as one a library defines at its top level, starts at the project root.
+
+A name that doesn't exist, a name that is a directory, a link to nothing, and a glob that matches no file are errors when the source is evaluated, so that a typo doesn't quietly drop a file. The message names the pattern, and for a missing name suggests a close match. Write `source("gen/*.sv", allow_empty=True)` for a glob that may match nothing, such as a directory of generated files that doesn't exist yet. Files that don't exist yet aren't listed, so a static source doesn't order its dependants after a task that creates the files it lists. To depend on files a task creates, write a dynamic source that lists them and takes the task with `needs`.
+
+Naming a source on the command line evaluates it and prints its result: one line for each item of a list or tuple, otherwise the text of the result. Relative `Path`s a source or a task returns are made absolute, against the directory the code ran in, so a `Path` names the same file wherever it is read.
+
+A task uses a source the same way it uses any other dependency, e.g. `srcs=needs(design_files)`. A source can take parameters and use `needs` just like a task. `@source` behaves like `@always` plus `@hidden`: the source is evaluated every time, but the tasks that depend on it only rerun when its result changes. A source runs in a local worker, once per invocation however many tasks need it, and its result can be swept with `each`: `needs(prove, prop=each(props))`, or `seed: int = each(seeds)` on a task's own parameter. The result has to be a list, a tuple or a range; a `str`, `bytes` or set is an error (sort a set first), and a value that appears twice is one point.
+
+A source is evaluated before any task runs, unless it needs a task, which then runs first. A task can sweep one of its own parameters over a source only when the source needs no task. A fan-out over a source that needs a task shows as `× ?` in `--plan`.
+
+A source has no output directory, cache entry, test or interactive run, and no executor of its own. `Out`, `@creates`, `@modifies`, `@cached`, `@test`, `@interactive`, `Interactive` and `@runs_on` on a source are errors. `Scratch`, `@uses`, `needs`, `@always` and `@hidden` are allowed.
 
 Language plugins are ordinary Python libraries that provide sources and helpers. For example, a plugin might provide a source that follows a language's includes and imports to find every file a design depends on.
 
@@ -463,7 +478,7 @@ Zest calls `wait` from its own threads and makes every other call from one threa
 - Ctrl-C cancels running jobs.
 
 # Working directories
-Relative paths in a Zestfile are relative to the directory of the Zestfile that defines the task, wherever `zest` was run from. That covers paths in `source(...)`, `@creates`, `@modifies`, `Path` defaults and output templates, and commands run with `sh`. The paths Zest passes to a task, such as sources, outputs and dependency results, are absolute, so a task can safely run commands in another directory with `sh(..., cwd=out)`.
+Relative paths in a Zestfile are relative to the directory of the Zestfile that defines the task, wherever `zest` was run from. That covers paths in `source(...)`, `@creates`, `@modifies`, `Path` defaults and output templates, and commands run with `sh`. A source that no Zestfile owns, such as one a library defines at its top level, runs in the project root. The paths Zest passes to a task, such as sources, outputs and dependency results, are absolute, so a task can safely run commands in another directory with `sh(..., cwd=out)`.
 
 Paths given on the command line are relative to the directory you ran `zest` from, so tab-completed paths work from anywhere.
 
@@ -482,7 +497,7 @@ The path can be any directory, including `../shared` or names that aren't valid 
 You can also run any task in any Zestfile by path, without including it: `zest cores/cpu:build`. If you don't give a path, `zest` uses the nearest Zestfile in the current directory or above it.
 
 # Hiding tasks
-Functions whose names start with `_` are not tasks. Tasks marked `@hidden`, which includes all sources, can still be run but aren't shown in the task list. `zest --list --all` shows them too.
+Functions whose names start with `_` are not tasks. Tasks marked `@hidden`, which includes all sources, can still be run but aren't shown in the task list. `zest --list --all` shows them too. A source bound to a name that starts with `_`, or to no name, can be used in `needs(...)` but can't be listed or run by name.
 
 # Parameters
 You can supply a task parameter from the command line as `key=value`, unless the parameter is a dependency (`needs`), an output (`Out` or `Scratch`) or pass-through arguments (`*args`):
@@ -652,7 +667,7 @@ $ zest <task>... [key=value]... [flags] [-- args]
 |---|---|
 | `--help`, `-h` | With task names, shows everything about those tasks: each parameter (including those of dependencies) with its type, choices, default and where its value comes from, plus the dependency chain and where outputs go. |
 | `--list [--all]` | Lists tasks. `--all` includes hidden tasks. |
-| `--plan` | Shows what would happen, without running anything: for each task, whether it would be restored, run or evaluated, and why. |
+| `--plan` | Shows what would happen, without running any task: for each task, whether it would be restored, run or evaluated, and why. Sources are evaluated, so that the number of points of a fan-out over a source is known. |
 | `--why` | Explains why a task would rerun, naming the file, parameter, dependency or code that changed. |
 | `--log` | Shows the log of a task's most recent run, cached or not. |
 | `--where` | Prints a task's output directory. |

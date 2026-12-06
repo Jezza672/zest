@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from zest.frontend import importhook, loader, lower, ownership, transform
+from zest.frontend import importhook, loader, lower, transform
 
 
 @pytest.fixture
@@ -113,7 +113,7 @@ def test_only_tasks_the_zestfile_owns_are_listed(project):
     finally:
         sys.path.remove(str(project))
     assert list(loaded.tasks) == ["mine", "quiet"]
-    specs = lower.lower(loaded)
+    specs = lower.lower(loaded).public
     assert specs["quiet"].hidden and not specs["mine"].hidden
 
 
@@ -129,7 +129,7 @@ def test_lowering_gives_stable_ids_and_cleaned_docstrings(project):
             """
     ''',
     )
-    spec = lower.lower(loader.load(str(project), path))["build"]
+    spec = lower.lower(loader.load(str(project), path)).public["build"]
     assert spec.full_path == f"{path}:build"
     assert spec.locator.module == "zest.zestfiles.__root__"
     assert spec.summary == "Build the thing."
@@ -268,12 +268,3 @@ def test_ownership_is_the_nearest_module_level_frame(project):
     assert module.made_here.owner == loaded.module_name
     assert module.top_level_task.owner is None
     assert list(loaded.tasks) == ["made_here", "also_here"]
-    assert module.made_here.index != module.also_here.index
-
-
-def test_creation_indexes_count_per_owner():
-    ownership.reset()
-    assert [ownership.next_index("a"), ownership.next_index("a"), ownership.next_index("b")] == [0, 1, 0]
-    ownership.reset("a")
-    assert ownership.next_index("a") == 0
-    ownership.reset()

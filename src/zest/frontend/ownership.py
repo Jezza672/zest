@@ -9,8 +9,6 @@ import sys
 
 PREFIX = "zest.zestfiles."
 
-_creation_index: dict[str | None, int] = {}
-
 
 def current_owner(depth: int = 1) -> str | None:
     """The module name of the owning Zestfile, or None. `depth` is how many frames to skip first."""
@@ -23,16 +21,12 @@ def current_owner(depth: int = 1) -> str | None:
     return None
 
 
-def next_index(owner: str | None) -> int:
-    """A creation index per owner, so a worker can find an anonymous declaration again (R6)."""
-    index = _creation_index.get(owner, 0)
-    _creation_index[owner] = index + 1
-    return index
-
-
-def reset(owner: str | None = None) -> None:
-    """Forget creation indexes, for a Zestfile that is about to be executed again."""
-    if owner is None:
-        _creation_index.clear()
-    else:
-        _creation_index.pop(owner, None)
+def current_module(depth: int = 1) -> str | None:
+    """The name of the module whose top-level code is the nearest module-level frame on the stack, or None.
+    `depth` is how many frames to skip first."""
+    frame = sys._getframe(depth + 1)
+    while frame is not None:
+        if frame.f_code.co_name == "<module>":
+            return frame.f_globals.get("__name__")
+        frame = frame.f_back
+    return None

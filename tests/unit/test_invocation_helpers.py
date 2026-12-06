@@ -1,11 +1,10 @@
-"""The invocation's rerun hint, the runtime's Zestfile cache and per-module ownership resets."""
+"""The invocation's rerun hint, the runtime's Zestfile cache."""
 
 import os
 
 from zest.core.ir import Locator
 from zest.exec import protocol
 from zest.exec.runtime import Runtime
-from zest.frontend import ownership
 from zest.session.invocation import Invocation
 from zest.state import layout
 from zest.surfaces import args as argmod
@@ -22,17 +21,6 @@ def test_rerun_keeps_the_path_as_typed():
 
 def test_rerun_keeps_the_directory_flag():
     assert make(["-C", "sub dir", "t"])._rerun("t") == "zest -C 'sub dir' t"
-
-
-def test_reset_clears_only_the_given_owner():
-    ownership.reset()
-    ownership.next_index("zest.zestfiles.a")
-    ownership.next_index("zest.zestfiles.a")
-    ownership.next_index("zest.zestfiles.b")
-    ownership.reset("zest.zestfiles.a")
-    assert ownership.next_index("zest.zestfiles.a") == 0
-    assert ownership.next_index("zest.zestfiles.b") == 1
-    ownership.reset()
 
 
 def snapshot_item(root, path, source, task):
@@ -94,26 +82,3 @@ def test_finish_stops_processes_left_behind_after_the_executor_closes(monkeypatc
     monkeypatch.setattr(procs, "stop_orphans", lambda *a: events.append("orphans"))
     inv.finish()
     assert events == ["close", "orphans"]
-
-
-def test_loading_a_zestfile_keeps_other_owners_creation_indexes(tmp_path):
-    from zest.frontend import importhook, loader
-
-    root = str(tmp_path.resolve())
-    path = os.path.join(root, "Zestfile.py")
-    with open(path, "w") as f:
-        f.write("def t():\n    pass\n")
-    ownership.reset()
-    ownership.next_index("zest.zestfiles.other")
-    try:
-        loader.load(root, path)
-        assert ownership.next_index("zest.zestfiles.other") == 1
-    finally:
-        ownership.reset()
-        importhook._State.root = None
-        importhook._State.sources.clear()
-        importhook._State.executed.clear()
-        import sys
-
-        for name in [n for n in sys.modules if n.startswith("zest.zestfiles.")]:
-            del sys.modules[name]

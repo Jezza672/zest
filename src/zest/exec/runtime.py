@@ -13,7 +13,7 @@ import time
 from zest.exec import capture
 from zest.exec.protocol import FAILED, OK, ErrorInfo, ResultEnvelope, WorkItem
 from zest.frontend import loader, points
-from zest.frontend.declarations import TaskDecl, TaskFailed
+from zest.frontend.declarations import TaskFailed
 from zest.state import layout as state_layout
 
 
@@ -38,9 +38,9 @@ class Runtime:
                 loaded = found
         if loaded is None:
             raise LookupError(f"{locator.module} isn't among the Zestfiles this item was sent with")
-        decl = loaded.tasks.get(locator.name)
-        if not isinstance(decl, TaskDecl):
-            raise LookupError(f"{locator.module} has no task `{locator.name}`")  # noqa: TRY004 -- a missing name
+        decl = loader.find(loaded, locator.name)
+        if decl is None:
+            raise LookupError(f"{locator.module} has no task `{locator.name}`")
         return loaded, decl
 
     def _task(self, item: WorkItem):
@@ -101,10 +101,11 @@ class Runtime:
         try:
             with capture.Capture(item.log) as cap:
                 try:
-                    os.chdir(os.path.dirname(item.task.locator.zestfile))
+                    os.chdir(item.task.locator.directory or os.path.dirname(item.task.locator.zestfile))
+                    base = os.getcwd()
                     result = self._call(item)
                     try:
-                        value = pickle.dumps(result)
+                        value = dump_result(result, base)
                     except Exception as e:  # noqa: BLE001 -- any pickling failure is reported
                         name = item.task.locator.name
                         error = ErrorInfo(
@@ -131,6 +132,24 @@ class Runtime:
             started=started,
             duration=time.perf_counter() - t0,
         )
+
+
+def dump_result(result: object, base: str) -> bytes:
+    """The pickled form of a task's or source's return value. A relative `Path` in it is made absolute and
+    normalised against `base`, the directory the code ran in, so that it names the same file wherever it is
+    read. A `PurePath` is left as it is."""
+    import io
+    import pathlib
+
+    class Pickler(pickle.Pickler):
+        def reducer_override(self, obj):
+            if isinstance(obj, pathlib.Path) and not obj.is_absolute():
+                return type(obj), (os.path.normpath(os.path.join(base, obj)),)
+            return NotImplemented
+
+    buffer = io.BytesIO()
+    Pickler(buffer).dump(result)
+    return buffer.getvalue()
 
 
 def _unpickle(data: bytes | None):

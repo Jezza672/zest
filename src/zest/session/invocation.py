@@ -9,6 +9,7 @@ from zest.core.ir import TaskSpec
 if TYPE_CHECKING:
     from zest.core.expand import Graph
     from zest.exec.executors.local import LocalExecutor
+    from zest.exec.protocol import ResultEnvelope
     from zest.frontend.callbacks import Callbacks
     from zest.frontend.loader import LoadedZestfile
     from zest.state.layout import Layout
@@ -59,7 +60,12 @@ class Invocation:
         self._live: str | None = None
         self._loaded: dict[str, LoadedZestfile] = {}  # Zestfile path -> its loaded form
         self._specs: dict[str, dict[str, TaskSpec]] = {}
+        self._linked: dict[str, TaskSpec] = {}  # specs of tasks that links reach without a public name, by key
         self._failed = False
+        self._evaluated: dict[str, ResultEnvelope] = {}  # runs finished by step 6, by run id
+        self._plain_names: dict[str, str] = {}  # key -> name of a linked spec before `_separate_names`
+        self._unusable: set[str] = set()  # source runs that failed or couldn't run
+        self._dropped: list[tuple[str, str]] = []  # requested tasks left out under -k: (task, failed source name)
         self._pickled: dict = {}  # encoded value -> pickled value, or None when it can't be pickled
         self.callbacks: Callbacks | None = None
 
@@ -118,7 +124,30 @@ class Invocation:
                 continue
             loaded = loader.load(self.root, path)
             self._loaded[path] = loaded
-            self._specs[path] = lower.lower(loaded, self.callbacks)
+            lowered = lower.lower(loaded, self.callbacks, self.root)
+            self._specs[path] = lowered.public
+            for key, spec in lowered.linked.items():
+                self._linked.setdefault(key, spec)
+        self._separate_names()
+
+    def _separate_names(self) -> None:
+        """Tell apart two sources that no name reaches and that would be shown alike, such as
+        `source('config.toml')` of two Zestfiles, by the path of the Zestfile that owns them."""
+        shown: dict[str, list[str]] = {}
+        for key, spec in self._linked.items():
+            self._plain_names.setdefault(key, spec.name)
+            shown.setdefault(self._plain_names[key], []).append(key)
+        for name, keys in shown.items():
+            files = {self._linked[k].locator.zestfile for k in keys}
+            for key in keys:
+                spec = self._linked[key]
+                if len(keys) == 1:
+                    new = name
+                elif len(files) > 1:
+                    new = f"{_relative(spec.locator.zestfile, self.cwd)}: {name}"
+                else:
+                    new = spec.locator.name  # alike within one Zestfile: its link path tells them apart
+                self._linked[key] = spec._replace(name=new)
 
     def nearest_loaded(self):
         """The loaded nearest Zestfile, or None."""
@@ -160,11 +189,16 @@ class Invocation:
         index: dict = {}
         visiting: set = set()
 
+        callbacks = self.callbacks
+        assert callbacks is not None, "load() runs before expand()"
+        every = self.all_specs()
+        by_decl: dict[int, TaskSpec] = {}
+        for key, (_, known) in callbacks.tasks.items():
+            by_decl.setdefault(id(known), every[key])
+
         def spec_of(target) -> TaskSpec:
-            for path, loaded in self._loaded.items():
-                for name, decl in loaded.tasks.items():
-                    if decl is target:
-                        return self._specs[path][name]
+            if id(target) in by_decl:
+                return by_decl[id(target)]
             raise UsageError(f"`needs({target!r})` doesn't name a task of the Zestfiles in this invocation")
 
         def add(spec: TaskSpec, fixed: dict) -> int:
@@ -180,8 +214,7 @@ class Invocation:
             if key in visiting:
                 raise UsageError(f"`{spec.name}` depends on itself")
             visiting.add(key)
-            loaded = self._loaded[spec.locator.zestfile]
-            decl = loaded.tasks[spec.locator.name]
+            loaded, decl = callbacks.tasks[spec.table_key]
             links: dict[str, int] = {}
             after: list[int] = []
             declared: list[int] = []
@@ -232,31 +265,65 @@ class Invocation:
         )
 
     def all_specs(self) -> dict[str, TaskSpec]:
-        """Every loaded task spec, by key. A task's key is the id of the task its Zestfile binds to the spec's
-        name, which is the spec's `id` except for an alias made with `bind`."""
-        return {spec.table_key: spec for specs in self._specs.values() for spec in specs.values()}
+        """Every loaded task spec, by key, including the sources and tasks that links reach without a public
+        name. A task's key is the id of the task its Zestfile binds to the spec's name, which is the spec's `id`
+        except for an alias made with `bind`."""
+        found = {spec.table_key: spec for specs in self._specs.values() for spec in specs.values()}
+        return {**self._linked, **found}
 
     @staticmethod
     def key_of(spec: TaskSpec) -> str:
         """The key of a spec in the table `all_specs` returns."""
         return spec.table_key
 
-    def expand_graph(self):
+    def expand_graph(self, evaluate: str = ""):
         """Expand the requested tasks into a graph of runs (lifecycle step 5) and check it (step 7).
 
+        `evaluate` says which sources are evaluated, on local workers, while the graph is built (step 6):
+        none (""), only those a requested run sweeps one of its own parameters over ("sweeps"), or every
+        source that needs no task, after which the fan-outs that wait for them are expanded ("all"). A
+        source that fails is reported and `failed()` is then True. Without `--keep-going` the graph is left
+        as far as it was expanded and isn't checked.
+
         Returns the expander, the graph and the requested tasks as typed. Raises `UsageError` for a value
-        or a name that no task takes, and `CheckError` for a structural error in the graph.
+        or a name that no task takes, or a sweep over a source that isn't evaluated, `CheckError` for a
+        structural error in the graph, and `RunFailed` when a source that a sweep needs fails.
         """
         from zest.core import ir
         from zest.core.check import check
-        from zest.core.expand import Expander
+        from zest.core.errors import RunFailed
+        from zest.core.expand import Awaiting, Expander
         from zest.frontend import values
 
         assert self.callbacks is not None, "load() runs before expand_graph()"
         wanted = self.wanted()
         specs = self.all_specs()
+        typed = {self.key_of(spec): text for text, spec in wanted}
         expander = Expander(specs, dict(self.args.values), self.callbacks)
-        graph = expander([self.key_of(spec) for _, spec in wanted])
+        requested = [self.key_of(spec) for _, spec in wanted]
+        keep_going = bool(self.args.flag("keep_going"))
+        self._dropped = []
+        while True:
+            try:
+                graph = expander(requested)
+                break
+            except Awaiting as waiting:
+                if not evaluate:
+                    raise UsageError(
+                        f"`{waiting.task}` sweeps `{waiting.param}` over a source, which this command doesn't evaluate"
+                    ) from None
+                if not self._evaluate_sweep(expander, waiting, typed):
+                    if not keep_going or waiting.requested not in requested:
+                        raise RunFailed("a source that a sweep needs failed") from None
+                    requested.remove(waiting.requested)  # it can't expand: it isn't run, the others go on
+                    producer = specs[expander.graph.runs[waiting.producer].task]
+                    self._dropped.append((specs[waiting.requested].name, producer.name))
+                    if not self.args.flag("plan"):
+                        self.console.not_run(typed[waiting.requested])
+        if evaluate == "all":
+            self._evaluate_sources(expander, graph, _Hooks(self, graph, typed))
+            if self._failed and not self.args.flag("keep_going"):
+                return expander, graph, wanted
         used = [specs[run.task] for run in graph.runs.values()]
         if self.args.passthrough and not any(s.role == ir.ARGS for spec in used for s in spec.params):
             raise UsageError(
@@ -269,6 +336,10 @@ class Invocation:
         files = {spec.locator.zestfile: self._loaded[spec.locator.zestfile] for spec in used}
         values.warn_conflicts(files.values(), self.console.warning)
         return expander, graph, wanted
+
+    def failed(self) -> bool:
+        """Whether a task or source has failed in this invocation."""
+        return self._failed
 
     def run_location(self, graph: Graph, rid: str) -> str:
         """The absolute output directory of a run, from its parameter values alone."""
@@ -291,36 +362,223 @@ class Invocation:
         key = self.key_of(spec)
         return [self.run_location(graph, r) for r in graph.requested if graph.runs[r].task == key]
 
-    def plan(self) -> list[tuple[str, str, str, str]]:
-        """What a run would do, as (task, number of runs or "?", outcome, reason) for each task."""
-        _, graph, _ = self.expand_graph()
+    def plan(self) -> list[tuple[str, str, str, str]] | None:
+        """What a run would do, as (task, number of runs or "?", outcome, reason) for each task. Sources are
+        evaluated as in step 6, so that the number of runs is known.
+
+        A source that fails is reported. Without `--keep-going` there is no plan and the result is None. With
+        it, the plan shows the source as failed and what depends on it as not run, and `failed()` is True.
+        """
+        from zest.core.errors import RunFailed
+
+        try:
+            _, graph, _ = self.expand_graph("all")
+        except RunFailed:
+            return None
+        if self._failed and not self.args.flag("keep_going"):
+            return None
         return self._plan_rows(graph)
+
+    def _sources_of(self, graph: Graph, rid: str) -> set[str] | None:
+        """The run and the sources it needs, or None when it needs a task or a fan-out that isn't expanded."""
+        from zest.core import ir
+
+        specs = self.all_specs()
+        found = [rid]
+        for known in found:
+            if specs[graph.runs[known].task].kind != ir.SOURCE:
+                return None
+            for edge in graph.edges.get(known, ()):
+                if edge.node is not None:
+                    return None
+                found.extend(p for p in edge.producers if p not in found)
+        return set(found)
+
+    def _evaluate_sweep(self, expander, waiting, typed: dict[str, str]) -> bool:
+        """Evaluate the source a task sweeps one of its own parameters over, and give its values to the
+        expander. Returns False when the source fails, after reporting it. Without `--keep-going` nothing
+        goes on after a failure; with it, a sweep that has no values can't be expanded either, so the
+        invocation ends.
+
+        Raises:
+            UsageError: the source needs a task, which hasn't run, or its result can't be swept over.
+        """
+        from zest.exec import protocol
+
+        graph = expander.graph
+        closure = self._sources_of(graph, waiting.producer)
+        specs = self.all_specs()
+        name = specs[graph.runs[waiting.producer].task].name
+        if closure is None:
+            raise UsageError(
+                f"`{waiting.task}` sweeps `{waiting.param}` over `{name}`, which needs a task, so its values aren't "
+                "known before that task runs. Sweep over a source that needs no task, or give the values to "
+                "`each(...)` on a `needs` link, where they can wait"
+            )
+        hooks = _Hooks(self, graph, typed)
+        if waiting.producer not in self._evaluated:
+            hooks.prepare()
+            self._run_sources(expander, graph, hooks, closure - self._evaluated.keys(), False)
+        found = self._evaluated.get(waiting.producer)
+        if found is None or found.status != protocol.OK:
+            return False
+        assert self.callbacks is not None
+        got = self.callbacks.result_values(found.value, waiting.task, name, "source")
+        if not isinstance(got, list):
+            raise UsageError(got.message)
+        expander.supply(waiting.producer, got)
+        return True
+
+    def _run_sources(self, expander, graph: Graph, hooks: _Hooks, todo: set[str], keep_going: bool) -> None:
+        """Evaluate the source runs `todo`, which need nothing but each other, one worker at a time, and keep
+        the envelopes of the ones that finish, failed or not, in `_evaluated`."""
+        from zest.exec import scheduler
+
+        if not todo:
+            return
+        if self.executor is None:
+            self.start()
+        assert self.executor is not None
+        sched = scheduler.Scheduler(
+            graph,
+            self.all_specs(),
+            expander,
+            self.executor,
+            hooks,
+            keep_going=keep_going,
+            only=todo,
+            done=self._evaluated,
+        )
+        summary = sched.run()
+        for rid, status in summary.status.items():
+            if rid in summary.results and status in (scheduler.DONE, scheduler.FAILED):
+                self._evaluated[rid] = summary.results[rid]
+            if status != scheduler.DONE:
+                self._unusable.add(rid)
+
+    def _evaluate_sources(self, expander, graph: Graph, hooks: _Hooks) -> None:
+        """Lifecycle step 6: evaluate every source that needs no task, on local workers, and expand the
+        fan-outs that wait for them, until nothing more can be evaluated now.
+
+        A source that needs a task is left to the scheduler, as the task has to run first. The finished runs
+        are kept in `_evaluated`, for the scheduler to take as done. A source that fails, or whose result
+        can't be fanned out over, is reported and sets `_failed`; it is kept in `_evaluated` as failed.
+        Without `--keep-going` the step stops there.
+        """
+        from zest.core import ir
+        from zest.exec import protocol
+        from zest.exec.protocol import ErrorInfo
+
+        specs = self.all_specs()
+        keep_going = bool(self.args.flag("keep_going"))
+        skipped: set[str] = set()  # fan-outs that can't expand
+
+        hooks.prepare()
+        while True:
+            todo: set[str] = set()
+            for rid in graph.order:
+                if specs[graph.runs[rid].task].kind == ir.SOURCE and rid not in self._evaluated:
+                    todo.update(self._sources_of(graph, rid) or ())
+            todo -= self._evaluated.keys()
+            todo -= self._unusable
+            self._run_sources(expander, graph, hooks, todo, keep_going)
+            if self._failed and not keep_going:
+                return
+            ready = [
+                n for n in graph.deferred.values() if n.id not in skipped and all(self._ok(p) for _, p in n.awaiting)
+            ]
+            if not ready and not todo:
+                return
+            for node in ready:
+                try:
+                    values = hooks.fan_out(node, self._evaluated)
+                    expander.deferred(graph, node.id, values)
+                except UsageError as e:
+                    skipped.add(node.id)
+                    self._unusable.add(node.consumer)
+                    error = ErrorInfo("FanOutFailed", str(e), "", True)
+                    self._evaluated[node.consumer] = protocol.ResultEnvelope(
+                        node.consumer, protocol.FAILED, error=error
+                    )
+                    hooks.failed(node.consumer, error)
+                    if not keep_going:
+                        return
+            hooks.prepare()
+
+    def _ok(self, rid: str) -> bool:
+        """Whether a run finished in step 6 and succeeded."""
+        from zest.exec import protocol
+
+        found = self._evaluated.get(rid)
+        return found is not None and found.status == protocol.OK
 
     def _plan_rows(self, graph: Graph) -> list[tuple[str, str, str, str]]:
         """(task, count, outcome, reason) for each task in the graph, in the order its first run is needed.
 
         A fan-out that waits for a result is listed before the run that consumes it, with a count of "?".
         """
-        from zest.core import decide
+        from zest.core import decide, ir
+        from zest.exec import protocol
 
         specs = self.all_specs()
         order: dict[str, list] = {}
         waiting: set[str] = set()
+        broken = {r: e for r, e in self._evaluated.items() if e.status != protocol.OK and r in graph.runs}
+        label = {
+            r: f"{'source' if specs[graph.runs[r].task].kind == ir.SOURCE else 'task'} {specs[graph.runs[r].task].name}"
+            for r in broken
+        }
+        blocked: dict[str, str] = {}  # run -> what it waits for that failed
+        blocked_tasks: dict[str, str] = {}  # task of a deferred fan-out -> the same
+        changed = True
+        while changed:  # a run added by expansion can come after the runs that wait for it
+            changed = False
+            for rid in graph.order:
+                if rid in blocked or rid in broken:
+                    continue
+                for edge in graph.edges.get(rid, ()):
+                    producers = list(edge.producers)
+                    if edge.node is not None:
+                        producers.extend(p for _, p in graph.deferred[edge.node].awaiting)
+                    hit = next((p for p in producers if p in broken or p in blocked), None)
+                    if hit is not None:
+                        blocked[rid] = label.get(hit) or blocked[hit]
+                        if edge.node is not None:
+                            blocked_tasks[graph.deferred[edge.node].task] = blocked[rid]
+                        changed = True
+                        break
         for rid in graph.order:
             for edge in graph.edges.get(rid, ()):
                 if edge.node is not None:
-                    node = graph.deferred[edge.node]
-                    order.setdefault(node.task, [])
-                    waiting.add(node.task)
+                    order.setdefault(graph.deferred[edge.node].task, [])
+                    waiting.add(graph.deferred[edge.node].task)
             order.setdefault(graph.runs[rid].task, []).append(rid)
         rows = []
         for tid, runs in order.items():
             spec = specs[tid]
+            failures = [broken[r] for r in runs if r in broken]
+            if failures:
+                error = failures[0].error
+                reason = (
+                    error.message.splitlines()[0] if error and error.type == "FanOutFailed" else "evaluation failed"
+                )
+                rows.append((spec.name, str(len(runs)), "failed", reason))
+                continue
+            culprit = blocked_tasks.get(tid) or next((blocked[r] for r in runs if r in blocked), None)
+            if culprit is not None:
+                rows.append((spec.name, "?" if tid in waiting else str(len(runs)), "not run", f"{culprit} failed"))
+                continue
             pending = _pending_run(graph, runs)
             facts = decide.Facts(phase=decide.PLAN, kind=spec.kind, flags=spec.flags, pending=pending)
             decision = decide.decide(facts)
             count = "?" if tid in waiting else str(len(runs))
             rows.append((spec.name, count, decision.outcome, _reason(decision, graph, specs)))
+        shown = {row[0] for row in rows}
+        for name, source in self._dropped:
+            if source not in shown:
+                rows.append((source, "1", "failed", "evaluation failed"))
+                shown.add(source)
+            rows.append((name, "?", "not run", f"source {source} failed"))
         return rows
 
     def execute(self) -> int:
@@ -328,7 +586,12 @@ class Invocation:
         from zest.exec import scheduler
 
         assert self.executor is not None, "start() runs before execute()"
-        expander, graph, wanted = self.expand_graph()
+        try:
+            expander, graph, wanted = self.expand_graph("all")
+        except RunFailed:
+            return RunFailed.exit_code
+        if self._failed and not self.args.flag("keep_going"):
+            return RunFailed.exit_code
         typed = {self.key_of(spec): text for text, spec in wanted}
         hooks = _Hooks(self, graph, typed)
         hooks.prepare()
@@ -339,9 +602,31 @@ class Invocation:
             self.executor,
             hooks,
             keep_going=bool(self.args.flag("keep_going")),
+            done=self._evaluated,
         )
-        sched.run()
+        summary = sched.run()
+        self._show_sources(graph, summary)
         return RunFailed.exit_code if self._failed else 0
+
+    def _show_sources(self, graph: Graph, summary) -> None:
+        """Print the result of each source the command line named: one line for each item of a list or tuple,
+        else the text of the result."""
+        import pickle
+
+        from zest.core import ir
+        from zest.exec import scheduler
+
+        specs = self.all_specs()
+        for rid in graph.requested:
+            envelope = summary.results.get(rid)
+            if specs[graph.runs[rid].task].kind != ir.SOURCE or summary.status.get(rid) != scheduler.DONE:
+                continue
+            assert envelope is not None
+            result = pickle.loads(envelope.value) if envelope.value is not None else None
+            if result is None:
+                continue
+            items = result if isinstance(result, (list, tuple)) else [result]
+            self.console.text("".join(f"{item}\n" for item in items))
 
     def loaded(self, zestfile: str) -> LoadedZestfile:
         """The loaded form of a Zestfile that was loaded."""
@@ -480,6 +765,14 @@ _REASONS = {
 }
 
 
+def _relative(path: str, start: str) -> str:
+    """`path` relative to `start`, or `path` itself when there is no relative form (another drive)."""
+    try:
+        return os.path.relpath(path, start)
+    except ValueError:
+        return path
+
+
 def _pending_run(graph: Graph, runs: list) -> str | None:
     """A run that has to finish before the runs of a task have known inputs, or None."""
     for rid in runs:
@@ -597,11 +890,15 @@ class _Hooks:
         )
 
     def fan_out(self, node, results):
+        from zest.core import ir
+
         inv = self.inv
         assert inv.callbacks is not None
         found = {}
         for param, producer in node.awaiting:
-            got = inv.callbacks.result_values(results[producer].value)
+            made = self.specs[self.graph.runs[producer].task]
+            kind = "source" if made.kind == ir.SOURCE else "task"
+            got = inv.callbacks.result_values(results[producer].value, self.specs[node.task].name, made.name, kind)
             if not isinstance(got, list):
                 raise UsageError(got.message)
             found[param] = got
@@ -709,6 +1006,8 @@ class _Hooks:
         spec = self.specs[run.task]
         if rid in self.graph.requested:
             return self._rerun_requested(rid)
+        if not spec.named:
+            return self._again(self._index()[rid][0])  # a source or task that can't be run by name
         linked = self._linked(rid)
         if linked:
             assert inv.callbacks is not None
