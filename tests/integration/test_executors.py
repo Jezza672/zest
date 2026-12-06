@@ -10,7 +10,7 @@ Each test or class docstring quotes the sentence(s) of the guide that it checks.
 import re
 import textwrap
 
-ACTIVITY = textwrap.dedent('''
+ACTIVITY = textwrap.dedent("""
     import os, time
     from pathlib import Path
     from zest_testing import record, barrier, wait_for_file
@@ -25,7 +25,7 @@ ACTIVITY = textwrap.dedent('''
         n = max(n, len(list(d.iterdir())))
         mine.unlink()
         record("active", label=str(label), n=n)
-''')
+""")
 
 FARM = 'from zest import executor\nexecutor("farm", submit="fake-farm --cpus {cpus} --wait -- {command}")\n'
 
@@ -33,7 +33,7 @@ FARM = 'from zest import executor\nexecutor("farm", submit="fake-farm --cpus {cp
 def zestfile(project, body: str, dir="."):
     # `FARM + """..."""` bodies: dedent the indented part on its own.
     farm = FARM if body.startswith(FARM) else ""
-    return project.zestfile(ACTIVITY + farm + textwrap.dedent(body[len(farm):]), dir=dir)
+    return project.zestfile(ACTIVITY + farm + textwrap.dedent(body[len(farm) :]), dir=dir)
 
 
 def peak(project) -> int:
@@ -46,12 +46,14 @@ def command_text(event) -> str:
 
 
 class TestTemplate:
-    """"Most job schedulers have a submit command that waits for the job to finish, so an executor
+    """ "Most job schedulers have a submit command that waits for the job to finish, so an executor
     is usually just a command template." """
 
     def test_template_is_expanded_with_the_tasks_resources(self, project):
-        """"`submit="farm-submit --cpus {cpus} --mem {mem_gb}G --wait -- {command}"`\""""
-        zestfile(project, """
+        """ "`submit="farm-submit --cpus {cpus} --mem {mem_gb}G --wait -- {command}"`\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, uses
 
             executor("farm", submit="fake-farm --cpus {cpus} --mem {mem_gb}G --wait -- {command}")
@@ -60,7 +62,8 @@ class TestTemplate:
             @uses(cpus=4, mem_gb=16)
             def job():
                 record("job")
-        """)
+        """,
+        )
         r = project.zest("job")
         assert r.ok, r
         (submit,) = project.events("fake-farm.submit")
@@ -68,9 +71,11 @@ class TestTemplate:
         assert project.count("job") == 1
 
     def test_other_placeholders_are_the_tasks_uses_amounts(self, project):
-        """"`{command}` is the command that runs the task, and the other placeholders are the task's
+        """ "`{command}` is the command that runs the task, and the other placeholders are the task's
         `@uses` amounts.\""""
-        zestfile(project, """
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, uses
 
             executor("farm", submit="fake-farm --licences {licence_a} --gpus {gpu} --wait -- {command}")
@@ -79,7 +84,8 @@ class TestTemplate:
             @uses(licence_a=2, gpu=1)
             def job():
                 record("job")
-        """)
+        """,
+        )
         r = project.zest("job")
         assert r.ok, r
         (submit,) = project.events("fake-farm.submit")
@@ -87,14 +93,18 @@ class TestTemplate:
         assert project.count("job") == 1
 
     def test_one_job_per_task(self, project):
-        """"A template executor submits one job per task\""""
-        zestfile(project, FARM + """
+        """ "A template executor submits one job per task\""""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, runs_on, each
 
             @runs_on("farm")
             def job(i: int = each(range(3))):
                 record("job", i=i)
-        """)
+        """,
+        )
         r = project.zest("job")
         assert r.ok, r
         assert project.count("fake-farm.submit") == 3
@@ -102,9 +112,11 @@ class TestTemplate:
         assert all(e["code"] == 0 for e in project.events("fake-farm.done"))
 
     def test_cpus_default_to_one(self, project):
-        """"each task uses one CPU unless it says otherwise" - so `{cpus}` is 1 for a task with no `@uses`."""
+        """ "each task uses one CPU unless it says otherwise" - so `{cpus}` is 1 for a task with no `@uses`."""
         # ASSUMPTION: the `{cpus}` placeholder expands to the task's CPU count, 1 by default.
-        zestfile(project, """
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on
 
             executor("farm", submit="fake-farm --cpus {cpus} --wait -- {command}")
@@ -112,15 +124,19 @@ class TestTemplate:
             @runs_on("farm")
             def job():
                 record("job")
-        """)
+        """,
+        )
         r = project.zest("job")
         assert r.ok, r
         (submit,) = project.events("fake-farm.submit")
         assert submit["options"] == ["--cpus", "1", "--wait"]
 
     def test_the_submit_command_waits_and_its_exit_code_is_the_tasks(self, project):
-        """"a submit command that waits for the job to finish" - a failing job fails the task."""
-        zestfile(project, FARM + """
+        """ "a submit command that waits for the job to finish" - a failing job fails the task."""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, runs_on, TaskFailed
 
             @runs_on("farm")
@@ -131,7 +147,8 @@ class TestTemplate:
             @runs_on("farm")
             def fine():
                 record("fine")
-        """)
+        """,
+        )
         bad = project.zest("job")
         assert not bad.ok, bad
         codes = [e["code"] for e in project.events("fake-farm.done")]
@@ -140,9 +157,12 @@ class TestTemplate:
         assert good.ok, good
 
     def test_job_runs_the_task_it_was_given(self, project):
-        """"Each job calls back into Zest on the farm machine, which runs the task it was given\""""
+        """ "Each job calls back into Zest on the farm machine, which runs the task it was given\""""
         # The format of the job command isn't specified, so only what runs is checked.
-        zestfile(project, FARM + """
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, runs_on
 
             @runs_on("farm")
@@ -151,7 +171,8 @@ class TestTemplate:
 
             def other():
                 record("other")
-        """)
+        """,
+        )
         r = project.zest("job", "n=7")
         assert r.ok, r
         assert project.count("fake-farm.submit") == 1
@@ -159,14 +180,18 @@ class TestTemplate:
         assert project.count("other") == 0
 
     def test_task_body_runs_inside_the_job(self, project):
-        """"An executor sends whole tasks to somewhere else to run\""""
-        zestfile(project, FARM + """
+        """ "An executor sends whole tasks to somewhere else to run\""""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, runs_on
 
             @runs_on("farm")
             def job():
                 record("job")
-        """)
+        """,
+        )
         assert project.zest("job").ok
         submit = project.events("fake-farm.submit")[0]
         body = project.events("job")[0]
@@ -174,10 +199,13 @@ class TestTemplate:
         assert submit["time"] <= body["time"] <= done["time"]
 
     def test_result_comes_back_to_a_local_dependant(self, project):
-        """"This needs a filesystem shared between your machine and the farm\""""
+        """ "This needs a filesystem shared between your machine and the farm\""""
         # ASSUMPTION: a task run through an executor still passes its return value and outputs on to
         # dependants, as if it had run locally.
-        zestfile(project, FARM + """
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, runs_on, needs, Out
 
             @runs_on("farm")
@@ -187,7 +215,8 @@ class TestTemplate:
 
             def consume(path=needs(produce)):
                 record("consume", text=path.read_text(), absolute=path.is_absolute())
-        """)
+        """,
+        )
         r = project.zest("consume")
         assert r.ok, r
         assert project.count("fake-farm.submit") == 1
@@ -197,11 +226,13 @@ class TestTemplate:
 
 
 class TestChoosingTheExecutor:
-    """"Tasks run locally by default. `@runs_on("farm")` sets a task's default executor. The
+    """ "Tasks run locally by default. `@runs_on("farm")` sets a task's default executor. The
     `executor` setting, or `--on` on the command line, chooses the executors for an invocation,
     instead of each task's default" """
 
-    SOURCE = FARM + """
+    SOURCE = (
+        FARM
+        + """
         from zest import executor, runs_on
 
         @runs_on("farm")
@@ -211,9 +242,10 @@ class TestChoosingTheExecutor:
         def plain():
             record("plain")
     """
+    )
 
     def test_tasks_run_locally_by_default(self, project):
-        """"Tasks run locally by default.\""""
+        """ "Tasks run locally by default.\""""
         zestfile(project, self.SOURCE)
         r = project.zest("plain")
         assert r.ok, r
@@ -221,7 +253,7 @@ class TestChoosingTheExecutor:
         assert project.count("fake-farm.submit") == 0
 
     def test_runs_on_sets_the_default_executor(self, project):
-        """"`@runs_on("farm")` sets a task's default executor\""""
+        """ "`@runs_on("farm")` sets a task's default executor\""""
         zestfile(project, self.SOURCE)
         r = project.zest("farmed")
         assert r.ok, r
@@ -229,7 +261,7 @@ class TestChoosingTheExecutor:
         assert project.count("fake-farm.submit") == 1
 
     def test_on_farm_overrides_for_one_invocation(self, project):
-        """"`--on=farm` ... chooses the executors for an invocation, instead of each task's default.\""""
+        """ "`--on=farm` ... chooses the executors for an invocation, instead of each task's default.\""""
         zestfile(project, self.SOURCE)
         r = project.zest("plain", "--on=farm")
         assert r.ok, r
@@ -247,7 +279,7 @@ class TestChoosingTheExecutor:
         assert project.count("fake-farm.submit") == 1
 
     def test_on_local_overrides_runs_on(self, project):
-        """"`--on=local` ... instead of each task's default.\""""
+        """ "`--on=local` ... instead of each task's default.\""""
         zestfile(project, self.SOURCE)
         r = project.zest("farmed", "--on=local")
         assert r.ok, r
@@ -255,8 +287,11 @@ class TestChoosingTheExecutor:
         assert project.count("fake-farm.submit") == 0
 
     def test_on_applies_to_every_task_in_the_invocation(self, project):
-        """"`--on <executors>` Runs tasks with the given executors" (command-line table)."""
-        zestfile(project, FARM + """
+        """ "`--on <executors>` Runs tasks with the given executors" (command-line table)."""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, needs
 
             def first():
@@ -264,18 +299,22 @@ class TestChoosingTheExecutor:
 
             def second(f=needs(first)):
                 record("second")
-        """)
+        """,
+        )
         r = project.zest("second", "--on=farm")
         assert r.ok, r
         assert project.count("fake-farm.submit") == 2
 
 
 class TestSourcesRunLocally:
-    """"Sources always run locally, because Zest needs their results to plan." """
+    """ "Sources always run locally, because Zest needs their results to plan." """
 
     def test_source_is_not_sent_to_the_executor(self, project):
-        """"Sources always run locally\""""
-        zestfile(project, FARM + """
+        """ "Sources always run locally\""""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, needs, source
 
             @source
@@ -285,7 +324,8 @@ class TestSourcesRunLocally:
 
             def job(info=needs(tool_info)):
                 record("job", info=info)
-        """)
+        """,
+        )
         r = project.zest("job", "--on=farm")
         assert r.ok, r
         assert project.count("tool_info") >= 1
@@ -295,8 +335,10 @@ class TestSourcesRunLocally:
         assert not any(re.search(r"\btool_info\b", s) for s in submits)
 
     def test_runs_on_a_source_is_an_error(self, project):
-        """"`@runs_on` on a source is an error.\""""
-        body = FARM + """
+        """ "`@runs_on` on a source is an error.\""""
+        body = (
+            FARM
+            + """
             from zest import executor, runs_on, needs, source
 
             @source
@@ -308,6 +350,7 @@ class TestSourcesRunLocally:
             def job(info=needs(tool_info)):
                 record("job")
         """
+        )
         zestfile(project, body.replace("{decorator}", '@runs_on("farm")'))
         r = project.zest("job")
         assert not r.ok, r
@@ -321,41 +364,51 @@ class TestSourcesRunLocally:
 
 
 class TestSeveralExecutors:
-    """"`--on=farm`, `--on=local,farm`, or `--on=all` for every executor, with `local` first. Zest puts
+    """ "`--on=farm`, `--on=local,farm`, or `--on=all` for every executor, with `local` first. Zest puts
     each task on the first executor in the list that has room for it, so work spills from one to the
     next." """
 
     def test_local_first_spills_to_the_farm(self, project):
-        """"`--on=local,farm` ... work spills from one to the next.\""""
-        zestfile(project, FARM + """
+        """ "`--on=local,farm` ... work spills from one to the next.\""""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, each
 
             def work(i: int = each(range(2))):
                 barrier("both", 2)
                 record("work", i=i)
-        """)
+        """,
+        )
         r = project.zest("work", "--on=local,farm", "-j", "1")
         assert r.ok, r
         assert project.count("work") == 2
         assert project.count("fake-farm.submit") == 1
 
     def test_local_first_stays_local_while_there_is_room(self, project):
-        """"Zest puts each task on the first executor in the list that has room for it\""""
-        zestfile(project, FARM + """
+        """ "Zest puts each task on the first executor in the list that has room for it\""""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, each
 
             def work(i: int = each(range(2))):
                 barrier("both", 2)
                 record("work", i=i)
-        """)
+        """,
+        )
         r = project.zest("work", "--on=local,farm", "-j", "4")
         assert r.ok, r
         assert project.count("work") == 2
         assert project.count("fake-farm.submit") == 0
 
     def test_farm_first_spills_to_local(self, project):
-        """"the first executor in the list that has room for it\" - the order of the list matters."""
-        zestfile(project, """
+        """ "the first executor in the list that has room for it\" - the order of the list matters."""
+        zestfile(
+            project,
+            """
             from zest import executor, each
 
             executor("farm", submit="fake-farm --cpus {cpus} --wait -- {command}", max_jobs=1)
@@ -363,28 +416,35 @@ class TestSeveralExecutors:
             def work(i: int = each(range(2))):
                 barrier("both", 2)
                 record("work", i=i)
-        """)
+        """,
+        )
         r = project.zest("work", "--on=farm,local", "-j", "4")
         assert r.ok, r
         assert project.count("work") == 2
         assert project.count("fake-farm.submit") == 1
 
     def test_on_farm_alone_sends_everything_to_the_farm(self, project):
-        """"`--on=farm`" - `local` isn't in the list, so no task runs on it."""
-        zestfile(project, FARM + """
+        """ "`--on=farm`" - `local` isn't in the list, so no task runs on it."""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, each
 
             def work(i: int = each(range(3))):
                 record("work", i=i)
-        """)
+        """,
+        )
         r = project.zest("work", "--on=farm")
         assert r.ok, r
         assert project.count("work") == 3
         assert project.count("fake-farm.submit") == 3
 
     def test_all_uses_every_executor(self, project):
-        """"`--on=all` for every executor, with `local` first.\""""
-        zestfile(project, """
+        """ "`--on=all` for every executor, with `local` first.\""""
+        zestfile(
+            project,
+            """
             from zest import executor, each
 
             executor("farm_a", submit="fake-farm --cpus {cpus} --wait -- {command}", max_jobs=1)
@@ -393,34 +453,43 @@ class TestSeveralExecutors:
             def work(i: int = each(range(3))):
                 barrier("three", 3)
                 record("work", i=i)
-        """)
+        """,
+        )
         r = project.zest("work", "--on=all", "-j", "1")
         assert r.ok, r
         assert project.count("work") == 3
         assert project.count("fake-farm.submit") == 2
 
     def test_all_puts_local_first(self, project):
-        """"`--on=all` for every executor, with `local` first.\" - with room locally, nothing is submitted."""
-        zestfile(project, FARM + """
+        """ "`--on=all` for every executor, with `local` first.\" - with room locally, nothing is submitted."""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor
 
             def work():
                 record("work")
-        """)
+        """,
+        )
         r = project.zest("work", "--on=all")
         assert r.ok, r
         assert project.count("work") == 1
         assert project.count("fake-farm.submit") == 0
 
     def test_the_executor_setting_is_the_same_as_on(self, project):
-        """"The `executor` setting, or `--on` on the command line, chooses the executors\""""
-        zestfile(project, FARM + """
+        """ "The `executor` setting, or `--on` on the command line, chooses the executors\""""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, each
 
             def work(i: int = each(range(2))):
                 barrier("both", 2)
                 record("work", i=i)
-        """)
+        """,
+        )
         project.write("pyproject.toml", '[tool.zest]\nexecutor = ["local", "farm"]\ncpus = 1\n')
         r = project.zest("work")
         assert r.ok, r
@@ -429,11 +498,13 @@ class TestSeveralExecutors:
 
 
 class TestRequired:
-    """"`@runs_on("farm", required=True)` is for tasks that only work on certain executors. They run
+    """ "`@runs_on("farm", required=True)` is for tasks that only work on certain executors. They run
     only on those, whatever `--on` says. If none of them is in use, Zest reports an error before
     anything runs." """
 
-    SOURCE = FARM + """
+    SOURCE = (
+        FARM
+        + """
         from zest import executor, runs_on
 
         @runs_on("farm", required=True)
@@ -443,9 +514,10 @@ class TestRequired:
         def plain():
             record("plain")
     """
+    )
 
     def test_runs_on_the_listed_executor_whatever_on_says(self, project):
-        """"They run only on those, whatever `--on` says.\""""
+        """ "They run only on those, whatever `--on` says.\""""
         zestfile(project, self.SOURCE)
         r = project.zest("special", "plain", "--on=local,farm")
         assert r.ok, r
@@ -455,7 +527,7 @@ class TestRequired:
         assert project.count("fake-farm.done") == 1
 
     def test_all_includes_the_required_executor(self, project):
-        """"They run only on those, whatever `--on` says.\""""
+        """ "They run only on those, whatever `--on` says.\""""
         zestfile(project, self.SOURCE)
         r = project.zest("special", "--on=all")
         assert r.ok, r
@@ -463,7 +535,7 @@ class TestRequired:
         assert project.count("fake-farm.submit") == 1
 
     def test_error_before_anything_runs_if_none_is_in_use(self, project):
-        """"If none of them is in use, Zest reports an error before anything runs.\""""
+        """ "If none of them is in use, Zest reports an error before anything runs.\""""
         zestfile(project, self.SOURCE)
         r = project.zest("plain", "special", "--on=local")
         assert not r.ok, r
@@ -476,14 +548,18 @@ class TestRequired:
         assert project.count("special") == 1 and project.count("plain") == 1
 
     def test_a_task_that_isnt_required_runs_wherever_on_says(self, project):
-        """"They run only on those\" - only `required=True` tasks are pinned; `@runs_on("farm")` alone is a default."""
-        zestfile(project, FARM + """
+        """ "They run only on those\" - only `required=True` tasks are pinned; `@runs_on("farm")` alone is a default."""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, runs_on
 
             @runs_on("farm")
             def farmed():
                 record("farmed")
-        """)
+        """,
+        )
         r = project.zest("farmed", "--on=local")
         assert r.ok, r
         assert project.count("farmed") == 1
@@ -491,13 +567,15 @@ class TestRequired:
 
 
 class TestExecutorResources:
-    """"An executor can also say what it has, in the same terms as `@uses`, for example
+    """ "An executor can also say what it has, in the same terms as `@uses`, for example
     `executor("bighost", ..., cpus=64, mem_gb=256)`. Zest then only gives it tasks that fit in what it
     has left. A resource an executor doesn't list is unlimited on it." """
 
     def test_tasks_only_fit_in_what_is_left(self, project):
-        """"Zest then only gives it tasks that fit in what it has left.\""""
-        zestfile(project, """
+        """ "Zest then only gives it tasks that fit in what it has left.\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, uses, each
 
             executor("bighost", submit="fake-farm --cpus {cpus} --wait -- {command}", mem_gb=16)
@@ -506,15 +584,18 @@ class TestExecutorResources:
             @uses(mem_gb=8)
             def job(i: int = each(range(4))):
                 _work(i)
-        """)
+        """,
+        )
         r = project.zest("job", "-j", "8")
         assert r.ok, r
         assert project.count("active") == 4
         assert peak(project) == 2
 
     def test_declared_cpus_limit_the_executor(self, project):
-        """"for example `executor("bighost", ..., cpus=64, mem_gb=256)`\""""
-        zestfile(project, """
+        """ "for example `executor("bighost", ..., cpus=64, mem_gb=256)`\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, uses, each
 
             executor("bighost", submit="fake-farm --cpus {cpus} --wait -- {command}", cpus=4)
@@ -523,15 +604,18 @@ class TestExecutorResources:
             @uses(cpus=2)
             def job(i: int = each(range(4))):
                 _work(i)
-        """)
+        """,
+        )
         r = project.zest("job", "-j", "8")
         assert r.ok, r
         assert project.count("active") == 4
         assert peak(project) == 2
 
     def test_an_unlisted_resource_is_unlimited(self, project):
-        """"A resource an executor doesn't list is unlimited on it.\" - and `-j` limits local tasks only."""
-        zestfile(project, """
+        """ "A resource an executor doesn't list is unlimited on it.\" - and `-j` limits local tasks only."""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, uses, each
 
             executor("bighost", submit="fake-farm --cpus {cpus} --wait -- {command}", mem_gb=16)
@@ -541,14 +625,15 @@ class TestExecutorResources:
             def job(i: int = each(range(3))):
                 barrier("three", 3)
                 record("job", i=i)
-        """)
+        """,
+        )
         r = project.zest("job", "-j", "1")
         assert r.ok, r
         assert project.count("job") == 3
 
 
 class TestInteractiveOnAFarm:
-    """"Interactive runs use the executor's `interactive` command. If the executor doesn't have one,
+    """ "Interactive runs use the executor's `interactive` command. If the executor doesn't have one,
     they run locally." """
 
     WITH = """
@@ -576,7 +661,7 @@ class TestInteractiveOnAFarm:
     """
 
     def test_interactive_run_uses_the_interactive_command(self, project):
-        """"Interactive runs use the executor's `interactive` command.\""""
+        """ "Interactive runs use the executor's `interactive` command.\""""
         zestfile(project, self.WITH)
         r = project.zest_tty("ui")
         assert r.ok, r
@@ -586,8 +671,10 @@ class TestInteractiveOnAFarm:
         assert project.count("ui") == 1
 
     def test_interactive_parameter_selects_the_interactive_command(self, project):
-        """"Interactive runs use the executor's `interactive` command.\""""
-        zestfile(project, """
+        """ "Interactive runs use the executor's `interactive` command.\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, Interactive
 
             executor("farm",
@@ -597,7 +684,8 @@ class TestInteractiveOnAFarm:
             @runs_on("farm")
             def synth(gui: Interactive = False):
                 record("synth", gui=gui)
-        """)
+        """,
+        )
         batch = project.zest("synth")
         assert batch.ok, batch
         assert "--wait" in project.events("fake-farm.submit")[0]["options"]
@@ -607,7 +695,7 @@ class TestInteractiveOnAFarm:
         assert "--interactive" in project.events("fake-farm.submit")[0]["options"]
 
     def test_without_an_interactive_command_it_runs_locally(self, project):
-        """"If the executor doesn't have one, they run locally.\""""
+        """ "If the executor doesn't have one, they run locally.\""""
         zestfile(project, self.WITHOUT)
         r = project.zest_tty("ui")
         assert r.ok, r
@@ -616,12 +704,14 @@ class TestInteractiveOnAFarm:
 
 
 class TestMaxJobsAndPools:
-    """"`max_jobs` limits how many tasks [an executor] has at once" and "Pools such as licences are
+    """ "`max_jobs` limits how many tasks [an executor] has at once" and "Pools such as licences are
     shared by all executors." """
 
     def test_max_jobs_limits_the_executor(self, project):
-        """"`max_jobs` limits how many tasks it has at once\""""
-        zestfile(project, """
+        """ "`max_jobs` limits how many tasks it has at once\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, each
 
             executor("farm", submit="fake-farm --cpus {cpus} --wait -- {command}", max_jobs=2)
@@ -630,15 +720,18 @@ class TestMaxJobsAndPools:
             def job(i: int = each(range(5))):
                 barrier("pair", 2)
                 _work(i)
-        """)
+        """,
+        )
         r = project.zest("job", "-j", "8")
         assert r.ok, r
         assert project.count("active") == 5
         assert peak(project) == 2
 
     def test_max_jobs_doesnt_count_local_tasks(self, project):
-        """"`max_jobs` limits how many tasks it has at once\""""
-        zestfile(project, """
+        """ "`max_jobs` limits how many tasks it has at once\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, each
 
             executor("farm", submit="fake-farm --cpus {cpus} --wait -- {command}", max_jobs=1)
@@ -646,15 +739,18 @@ class TestMaxJobsAndPools:
             def local_job(i: int = each(range(3))):
                 barrier("local_three", 3)
                 record("local_job", i=i)
-        """)
+        """,
+        )
         r = project.zest("local_job", "-j", "8")
         assert r.ok, r
         assert project.count("local_job") == 3
         assert project.count("fake-farm.submit") == 0
 
     def test_each_executor_has_its_own_limit(self, project):
-        """"`max_jobs` limits how many tasks it has at once\""""
-        zestfile(project, """
+        """ "`max_jobs` limits how many tasks it has at once\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on
 
             executor("farm_a", submit="fake-farm --cpus {cpus} --wait -- {command}", max_jobs=1)
@@ -669,15 +765,18 @@ class TestMaxJobsAndPools:
             def on_b():
                 barrier("both", 2)
                 record("on_b")
-        """)
+        """,
+        )
         r = project.zest("on_a", "on_b", "-j", "8")
         assert r.ok, r
         assert project.count("on_a") == 1 and project.count("on_b") == 1
         assert project.count("fake-farm.submit") == 2
 
     def test_a_pool_is_shared_by_all_executors(self, project):
-        """"Pools such as licences are shared by all executors.\""""
-        zestfile(project, """
+        """ "Pools such as licences are shared by all executors.\""""
+        zestfile(
+            project,
+            """
             from zest import executor, runs_on, uses, pools
 
             executor("farm_a", submit="fake-farm --cpus {cpus} --wait -- {command}", max_jobs=4)
@@ -697,7 +796,8 @@ class TestMaxJobsAndPools:
             @uses(licence_a=1)
             def here():
                 _work("local")
-        """)
+        """,
+        )
         r = project.zest("on_a", "on_b", "here", "-j", "8")
         assert r.ok, r
         assert project.count("active") == 3
@@ -705,11 +805,14 @@ class TestMaxJobsAndPools:
 
 
 class TestCancel:
-    """"Ctrl-C cancels running jobs." """
+    """ "Ctrl-C cancels running jobs." """
 
     def test_ctrl_c_cancels_the_job(self, project):
-        """"Ctrl-C cancels running jobs.\""""
-        zestfile(project, FARM + """
+        """ "Ctrl-C cancels running jobs.\""""
+        zestfile(
+            project,
+            FARM
+            + """
             from zest import executor, runs_on
 
             @runs_on("farm")
@@ -717,7 +820,8 @@ class TestCancel:
                 record("held")
                 wait_for_file(Path(os.environ["ZEST_TEST_BARRIERS"]).parent / "never-created")
                 record("hold-finished")
-        """)
+        """,
+        )
         running = project.start("hold")
         project.wait_for_event("held", timeout=20)
         running.interrupt()
@@ -728,7 +832,7 @@ class TestCancel:
 
 
 class TestPythonExecutor:
-    """"For anything a template can't express, write an executor in Python: `submit(command, resources)
+    """ "For anything a template can't express, write an executor in Python: `submit(command, resources)
     -> Job` (optional `submit_interactive`, optional `close()`), and a `Job` with `wait() -> int` and
     `cancel()`, registered as `executor("farm", Farm(), max_jobs=500)`." """
 
@@ -788,7 +892,7 @@ class TestPythonExecutor:
         return self.SOURCE.replace("            EXTRA", extra.strip("\n")).replace("EXECUTOR_ARGS", args)
 
     def test_submit_receives_the_command_and_resources(self, project):
-        """"`submit(self, command: list[str], resources: dict[str, int]) -> Job`\""""
+        """ "`submit(self, command: list[str], resources: dict[str, int]) -> Job`\""""
         zestfile(project, self.source())
         r = project.zest("job")
         assert r.ok, r
@@ -799,7 +903,7 @@ class TestPythonExecutor:
         assert project.count("job") == 1
 
     def test_exit_code_is_reported(self, project):
-        """"`def wait(self) -> int: ...      # blocks until the job ends, and returns its exit code`\""""
+        """ "`def wait(self) -> int: ...      # blocks until the job ends, and returns its exit code`\""""
         zestfile(project, self.source())
         r = project.zest("failing")
         assert not r.ok, r
@@ -808,7 +912,7 @@ class TestPythonExecutor:
         assert ok.ok, ok
 
     def test_cancel(self, project):
-        """"`def cancel(self) -> None` with Ctrl-C ("Ctrl-C cancels running jobs.")"""
+        """ "`def cancel(self) -> None` with Ctrl-C ("Ctrl-C cancels running jobs.")"""
         zestfile(project, self.source())
         running = project.start("hold")
         project.wait_for_event("held", timeout=20)
@@ -819,7 +923,7 @@ class TestPythonExecutor:
         assert project.count("hold-finished") == 0
 
     def test_close_is_called_when_the_invocation_ends(self, project):
-        """"`def close(self) -> None: ...    # optional; called when the invocation ends`\""""
+        """ "`def close(self) -> None: ...    # optional; called when the invocation ends`\""""
         zestfile(project, self.source(self.CLOSE))
         r = project.zest("job")
         assert r.ok, r
@@ -828,14 +932,18 @@ class TestPythonExecutor:
         assert closed["time"] >= project.events("job")[0]["time"]
 
     def test_close_is_called_once_for_many_tasks(self, project):
-        """"called when the invocation ends\" - not after each job."""
-        zestfile(project, self.source(self.CLOSE) + """
+        """ "called when the invocation ends\" - not after each job."""
+        zestfile(
+            project,
+            self.source(self.CLOSE)
+            + """
         from zest import each
 
         @runs_on("py")
         def many(i: int = each(range(3))):
             record("many", i=i)
-        """)
+        """,
+        )
         r = project.zest("many")
         assert r.ok, r
         assert project.count("py.submit") == 3
@@ -843,14 +951,14 @@ class TestPythonExecutor:
         assert project.events("py.close")[0]["time"] >= max(e["time"] for e in project.events("many"))
 
     def test_close_is_called_when_a_task_failed(self, project):
-        """"called when the invocation ends\""""
+        """ "called when the invocation ends\""""
         zestfile(project, self.source(self.CLOSE))
         r = project.zest("failing")
         assert not r.ok, r
         assert project.count("py.close") == 1
 
     def test_the_executor_works_without_close(self, project):
-        """"`def close(self) -> None: ...    # optional`\""""
+        """ "`def close(self) -> None: ...    # optional`\""""
         zestfile(project, self.source())
         r = project.zest("job")
         assert r.ok, r
@@ -858,57 +966,73 @@ class TestPythonExecutor:
 
     def test_max_jobs_applies_to_a_python_executor(self, project):
         """`executor("farm", Farm(), max_jobs=500)` - `max_jobs` limits how many tasks it has at once."""
-        zestfile(project, self.source(args=", max_jobs=2") + """
+        zestfile(
+            project,
+            self.source(args=", max_jobs=2")
+            + """
         from zest import each
 
         @runs_on("py")
         def many(i: int = each(range(5))):
             _work(i)
-        """)
+        """,
+        )
         r = project.zest("many", "-j", "8")
         assert r.ok, r
         assert project.count("active") == 5
         assert peak(project) == 2
 
     def test_waits_from_different_jobs_block_at_the_same_time(self, project):
-        """"Zest calls `wait` from its own threads, so a simple executor doesn't have to deal with
+        """ "Zest calls `wait` from its own threads, so a simple executor doesn't have to deal with
         concurrency." - two jobs waiting at once don't hold each other up."""
-        zestfile(project, self.source() + """
+        zestfile(
+            project,
+            self.source()
+            + """
         from zest import each
 
         @runs_on("py")
         def pair(i: int = each(range(2))):
             barrier("pair", 2)
             record("pair", i=i)
-        """)
+        """,
+        )
         r = project.zest("pair", "-j", "1")
         assert r.ok, r
         assert project.count("pair") == 2
         assert project.count("py.submit") == 2
 
     def test_declared_resources_apply_to_a_python_executor(self, project):
-        """"An executor can also say what it has\" - `executor("bighost", ..., cpus=64, mem_gb=256)`."""
-        zestfile(project, self.source(args=", mem_gb=16") + """
+        """ "An executor can also say what it has\" - `executor("bighost", ..., cpus=64, mem_gb=256)`."""
+        zestfile(
+            project,
+            self.source(args=", mem_gb=16")
+            + """
         from zest import each
 
         @runs_on("py")
         @uses(mem_gb=8)
         def many(i: int = each(range(4))):
             _work(i)
-        """)
+        """,
+        )
         r = project.zest("many", "-j", "8")
         assert r.ok, r
         assert project.count("active") == 4
         assert peak(project) == 2
 
     def test_interactive_runs_use_submit_interactive(self, project):
-        """"Interactive runs use the executor's `interactive` command or `submit_interactive`.\""""
-        zestfile(project, self.source(self.INTERACTIVE) + """
+        """ "Interactive runs use the executor's `interactive` command or `submit_interactive`.\""""
+        zestfile(
+            project,
+            self.source(self.INTERACTIVE)
+            + """
         @interactive
         @runs_on("py")
         def ui():
             record("ui")
-        """)
+        """,
+        )
         r = project.zest_tty("ui")
         assert r.ok, r
         assert project.count("py.submit_interactive") == 1
@@ -916,13 +1040,17 @@ class TestPythonExecutor:
         assert project.count("ui") == 1
 
     def test_interactive_runs_locally_without_submit_interactive(self, project):
-        """"If the executor doesn't have one, they run locally.\""""
-        zestfile(project, self.source() + """
+        """ "If the executor doesn't have one, they run locally.\""""
+        zestfile(
+            project,
+            self.source()
+            + """
         @interactive
         @runs_on("py")
         def ui():
             record("ui")
-        """)
+        """,
+        )
         r = project.zest_tty("ui")
         assert r.ok, r
         assert project.count("ui") == 1

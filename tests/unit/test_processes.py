@@ -29,9 +29,7 @@ def test_stop_tree_sends_nothing_to_a_root_that_is_already_collected(monkeypatch
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     sent = []
-    monkeypatch.setattr(
-        posix, "_signal", lambda pid, sig, group: sent.append((pid, sig, group))
-    )
+    monkeypatch.setattr(posix, "_signal", lambda pid, sig, group: sent.append((pid, sig, group)))
     posix.stop_tree(proc.pid, lambda pid: [], 0.1, proc)
     assert sent == []
 
@@ -46,9 +44,7 @@ def test_stop_tree_stops_a_process_that_ignores_sigterm():
 
 
 def test_stop_orphans_stops_children_of_this_process():
-    child = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
-    )
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     try:
         procs.stop_orphans(grace=0.5)
         deadline = time.monotonic() + 5
@@ -78,9 +74,7 @@ def test_cli_main_reports_a_platform_error_without_a_traceback(monkeypatch, caps
 
 def test_an_unsupported_platform_is_named():
     code = "import sys; sys.platform = 'plan9'; import zest.platform"
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False
-    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert result.returncode != 0
     assert "PlatformError" in result.stderr
     assert "`plan9`" in result.stderr
@@ -215,9 +209,7 @@ def test_closing_the_local_executor_stops_a_child_of_an_idle_worker(tmp_path):
         f"#!/bin/sh\nsleep 120 &\necho $! > {pid_file}.tmp\nmv {pid_file}.tmp {pid_file}\ncat > /dev/null\n"
     )
     fake.chmod(0o755)
-    executor = local.LocalExecutor(
-        Layout(str(tmp_path)), "inv", str(tmp_path), python=str(fake)
-    )
+    executor = local.LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path), python=str(fake))
     executor.prestart()
     deadline = time.monotonic() + 5
     while not pid_file.exists() and time.monotonic() < deadline:
@@ -294,9 +286,7 @@ def test_start_replaces_an_idle_worker_that_died(tmp_path):
     executor.close(stop=True)
 
 
-def test_finish_removes_the_run_state_when_closing_the_executor_fails(
-    tmp_path, monkeypatch
-):
+def test_finish_removes_the_run_state_when_closing_the_executor_fails(tmp_path, monkeypatch):
     from zest.session import invocation as inv
     from zest.state import live
     from zest.state.layout import Layout

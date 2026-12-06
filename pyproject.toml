@@ -29,6 +29,9 @@ path = "src/zest/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/zest"]
 
+[tool.ruff]
+line-length = 120
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 300

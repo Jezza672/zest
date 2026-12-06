@@ -69,9 +69,7 @@ class Definition:
             self.converter: Converter = types.inferred(param.default)
         else:
             self.converter = types.converter_for(hint, decl.fn.__globals__)
-        returned = types.evaluate(
-            types.annotations_of(decl.fn).get("return", MISSING), decl.fn.__globals__
-        )
+        returned = types.evaluate(types.annotations_of(decl.fn).get("return", MISSING), decl.fn.__globals__)
         self.returns = "" if returned is MISSING else types.hint_name(returned)
 
     @property
@@ -84,9 +82,7 @@ class Definition:
 
     def choices(self) -> list[str] | None:
         if self.decl.choices is not None:
-            return callbacks.call_choices(
-                self.decl.choices, self.directory, self.decl.name
-            )
+            return callbacks.call_choices(self.decl.choices, self.directory, self.decl.name)
         return self.converter.choices()
 
 
@@ -103,11 +99,7 @@ def definition(loaded: LoadedZestfile, name: str) -> Definition | None:
 def absolute(value: Any, directory: str) -> Any:
     """`value` with every relative `Path` in it taken against `directory`."""
     if isinstance(value, PurePath):
-        return (
-            value
-            if value.is_absolute()
-            else type(value)(os.path.normpath(os.path.join(directory, value)))
-        )
+        return value if value.is_absolute() else type(value)(os.path.normpath(os.path.join(directory, value)))
     if isinstance(value, list):
         return [absolute(v, directory) for v in value]
     if isinstance(value, tuple):
@@ -115,9 +107,7 @@ def absolute(value: Any, directory: str) -> Any:
     if isinstance(value, (set, frozenset)):
         return type(value)(absolute(v, directory) for v in value)
     if isinstance(value, dict):
-        return {
-            absolute(k, directory): absolute(v, directory) for k, v in value.items()
-        }
+        return {absolute(k, directory): absolute(v, directory) for k, v in value.items()}
     return value
 
 
@@ -132,11 +122,7 @@ def encode_value(value: Any, directory: str) -> Encoded:
         return unencodable(type(value).__name__)
 
 
-class Slot(
-    namedtuple(
-        "Slot", "name role converter shared default keyed template fixed settable"
-    )
-):
+class Slot(namedtuple("Slot", "name role converter shared default keyed template fixed settable")):
     """One parameter of a task, ready to resolve: its role, converter, definition and default."""
 
     __slots__ = ()
@@ -203,9 +189,7 @@ def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
     return found
 
 
-def slots(
-    loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None
-) -> list[Slot]:
+def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None) -> list[Slot]:
     """The parameters of a task with `@parameter` definitions applied and `bind` values fixed.
 
     A `choose` adds the parameter it picks by, and a function given to `each` adds the parameters it asks for.
@@ -224,23 +208,11 @@ def slots(
         try:
             encode(absolute(value, loaded.directory))
         except NotEncodable as e:
-            raise UsageError(
-                f"the value fixed for `{key}` of `{decl.name}`: {e}"
-            ) from e
+            raise UsageError(f"the value fixed for `{key}` of `{decl.name}`: {e}") from e
     found = []
     for info in infos:
-        shared = (
-            definition(loaded, info.name)
-            if info.role in (ir.VALUE, ir.INTERACTIVE)
-            else None
-        )
-        fixed = (
-            "link"
-            if info.name in (link_fixed or {})
-            else "bind"
-            if info.name in decl.fixed
-            else None
-        )
+        shared = definition(loaded, info.name) if info.role in (ir.VALUE, ir.INTERACTIVE) else None
+        fixed = "link" if info.name in (link_fixed or {}) else "bind" if info.name in decl.fixed else None
         default = fixed_values[info.name] if fixed else info.default
         if shared is not None and not fixed:
             default = shared.default
@@ -276,9 +248,7 @@ def default_encoding(slot: Slot, directory: str) -> Encoded | None:
         return None
     if slot.shared is not None:
         try:
-            return encode_param(
-                slot.shared.owner, slot.name, encode(absolute(slot.default, directory))
-            )
+            return encode_param(slot.shared.owner, slot.name, encode(absolute(slot.default, directory)))
         except NotEncodable:
             return unencodable(type(slot.default).__name__)
     return encode_value(slot.default, directory)
@@ -313,19 +283,13 @@ class Resolved(namedtuple("Resolved", "request values args arg_texts slots")):
     def assignment(self) -> dict[str, Encoded]:
         """Every settable value the run receives, by name. Output and dependency slots aren't values."""
         return {
-            v.name: v.encoded
-            for v in self.values
-            if v.encoded is not None and v.role in (ir.VALUE, ir.INTERACTIVE)
+            v.name: v.encoded for v in self.values if v.encoded is not None and v.role in (ir.VALUE, ir.INTERACTIVE)
         }
 
     def keyed(self) -> list[str]:
         """The names in the assignment that count towards the output location: all but `Unkeyed` ones."""
         return [
-            v.name
-            for v in self.values
-            if v.encoded is not None
-            and v.keyed
-            and v.role in (ir.VALUE, ir.INTERACTIVE)
+            v.name for v in self.values if v.encoded is not None and v.keyed and v.role in (ir.VALUE, ir.INTERACTIVE)
         ]
 
 
@@ -355,9 +319,7 @@ def _why_not_settable(slot: Slot, task: str) -> str:
     return f"`{slot.name}` of `{task}` collects the arguments after `--`, so it can't be set with `key=value`"
 
 
-def _check_names(
-    requests: Sequence[Request], table: Mapping[int, list[Slot]], raws: list[_Raw]
-) -> None:
+def _check_names(requests: Sequence[Request], table: Mapping[int, list[Slot]], raws: list[_Raw]) -> None:
     """Report the first `key=value` that no task in the invocation can take."""
     for raw in raws:
         if raw.prefix is None:
@@ -380,13 +342,9 @@ def _check_names(
         settable = sorted({s.name for i in chosen for s in table[i] if s.settable})
         close = types.closest(raw.name, settable)
         if close:
-            raise UsageError(
-                f"nothing in this invocation takes `{raw.given}`. Did you mean `{close[0]}`?"
-            )
+            raise UsageError(f"nothing in this invocation takes `{raw.given}`. Did you mean `{close[0]}`?")
         known = ", ".join(f"`{n}`" for n in settable) or "none"
-        raise UsageError(
-            f"nothing in this invocation takes `{raw.given}`\nthe parameters you can set are: {known}"
-        )
+        raise UsageError(f"nothing in this invocation takes `{raw.given}`\nthe parameters you can set are: {known}")
 
 
 def _suggest(text: str, choices: list[str]) -> str:
@@ -431,9 +389,7 @@ def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, E
         raise UsageError(f"the argument of the `@parameter` `{slot.name}`: {e}") from e
     key = ("param", id(shared), argument.data)
     if key not in cache:
-        cache[key] = callbacks.call_parameter(
-            shared.decl.fn, typed, shared.directory, slot.name
-        )
+        cache[key] = callbacks.call_parameter(shared.decl.fn, typed, shared.directory, slot.name)
     return cache[key], encode_param(shared.owner, slot.name, argument)
 
 
@@ -443,9 +399,7 @@ def finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, En
     return _finish(slot, typed, directory, cache)
 
 
-def convert_text(
-    slot: Slot, text: str, cwd: str, task: str, directory: str, cache: dict
-) -> tuple[Any, Encoded]:
+def convert_text(slot: Slot, text: str, cwd: str, task: str, directory: str, cache: dict) -> tuple[Any, Encoded]:
     """The value a task gets for the command-line `text` of one parameter, and its encoding.
 
     Relative paths are taken against `cwd`; `directory` is the Zestfile's. `cache` holds the choice lists and
@@ -498,24 +452,16 @@ def resolve(
         arg_texts: list[str] = []
         for slot in table[index]:
             if slot.role in (ir.NEEDS, ir.SCRATCH):
-                found.append(
-                    Value(
-                        slot.name, slot.role, MISSING, None, None, DEFAULT, slot.keyed
-                    )
-                )
+                found.append(Value(slot.name, slot.role, MISSING, None, None, DEFAULT, slot.keyed))
                 continue
             if slot.role == ir.OUT:
-                found.append(
-                    Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False)
-                )
+                found.append(Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False))
                 continue
             if slot.role == ir.ARGS:
                 for text in passthrough:
                     arg_values.append(_convert_text(slot, text, cwd, task, cache))
                     arg_texts.append(text)
-                found.append(
-                    Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False)
-                )
+                found.append(Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False))
                 continue
             raw = _pick(raws, task, slot.name) if slot.settable else None
             if raw is not None:
@@ -535,31 +481,13 @@ def resolve(
             elif slot.default is MISSING:
                 if not allow_missing:
                     raise UsageError(_missing(slot, task))
-                found.append(
-                    Value(
-                        slot.name, slot.role, MISSING, None, None, REQUIRED, slot.keyed
-                    )
-                )
+                found.append(Value(slot.name, slot.role, MISSING, None, None, REQUIRED, slot.keyed))
             else:
-                origin = (
-                    (LINKED if slot.fixed == "link" else BOUND)
-                    if slot.fixed
-                    else DEFAULT
-                )
+                origin = (LINKED if slot.fixed == "link" else BOUND) if slot.fixed else DEFAULT
                 value, encoded = _finish(slot, slot.default, directory, cache)
-                if (
-                    slot.shared is None
-                    and not slot.fixed
-                    and encoded.tag.startswith("unencodable:")
-                ):
-                    value = (
-                        MISSING  # the task takes this default from its own signature
-                    )
-                found.append(
-                    Value(
-                        slot.name, slot.role, value, encoded, None, origin, slot.keyed
-                    )
-                )
+                if slot.shared is None and not slot.fixed and encoded.tag.startswith("unencodable:"):
+                    value = MISSING  # the task takes this default from its own signature
+                found.append(Value(slot.name, slot.role, value, encoded, None, origin, slot.keyed))
         resolved.append(
             Resolved(
                 request,
@@ -588,14 +516,8 @@ def _pick(raws: list[_Raw], task: str, name: str) -> _Raw | None:
 
 
 def _missing(slot: Slot, task: str) -> str:
-    shown = (
-        slot.shared.converter.shown()
-        if slot.shared is not None
-        else slot.converter.shown()
-    )
-    listed = (
-        slot.shared.choices() if slot.shared is not None else slot.converter.choices()
-    )
+    shown = slot.shared.converter.shown() if slot.shared is not None else slot.converter.shown()
+    listed = slot.shared.choices() if slot.shared is not None else slot.converter.choices()
     extra = f"\nchoices: {callbacks.show_choices(listed)}" if listed else ""
     return f"`{task}` needs a value for `{slot.name}`. Pass it as `{slot.name}={shown}`{extra}"
 
@@ -605,26 +527,18 @@ def _warn_conflicts(requests: Sequence[Request], warn: Callable[[str], None]) ->
     warn_conflicts([request.loaded for request in requests], warn)
 
 
-def warn_conflicts(
-    loaded_files: Iterable[LoadedZestfile], warn: Callable[[str], None]
-) -> None:
+def warn_conflicts(loaded_files: Iterable[LoadedZestfile], warn: Callable[[str], None]) -> None:
     """Warn about a `@parameter` that two of the Zestfiles define with different types."""
     seen: dict[str, dict[str, tuple[str, str]]] = {}
     for loaded in loaded_files:
         for name in loaded.parameters:
             defined = definition(loaded, name)
             assert defined is not None
-            seen.setdefault(name, {}).setdefault(
-                loaded.path, (defined.describe(), loaded.path)
-            )
+            seen.setdefault(name, {}).setdefault(loaded.path, (defined.describe(), loaded.path))
     for name, where in seen.items():
         if len({described for described, _ in where.values()}) > 1:
-            lines = "\n".join(
-                f"  {path}: {described}" for described, path in where.values()
-            )
-            warn(
-                f"`{name}` is defined with different types in the Zestfiles of this invocation\n{lines}"
-            )
+            lines = "\n".join(f"  {path}: {described}" for described, path in where.values())
+            warn(f"`{name}` is defined with different types in the Zestfiles of this invocation\n{lines}")
 
 
 class Row(namedtuple("Row", "name shown doc status")):
@@ -671,11 +585,7 @@ def help_rows(resolved: Resolved) -> list[Row]:
     for slot, value in zip(resolved.slots, resolved.values, strict=True):
         if slot.role not in (ir.VALUE, ir.INTERACTIVE):
             continue
-        doc = (
-            _first_line(slot.shared.decl.fn.__doc__ or slot.shared.decl.__doc__)
-            if slot.shared
-            else ""
-        )
+        doc = _first_line(slot.shared.decl.fn.__doc__ or slot.shared.decl.__doc__) if slot.shared else ""
         rows.append(Row(slot.name, _shown(slot), doc, _status(value)))
     return rows
 
@@ -687,9 +597,7 @@ def shared_rows(loaded: LoadedZestfile) -> list[Row]:
         defined = definition(loaded, name)
         assert defined is not None
         choices = defined.choices()
-        shown = (
-            callbacks.show_choices(choices) if choices else defined.converter.shown()
-        )
+        shown = callbacks.show_choices(choices) if choices else defined.converter.shown()
         if defined.default is MISSING:
             status = "required"
         else:
@@ -717,9 +625,7 @@ def reconvert(
     values the `needs` link fixed, so the slots are the ones the invoker used.
     """
     slot = next(s for s in slots(loaded, decl, link_fixed) if s.name == name)
-    typed = (
-        slot.default if text is None else _convert_text(slot, text, base, decl.name, {})
-    )
+    typed = slot.default if text is None else _convert_text(slot, text, base, decl.name, {})
     value, _ = _finish(slot, typed, loaded.directory, {})
     return value
 
@@ -744,9 +650,7 @@ def completable(
         source = slot.shared
         listed = source.choices() if source is not None else slot.converter.choices()
         is_path = _is_path(slot.converter)
-        found.append(
-            Completable(slot.name, listed, is_path, _shown(slot, listed, True))
-        )
+        found.append(Completable(slot.name, listed, is_path, _shown(slot, listed, True)))
     return found
 
 
@@ -777,18 +681,12 @@ def reads_back(resolved: Resolved, value: Value, cwd: str) -> bool:
     )
 
 
-def reads_back_text(
-    slot: Slot, encoded: Encoded, directory: str, task: str, cwd: str
-) -> bool:
+def reads_back_text(slot: Slot, encoded: Encoded, directory: str, task: str, cwd: str) -> bool:
     """Whether the display text of `encoded`, read from the command line for `slot`, gives the same value."""
     try:
         typed = _convert_text(slot, encoded.text, cwd, task, {})
         argument = encode(absolute(typed, directory))
-        again = (
-            argument
-            if slot.shared is None
-            else encode_param(slot.shared.owner, slot.name, argument)
-        )
+        again = argument if slot.shared is None else encode_param(slot.shared.owner, slot.name, argument)
     except UsageError, NotEncodable:
         return False
     return again.data == encoded.data

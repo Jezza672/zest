@@ -89,8 +89,6 @@ def exclude_from_backup(path: str) -> None:
     try:
         value = plistlib.dumps("com.apple.backupd", fmt=plistlib.FMT_BINARY)
         libc = ctypes.CDLL(None, use_errno=True)
-        libc.setxattr(
-            os.fsencode(path), b"com.apple.metadata:com_apple_backup_excludeItem", value, len(value), 0, 0
-        )
-    except (OSError, AttributeError):
+        libc.setxattr(os.fsencode(path), b"com.apple.metadata:com_apple_backup_excludeItem", value, len(value), 0, 0)
+    except OSError, AttributeError:
         pass

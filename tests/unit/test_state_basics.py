@@ -1,7 +1,7 @@
 """Publishing helpers, the filesystem probe, `.zest/` creation and log framing."""
 
-import errno
 import os
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +13,7 @@ def test_write_atomic_replaces_and_leaves_no_temporary(tmp_path):
     target = str(tmp_path / "f")
     atomic.write_atomic(target, b"one")
     atomic.write_atomic(target, b"two")
-    assert open(target, "rb").read() == b"two"
+    assert Path(target).read_bytes() == b"two"
     assert os.listdir(tmp_path) == ["f"]
 
 
@@ -21,7 +21,7 @@ def test_create_exclusive_has_one_winner(tmp_path):
     target = str(tmp_path / "f")
     assert atomic.create_exclusive(target, b"first") is True
     assert atomic.create_exclusive(target, b"second") is False
-    assert open(target, "rb").read() == b"first"
+    assert Path(target).read_bytes() == b"first"
     assert os.listdir(tmp_path) == ["f"]
 
 
@@ -110,7 +110,7 @@ def test_log_records_round_trip_and_partial_ones_wait(tmp_path):
         (logs.WARNING, b"careful"),
     ]
     assert [r.quiet for r in records] == [False, True, False]
-    raw = open(path, "rb").read()
+    raw = Path(path).read_bytes()
     parsed, used = logs.parse(raw[:-3])
     assert len(parsed) == 2 and used < len(raw) - 3
     assert logs.parse(raw[used:])[0][0].data == b"careful"

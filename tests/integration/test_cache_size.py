@@ -3,9 +3,9 @@
 Each test or class docstring quotes the sentence(s) of the guide that it checks.
 """
 
-import os
 import re
 from pathlib import Path
+from typing import ClassVar
 
 LOCAL = """
     from pathlib import Path
@@ -28,7 +28,7 @@ def _tree_size(root: Path) -> int:
 
 
 class TestLocalOutputs:
-    """"`@cached(local=["waves/**"])` keeps the matching outputs in the output directory but doesn't
+    """ "`@cached(local=["waves/**"])` keeps the matching outputs in the output directory but doesn't
     copy them into the cache. A cache hit then needs the local copy to still be intact; if it
     isn't, the task reruns. Use this for very large outputs that are cheaper to regenerate than to
     store." """
@@ -76,7 +76,7 @@ class TestLocalOutputs:
         assert project.count("sim") == 2
 
     def test_other_outputs_are_still_restored_from_the_cache(self, project):
-        """"keeps the matching outputs in the output directory but doesn't copy them" - only the matching ones."""
+        """ "keeps the matching outputs in the output directory but doesn't copy them" - only the matching ones."""
         project.zestfile(LOCAL)
         assert project.zest("sim").ok
         out = project.out_dir("sim")
@@ -86,7 +86,7 @@ class TestLocalOutputs:
         assert (out / "report.txt").read_text() == "passed"
 
     def test_local_outputs_are_not_copied_into_the_cache(self, project):
-        """"doesn't copy them into the cache" """
+        """ "doesn't copy them into the cache" """
         # The cache lives in .zest/ at the project root (Zestfiles.md), so its size on disk
         # shows what was copied in.
         cache = project.path(".zest")
@@ -113,7 +113,7 @@ class TestLocalOutputs:
 
 
 class TestCacheFlag:
-    """"`zest --cache` shows, for each task, how much space its cache entries use and how much time
+    """ "`zest --cache` shows, for each task, how much space its cache entries use and how much time
     they have saved." """
 
     ZESTFILE = """
@@ -171,7 +171,7 @@ class TestCacheFlag:
 
 
 class TestClear:
-    """"`zest --cache --clear` empties the cache." """
+    """ "`zest --cache --clear` empties the cache." """
 
     def test_clear_empties_the_cache(self, project):
         project.zestfile("""
@@ -195,7 +195,7 @@ class TestClear:
 
 
 class TestEviction:
-    """"Each project's cache is kept under 5 GB, unless the `cache-size` setting says otherwise. When
+    """ "Each project's cache is kept under 5 GB, unless the `cache-size` setting says otherwise. When
     it's full, at the end of an invocation, Zest removes the entries least worth keeping. An entry's
     worth is the time it would take to recreate, divided by its size, and halved for every week since
     it was last used. So large, quick or long-unused entries go first. Zest keeps a small record of
@@ -203,7 +203,7 @@ class TestEviction:
 
     # The `cache-size` setting, through its environment variable `ZEST_CACHE_SIZE`. A plain number
     # means bytes (Zestfiles.md, "Settings").
-    LIMIT = {"ZEST_CACHE_SIZE": "150000"}
+    LIMIT: ClassVar[dict[str, str]] = {"ZEST_CACHE_SIZE": "150000"}
 
     ZESTFILE = """
         import time
@@ -263,7 +263,7 @@ class TestEviction:
         assert project.count("cheap") == 1
 
     def test_large_entries_go_before_small_ones_of_the_same_cost(self, project):
-        """"worth is the time it would take to recreate, divided by its size" - so the large one goes."""
+        """ "worth is the time it would take to recreate, divided by its size" - so the large one goes."""
         project.zestfile("""
             import time
             from zest import Out
@@ -287,7 +287,7 @@ class TestEviction:
         assert project.count("small") == 1
 
     def test_a_size_with_a_unit_is_accepted(self, project):
-        """"e.g. `ZEST_CACHE_SIZE=20GB`" - and a cache this far under the limit keeps everything."""
+        """ "e.g. `ZEST_CACHE_SIZE=20GB`" - and a cache this far under the limit keeps everything."""
         project.zestfile(self.ZESTFILE)
         env = {"ZEST_CACHE_SIZE": "20GB"}
         assert project.zest("costly", "cheap", env=env).ok
@@ -295,7 +295,7 @@ class TestEviction:
         assert project.count("cheap") == 1 and project.count("costly") == 1
 
     def test_the_limit_can_be_set_in_pyproject_toml(self, project):
-        """"unless the `cache-size` setting says otherwise" - `[tool.zest] cache-size = ...`."""
+        """ "unless the `cache-size` setting says otherwise" - `[tool.zest] cache-size = ...`."""
         project.write("pyproject.toml", "[project]\nname = 'p'\n\n[tool.zest]\ncache-size = \"150000\"\n")
         project.zestfile(self.ZESTFILE)
         assert project.zest("costly").ok
@@ -306,7 +306,7 @@ class TestEviction:
         assert project.count("costly") == 1
 
     def test_default_limit_keeps_modest_caches(self, project):
-        """"kept under 5 GB" - a few megabytes are far below it."""
+        """ "kept under 5 GB" - a few megabytes are far below it."""
         project.zestfile(LOCAL.replace('@cached(local=["waves/**"])', "@cached"))
         assert project.zest("sim").ok
         assert project.zest("sim").ok

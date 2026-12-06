@@ -31,7 +31,7 @@ def _wipe_outputs(project, base=".") -> None:
 
 
 class TestOutputDirectory:
-    """"A task that produces files should take an `out: Out` parameter. Zest gives the task a
+    """ "A task that produces files should take an `out: Out` parameter. Zest gives the task a
     directory next to the Zestfile, `zest-out/<task>/<hash>/`, for example `zest-out/synth/3f2a9c1e07bd/`."
     """
 
@@ -53,8 +53,9 @@ class TestOutputDirectory:
         assert (Path(event["out"]) / "hello.txt").read_text() == "hi\n"
 
     def test_directory_is_next_to_the_zestfile(self, project):
-        """"Zest gives the task a directory next to the Zestfile" - wherever zest is run from."""
-        project.zestfile("""
+        """ "Zest gives the task a directory next to the Zestfile" - wherever zest is run from."""
+        project.zestfile(
+            """
             from pathlib import Path
             from zest import Out
             from zest_testing import record
@@ -63,7 +64,9 @@ class TestOutputDirectory:
                 record("build", out=str(out))
                 (out / "hello.txt").write_text("hi\\n")
                 return out / "hello.txt"
-        """, dir="hw")
+        """,
+            dir="hw",
+        )
         project.path("hw/sub").mkdir()
         r = project.zest("build", cwd="hw/sub")
         assert r.ok, r
@@ -72,7 +75,7 @@ class TestOutputDirectory:
         assert not project.path("hw/sub/zest-out").exists()
 
     def test_directory_is_zest_out_task_and_a_12_character_hash(self, project):
-        """"`zest-out/<task>/<hash>/`, for example `zest-out/synth/3f2a9c1e07bd/`. The 12-character hash
+        """ "`zest-out/<task>/<hash>/`, for example `zest-out/synth/3f2a9c1e07bd/`. The 12-character hash
         is made from every parameter value the task receives" """
         project.zestfile("""
             from pathlib import Path
@@ -105,7 +108,7 @@ class TestOutputDirectory:
 
     def test_doc_example_runs_its_tool_in_the_directory(self, project):
         """The `synth` example: "sh(t"synth-tool --top {top} --width {width} --recipe {recipe} {srcs}",
-        cwd=out)" and "return out / "netlist.v"". """
+        cwd=out)" and "return out / "netlist.v""."""
         project.zestfile("""
             from pathlib import Path
             from zest import needs, source, sh, Out
@@ -148,7 +151,7 @@ class TestOutputDirectory:
 
 
 class TestDirectoryIsUnique:
-    """"The 12-character hash is made from every parameter value the task receives, including the
+    """ "The 12-character hash is made from every parameter value the task receives, including the
     values it passes on to its dependencies. ... So each parameterisation of a task always has the same
     directory, and many of them can exist side by side." """
 
@@ -195,7 +198,7 @@ class TestDirectoryIsUnique:
         assert first == project.out_dir("synth", "width=8")
 
     def test_values_passed_on_to_dependencies(self, project):
-        """"including the values it passes on to its dependencies" """
+        """ "including the values it passes on to its dependencies" """
         project.zestfile(self.ZESTFILE)
         assert project.out_dir("pkg", "top=alu") != project.out_dir("pkg", "top=cpu")
         assert project.out_dir("pkg", "width=8") != project.out_dir("pkg", "width=16")
@@ -205,7 +208,7 @@ class TestDirectoryIsUnique:
         assert (project.out_dir("pkg", "top=cpu") / "pkg.txt").read_text() == "cpu 32\n"
 
     def test_path_parameter_counts_by_its_path_not_its_content(self, project):
-        """"a `Path` parameter counts by its path, not its content" """
+        """ "a `Path` parameter counts by its path, not its content" """
         project.zestfile("""
             from pathlib import Path
             from zest import Out
@@ -222,7 +225,7 @@ class TestDirectoryIsUnique:
 
 
 class TestUnkeyedNotPartOfName:
-    """"`Unkeyed` parameters aren't included" in the hash." """
+    """ "`Unkeyed` parameters aren't included" in the hash." """
 
     ZESTFILE = """
         from pathlib import Path
@@ -266,7 +269,7 @@ class TestUnkeyedNotPartOfName:
 
 
 class TestRestoredAsAUnit:
-    """"Everything written into `out` is the task's output, and it is cached and restored as a unit:
+    """ "Everything written into `out` is the task's output, and it is cached and restored as a unit:
     file contents, permissions, symlinks and the task's log." """
 
     ZESTFILE = """
@@ -328,7 +331,7 @@ class TestRestoredAsAUnit:
         assert "bundle-log-marker" in log.out
 
     def test_one_missing_file_is_restored(self, project):
-        """"restored as a unit" - a file deleted from the directory comes back with the rest."""
+        """ "restored as a unit" - a file deleted from the directory comes back with the rest."""
         project.zestfile(self.ZESTFILE)
         assert project.zest("bundle").ok
         out = project.out_dir("bundle")
@@ -340,12 +343,15 @@ class TestRestoredAsAUnit:
         assert (out / "data.txt").read_text() == "payload\n"
 
     def test_return_value_restored_with_the_directory(self, project):
-        """"cached and restored as a unit" - the returned path points into the restored directory."""
+        """ "cached and restored as a unit" - the returned path points into the restored directory."""
         base = textwrap.dedent(self.ZESTFILE).replace("from zest import Out", "from zest import needs, Out")
-        project.zestfile(base + textwrap.dedent("""
+        project.zestfile(
+            base
+            + textwrap.dedent("""
             def show(data=needs(bundle)):
                 record("show", path=str(data), text=data.read_text())
-        """))
+        """)
+        )
         assert project.zest("show").ok
         _wipe_outputs(project)
         r = project.zest("show")
@@ -357,7 +363,7 @@ class TestRestoredAsAUnit:
 
 
 class TestParameterisationsSideBySide:
-    """"Because the directory depends on the parameter values, different parameterisations never
+    """ "Because the directory depends on the parameter values, different parameterisations never
     overwrite each other and many of them can exist side by side." """
 
     ZESTFILE = """
@@ -399,7 +405,7 @@ class TestParameterisationsSideBySide:
 
 
 class TestWhere:
-    """"`zest synth width=16 --where` prints the directory." """
+    """ "`zest synth width=16 --where` prints the directory." """
 
     ZESTFILE = """
         from pathlib import Path
@@ -432,9 +438,8 @@ class TestWhere:
         assert where.is_absolute()
         assert _inside(where, project.path("zest-out"))
 
-
     def test_what_shows_the_task_and_values_that_produced_a_file(self, project):
-        """"`zest --what <path>` goes the other way: given a file or directory, it shows the task and
+        """ "`zest --what <path>` goes the other way: given a file or directory, it shows the task and
         parameter values that produced it, and the command that rebuilds it." """
         project.zestfile(self.ZESTFILE)
         assert project.zest("synth", "top=alu", "width=16").ok
@@ -449,7 +454,7 @@ class TestWhere:
 
 
 class TestEmptiedBeforeTheRun:
-    """"Zest empties `out` before the task runs, so nothing from an earlier run is left in it, and a
+    """ "Zest empties `out` before the task runs, so nothing from an earlier run is left in it, and a
     restore makes `out` match the cached outputs exactly." """
 
     def test_out_is_empty_when_the_task_starts(self, project):
@@ -500,7 +505,7 @@ TEMPLATE_SHARED = """
 
 
 class TestTemplates:
-    """"A task can choose its own directory with a template. The template is relative to the Zestfile,
+    """ "A task can choose its own directory with a template. The template is relative to the Zestfile,
     and can use any parameter value the task receives: `out: Out = ".build/sim/seed_{seed}/{hash}/"`." """
 
     ZESTFILE = """
@@ -530,7 +535,7 @@ class TestTemplates:
         assert _inside(event["out"], project.path("hw/.build/sim/seed_3"))
 
     def test_hash_stands_for_the_values_the_template_does_not_name(self, project):
-        """"`{hash}` stands for the parameter values the template doesn't name; here, `config` and
+        """ "`{hash}` stands for the parameter values the template doesn't name; here, `config` and
         anything passed on to dependencies." """
         project.zestfile(self.ZESTFILE)
         a = project.out_dir("sim", "seed=3", "config=a")
@@ -540,16 +545,19 @@ class TestTemplates:
         assert _inside(project.out_dir("sim", "seed=4", "config=a"), project.path(".build/sim/seed_4"))
 
     def test_values_passed_on_to_dependencies_are_in_the_hash(self, project):
-        project.zestfile(self.ZESTFILE + """
+        project.zestfile(
+            self.ZESTFILE
+            + """
     from zest import needs
 
     def top(s=needs(sim, seed=3), *, out: Out = ".build/top/{hash}/") -> Path:
         return out / "x"
-""")
+"""
+        )
         assert project.out_dir("top", "config=a") != project.out_dir("top", "config=b")
 
     def test_left_out_values_share_the_directory_and_replace_each_other(self, project):
-        """"If a template leaves some values out, parameterisations that differ only in those share
+        """ "If a template leaves some values out, parameterisations that differ only in those share
         the directory and replace each other's outputs. Zest restores whichever one is needed." """
         project.zestfile(TEMPLATE_SHARED)
         assert project.zest("sim", "seed=1", "config=a").ok
@@ -568,13 +576,16 @@ class TestTemplates:
         assert (shared / "only_b.txt").read_text() == "b"
 
     def test_two_runs_in_one_invocation_with_the_same_directory_is_an_error(self, project):
-        """"Two runs in one invocation that would use the same directory are an error."  """
-        project.zestfile(TEMPLATE_SHARED + """
+        """ "Two runs in one invocation that would use the same directory are an error." """
+        project.zestfile(
+            TEMPLATE_SHARED
+            + """
     from zest import needs, each
 
     def both(runs=needs(sim, config=each(["a", "b"]))):
         record("both")
-""")
+"""
+        )
         r = project.zest("both", "seed=1")
         assert not r.ok, r
         assert project.count("sim") == 0 and project.count("both") == 0
@@ -582,7 +593,7 @@ class TestTemplates:
 
 
 class TestOutputDirSetting:
-    """"The `output-dir` setting moves `zest-out`. Templates aren't affected by it." and, from the
+    """ "The `output-dir` setting moves `zest-out`. Templates aren't affected by it." and, from the
     settings table: "Where default output directories go. A relative path is resolved next to each
     Zestfile. An absolute path gets each Zestfile's path within the project added beneath it." """
 
@@ -637,7 +648,7 @@ class TestOutputDirSetting:
 
 
 class TestScratch:
-    """"Some tools leave scratch files in their working directory. Give those tasks a `Scratch`
+    """ "Some tools leave scratch files in their working directory. Give those tasks a `Scratch`
     directory instead: `def run(*, tmp: Scratch): sh("some-tool", cwd=tmp)`. A `Scratch` directory isn't
     cached. Each run gets a fresh, empty one in the temp directory of the machine running the task. It
     is deleted when the task succeeds and kept when it fails, and the failure message gives its path.
@@ -665,7 +676,7 @@ class TestScratch:
         assert _same(tool["cwd"], event["tmp"])
 
     def test_task_with_only_scratch_runs_every_time(self, project):
-        """"A `Scratch` directory isn't cached." """
+        """ "A `Scratch` directory isn't cached." """
         # ASSUMPTION: a Scratch directory isn't an output, so a task with only `Scratch` produces
         # nothing and (per "Which tasks are cached") runs every time.
         project.zestfile(self.RUN)
@@ -675,7 +686,7 @@ class TestScratch:
         assert project.count("run") == 2
 
     def test_scratch_files_are_not_restored(self, project):
-        """"A `Scratch` directory isn't cached": restoring the task brings back `out`, not the scratch files."""
+        """ "A `Scratch` directory isn't cached": restoring the task brings back `out`, not the scratch files."""
         project.zestfile("""
             from pathlib import Path
             from zest import sh, Out, Scratch
@@ -734,7 +745,7 @@ class TestScratch:
         assert str(tmp) in r.output, r
 
     def test_scratch_dir_setting_moves_it(self, project, tmp_path):
-        """"The `scratch-dir` setting moves it." """
+        """ "The `scratch-dir` setting moves it." """
         project.zestfile(self.RUN)
         elsewhere = tmp_path / "scratch-here"
         elsewhere.mkdir()
@@ -749,7 +760,7 @@ class TestScratch:
 
 
 class TestOutputsDeclaredUpFront:
-    """"Outputs should be declared up front, either as parameters or as decorators, so Zest knows what
+    """ "Outputs should be declared up front, either as parameters or as decorators, so Zest knows what
     a task produces without running it." """
 
     def test_help_shows_output_directory_without_running(self, project):
@@ -791,7 +802,7 @@ class TestOutputsDeclaredUpFront:
 
 
 class TestOneWriterPerFile:
-    """"Each file should have exactly one task that writes it, and each parameterisation of a task
+    """ "Each file should have exactly one task that writes it, and each parameterisation of a task
     should write different paths. A task that wants to change another task's output should write a
     new file of its own." """
 
@@ -838,7 +849,7 @@ class TestOneWriterPerFile:
         assert project.count("all_regs") == 0
 
     def test_two_tasks_with_the_same_template_directory_is_an_error(self, project):
-        """"two tasks, or two runs of one task, would write the same file or directory" """
+        """ "two tasks, or two runs of one task, would write the same file or directory" """
         project.zestfile("""
             from pathlib import Path
             from zest import needs, Out
@@ -858,7 +869,7 @@ class TestOneWriterPerFile:
         assert "shared" in r.output
 
     def test_two_modifies_tasks_over_the_same_files_is_an_error(self, project):
-        """"two `@modifies` tasks would change the same files" """
+        """ "two `@modifies` tasks would change the same files" """
         project.zestfile("""
             from zest import modifies
             from zest_testing import record
@@ -892,21 +903,21 @@ class TestOneWriterPerFile:
     """
 
     def test_reading_what_another_task_writes_without_a_dependency_is_an_error(self, project):
-        """"a task reads files that another task writes, and neither depends on the other." """
+        """ "a task reads files that another task writes, and neither depends on the other." """
         project.zestfile(self.READER_WRITER.format(decorator=""))
         r = project.zest("reader", "writer")
         assert not r.ok, r
         assert project.count("reader") == 0 and project.count("writer") == 0
 
     def test_adding_a_needs_puts_them_in_order(self, project):
-        """"Add a `needs` to put them in order." """
+        """ "Add a `needs` to put them in order." """
         project.zestfile(self.READER_WRITER.format(decorator="@needs(writer)"))
         r = project.zest("reader", "writer")
         assert r.ok, r
         assert [e["name"] for e in project.events() if e["name"] in ("writer", "reader")] == ["writer", "reader"]
 
     def test_writing_a_new_file_of_its_own_leaves_the_original_alone(self, project):
-        """"A task that wants to change another task's output should write a new file of its own." """
+        """ "A task that wants to change another task's output should write a new file of its own." """
         project.zestfile("""
             from pathlib import Path
             from zest import needs, Out
@@ -936,7 +947,7 @@ def _asks_to_delete_or_force(r) -> bool:
 
 
 class TestRestoreNeverOverwritesYourWork:
-    """"Restoring from the cache doesn't destroy your work. Zest only replaces or removes an existing
+    """ "Restoring from the cache doesn't destroy your work. Zest only replaces or removes an existing
     file if it has a copy of the file's current content, because Zest wrote it or recorded it as a
     `@modifies` *before* state. Otherwise Zest stops with an error that names the file and tells you to
     delete it or pass `--force`." """
@@ -992,7 +1003,7 @@ class TestRestoreNeverOverwritesYourWork:
         return header
 
     def test_overwrites_a_missing_file(self, project):
-        """"Zest only replaces or removes an existing file if it has a copy" - a missing file is simply restored."""
+        """ "Zest only replaces or removes an existing file if it has a copy" - a missing file is simply restored."""
         result = self._out_v1_v2(project)
         result.unlink()
         r = project.zest("gen")
@@ -1001,7 +1012,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert result.read_text() == "generated from v2\n"
 
     def test_overwrites_content_written_by_zest(self, project):
-        """"it has a copy of the file's current content, because Zest wrote it" """
+        """ "it has a copy of the file's current content, because Zest wrote it" """
         result = self._out_v1_v2(project)
         project.write("spec.txt", "v1\n")
         r = project.zest("gen")
@@ -1010,7 +1021,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert result.read_text() == "generated from v1\n"
 
     def test_stops_when_you_edited_an_output_file(self, project):
-        """"Otherwise Zest stops with an error that names the file and tells you to delete it or pass
+        """ "Otherwise Zest stops with an error that names the file and tells you to delete it or pass
         `--force`." """
         result = self._out_v1_v2(project)
         result.write_text("my hand edit\n")
@@ -1023,7 +1034,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert project.count("gen") == 2
 
     def test_force_overwrites_an_edited_output_file(self, project):
-        """"pass `--force`" - and from Command line: "Lets restoring from the cache replace or remove
+        """ "pass `--force`" - and from Command line: "Lets restoring from the cache replace or remove
         files that Zest has no copy of." """
         result = self._out_v1_v2(project)
         result.write_text("my hand edit\n")
@@ -1034,7 +1045,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert project.count("gen") == 2
 
     def test_deleting_the_edited_file_lets_restore_proceed(self, project):
-        """"asks you to delete it" """
+        """ "asks you to delete it" """
         result = self._out_v1_v2(project)
         result.write_text("my hand edit\n")
         project.write("spec.txt", "v1\n")
@@ -1046,7 +1057,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert project.count("gen") == 2
 
     def test_overwrites_created_file_written_by_zest(self, project):
-        """"it has a copy of the file's current content, because Zest wrote it" - for a `@creates` file."""
+        """ "it has a copy of the file's current content, because Zest wrote it" - for a `@creates` file."""
         header = self._creates_v1_v2(project)
         project.write("spec/regs.yaml", "v1\n")
         r = project.zest("regs", "block=uart")
@@ -1055,7 +1066,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert header.read_text() == "// uart from v1"
 
     def test_stops_when_you_edited_a_created_file(self, project):
-        """"Zest stops with an error that names the file and tells you to delete it or pass `--force`." """
+        """ "Zest stops with an error that names the file and tells you to delete it or pass `--force`." """
         header = self._creates_v1_v2(project)
         header.write_text("// my hand edit\n")
         project.write("spec/regs.yaml", "v1\n")
@@ -1067,7 +1078,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert project.count("regs") == 2
 
     def test_force_overwrites_an_edited_created_file(self, project):
-        """"pass `--force`" """
+        """ "pass `--force`" """
         header = self._creates_v1_v2(project)
         header.write_text("// my hand edit\n")
         project.write("spec/regs.yaml", "v1\n")
@@ -1077,7 +1088,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert project.count("regs") == 2
 
     def test_removing_an_edited_file_is_refused_too(self, project):
-        """"replaces or removes" - restoring a run that lacks a file would remove it."""
+        """ "replaces or removes" - restoring a run that lacks a file would remove it."""
         project.zestfile(TEMPLATE_SHARED)
         assert project.zest("sim", "seed=1", "config=a").ok
         assert project.zest("sim", "seed=1", "config=b").ok
@@ -1100,7 +1111,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert not (project.out_dir("sim", "seed=1", "config=a") / "only_b.txt").exists()
 
     def test_restoring_a_modifies_before_state_over_a_file_zest_recorded(self, project):
-        """"or recorded it as a `@modifies` *before* state" - those files are replaced without --force."""
+        """ "or recorded it as a `@modifies` *before* state" - those files are replaced without --force."""
         project.zestfile("""
             from pathlib import Path
             from zest import modifies
@@ -1122,7 +1133,7 @@ class TestRestoreNeverOverwritesYourWork:
         assert project.read("data.txt") == "ABC\n"
 
     def test_zest_does_not_ask_even_with_a_terminal(self, project):
-        """"Zest doesn't ask questions." - on a terminal it still stops with an error."""
+        """ "Zest doesn't ask questions." - on a terminal it still stops with an error."""
         result = self._out_v1_v2(project)
         result.write_text("my hand edit\n")
         project.write("spec.txt", "v1\n")
@@ -1132,11 +1143,14 @@ class TestRestoreNeverOverwritesYourWork:
         assert result.read_text() == "my hand edit\n"
 
     def test_dependants_do_not_run_when_zest_stops(self, project):
-        """"Zest stops" """
-        project.zestfile(textwrap.dedent(self.OUT_ZESTFILE) + textwrap.dedent("""
+        """ "Zest stops" """
+        project.zestfile(
+            textwrap.dedent(self.OUT_ZESTFILE)
+            + textwrap.dedent("""
             def use(result=needs(gen)):
                 record("use")
-        """))
+        """)
+        )
         project.write("spec.txt", "v1\n")
         assert project.zest("use").ok
         project.write("spec.txt", "v2\n")
@@ -1150,7 +1164,7 @@ class TestRestoreNeverOverwritesYourWork:
 
 
 class TestReturnValuesPicklable:
-    """"Return values must be picklable, because they may be cached, or passed between processes and
+    """ "Return values must be picklable, because they may be cached, or passed between processes and
     machines." """
 
     def test_restored_task_gives_dependants_its_return_value(self, project):
@@ -1213,7 +1227,7 @@ class TestReturnValuesPicklable:
         assert project.count("produce") == 2
 
     def test_uncached_task_return_value_must_be_picklable_too(self, project):
-        """"whether or not the task is cached" - a task with no outputs, which isn't cached."""
+        """ "whether or not the task is cached" - a task with no outputs, which isn't cached."""
         # ASSUMPTION: same error as for a cached task.
         project.zestfile("""
             from zest import needs

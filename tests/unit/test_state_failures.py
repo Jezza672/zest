@@ -36,9 +36,7 @@ def test_probe_turns_an_os_error_into_a_state_error(tmp_path, monkeypatch, opera
     assert "check" in message
 
 
-def test_probe_reports_a_rename_that_fails_with_an_unexpected_error(
-    tmp_path, monkeypatch
-):
+def test_probe_reports_a_rename_that_fails_with_an_unexpected_error(tmp_path, monkeypatch):
     monkeypatch.setattr(atomic, "fs", FaultyFs(rename=errno.EPERM))
     with pytest.raises(StateError, match="rename"):
         fsprobe.probe(str(tmp_path))
@@ -88,9 +86,7 @@ def test_temporary_names_differ_between_calls_and_name_the_host(tmp_path):
     assert atomic._HOST in first
 
 
-def test_create_exclusive_removes_its_temporary_file_when_the_write_fails(
-    tmp_path, monkeypatch
-):
+def test_create_exclusive_removes_its_temporary_file_when_the_write_fails(tmp_path, monkeypatch):
     class Failing(FaultyFs):
         def write(self, fd, data):
             raise OSError(errno.ENOSPC, "No space left on device")
@@ -123,6 +119,4 @@ def test_log_writer_writes_a_whole_record_after_short_writes(tmp_path, monkeypat
     monkeypatch.undo()
     writer.close()
     records = logs.read_all(path)
-    assert [(r.kind, r.data) for r in records] == [
-        (logs.STDOUT, b"hello world, this is longer than five bytes")
-    ]
+    assert [(r.kind, r.data) for r in records] == [(logs.STDOUT, b"hello world, this is longer than five bytes")]

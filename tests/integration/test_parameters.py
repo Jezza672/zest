@@ -62,7 +62,7 @@ CHECK_TIMING = """
 
 
 class TestKeyValue:
-    """"You can supply a task parameter from the command line as `key=value`" """
+    """ "You can supply a task parameter from the command line as `key=value`" """
 
     def test_values_reach_the_task(self, project):
         """`$ zest say_hello name=John times=2`"""
@@ -83,7 +83,7 @@ class TestKeyValue:
 
 
 class TestParametersThatCantBeSetOnTheCommandLine:
-    """"unless the parameter is a dependency (`needs`), an output (`Out` or `Scratch`) or
+    """ "unless the parameter is a dependency (`needs`), an output (`Out` or `Scratch`) or
     pass-through arguments (`*args`)" """
 
     # ASSUMPTION: trying to set one of these is an error, rather than being silently ignored.
@@ -150,7 +150,7 @@ class TestParametersThatCantBeSetOnTheCommandLine:
 
 
 class TestOneSetOfValuesPerInvocation:
-    """"A `key=value` on the command line applies to every task in the invocation that has a
+    """ "A `key=value` on the command line applies to every task in the invocation that has a
     parameter with that name, including dependencies. For example, `zest check_timing top=alu`
     passes `top` to both `synth` and `design_files`." """
 
@@ -187,12 +187,15 @@ class TestOneSetOfValuesPerInvocation:
             def sim(top: str = "soc", model=needs(cmodel.build)):
                 record("sim", top=top)
         """)
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest_testing import record
 
             def build(top: str = "cm"):
                 record("cmodel.build", top=top)
-        """, dir="cmodel")
+        """,
+            dir="cmodel",
+        )
         r = project.zest("sim", "top=chip")
         assert r.ok, r
         assert project.events("sim")[0]["top"] == "chip"
@@ -200,7 +203,7 @@ class TestOneSetOfValuesPerInvocation:
 
 
 class TestCommandLineParametersIncludeDependencies:
-    """"A task's command-line parameters are therefore its own plus those of everything it
+    """ "A task's command-line parameters are therefore its own plus those of everything it
     depends on. `zest check_timing --help` lists them all, along with the task each one comes
     from." """
 
@@ -230,7 +233,7 @@ class TestCommandLineParametersIncludeDependencies:
 
 
 class TestPrefixes:
-    """"To give a value to just one task, or to just one included Zestfile, add a prefix:
+    """ "To give a value to just one task, or to just one included Zestfile, add a prefix:
     `synth.width=16`, `cmodel.top=model`." """
 
     TASKS = """
@@ -279,12 +282,15 @@ class TestPrefixes:
             def sim(top: str = "soc", model=needs(cmodel.build)):
                 record("sim", top=top)
         """)
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest_testing import record
 
             def build(top: str = "cm"):
                 record("cmodel.build", top=top)
-        """, dir="cmodel")
+        """,
+            dir="cmodel",
+        )
 
     def test_zestfile_prefix_gives_the_value_to_that_zestfile_only(self, project):
         self._write_cmodel_project(project)
@@ -302,7 +308,7 @@ class TestPrefixes:
 
 
 def test_tasks_dont_link_by_name(project):
-    """"Parameters link by name because they are command-line names. Tasks don't link by name" """
+    """ "Parameters link by name because they are command-line names. Tasks don't link by name" """
     project.zestfile("""
         from zest_testing import record
 
@@ -320,7 +326,7 @@ def test_tasks_dont_link_by_name(project):
 
 
 class TestErrors:
-    """"Zest reports an error, with a suggestion when there's a close match, for any of these:
+    """ "Zest reports an error, with a suggestion when there's a close match, for any of these:
     an unknown parameter name; a value that can't be converted to the parameter's type; a
     missing required parameter." """
 
@@ -394,7 +400,7 @@ class TestErrors:
 
 
 class TestUnkeyed:
-    """"Mark parameters such as thread counts or verbosity as `Unkeyed`, so that changing them
+    """ "Mark parameters such as thread counts or verbosity as `Unkeyed`, so that changing them
     doesn't rerun a cached task" """
 
     SYNTH = """
@@ -431,7 +437,7 @@ class TestUnkeyed:
 
 
 class TestAliases:
-    """"`bind` creates a new task with some of the parameters fixed. It is listed like any other
+    """ "`bind` creates a new task with some of the parameters fixed. It is listed like any other
     task: `small_synth = synth.bind(width=8)`" """
 
     SYNTH = """
@@ -485,7 +491,7 @@ class TestAliases:
 
 
 class TestPassThrough:
-    """"A task with `*args` receives everything after `--` on the command line, unchanged" """
+    """ "A task with `*args` receives everything after `--` on the command line, unchanged" """
 
     SIM = """
         from zest import sh, Out
@@ -507,13 +513,16 @@ class TestPassThrough:
         [tool] = project.events("fake-tool")
         assert tool["args"] == ["--seed", "3", "--verbose", "--trace"]
 
-    @pytest.mark.parametrize("args", [
-        pytest.param(["seed=9"], id="key-value"),
-        pytest.param(["--help"], id="zest-flag-help"),
-        pytest.param(["--plan", "-j", "4"], id="zest-flags"),
-        pytest.param(["two words", ""], id="spaces-and-empty"),
-        pytest.param(["--", "x"], id="second-double-dash"),
-    ])
+    @pytest.mark.parametrize(
+        "args",
+        [
+            pytest.param(["seed=9"], id="key-value"),
+            pytest.param(["--help"], id="zest-flag-help"),
+            pytest.param(["--plan", "-j", "4"], id="zest-flags"),
+            pytest.param(["two words", ""], id="spaces-and-empty"),
+            pytest.param(["--", "x"], id="second-double-dash"),
+        ],
+    )
     def test_arguments_are_passed_unchanged(self, project, args):
         project.zestfile(self.SIM)
         r = project.zest("sim", "--", *args)
@@ -531,7 +540,7 @@ class TestPassThrough:
 
 
 class TestPrefixedErrors:
-    """"Zest reports an error, with a suggestion when there's a close match, for any of these:
+    """ "Zest reports an error, with a suggestion when there's a close match, for any of these:
     an unknown parameter name; a value that can't be converted to the parameter's type" (the
     same errors apply to prefixed values like `synth.width=16`)."""
 

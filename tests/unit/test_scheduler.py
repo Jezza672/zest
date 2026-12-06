@@ -61,9 +61,7 @@ class FakeExecutor:
         if isinstance(outcome, ErrorInfo):
             envelope = ResultEnvelope(item.run, protocol.FAILED, error=outcome)
         else:
-            envelope = ResultEnvelope(
-                item.run, protocol.OK, value=pickle.dumps(outcome)
-            )
+            envelope = ResultEnvelope(item.run, protocol.OK, value=pickle.dumps(outcome))
         handle = Handle(len(self.started), item)
         self._ended.append(End(handle, envelope))
         return handle
@@ -107,9 +105,7 @@ class Hooks:
         pass
 
     def failed(self, run, error):
-        self.failures.append(
-            (self.table[self.graph.runs[run].task].name, error.message)
-        )
+        self.failures.append((self.table[self.graph.runs[run].task].name, error.message))
 
 
 class Result(NamedTuple):
@@ -250,9 +246,7 @@ def test_a_worker_that_dies_is_a_failure():
     expander = Expander(table, {}, Ask())
     graph = expander([ir.task_id("a")])
     hooks = Hooks(graph, table)
-    summary = scheduler.Scheduler(
-        graph, table, expander, Dying(graph, table, {}), hooks
-    ).run()
+    summary = scheduler.Scheduler(graph, table, expander, Dying(graph, table, {}), hooks).run()
     assert list(summary.status.values()) == [scheduler.FAILED]
     assert "killed by signal 9" in hooks.failures[0][1]
 
@@ -282,11 +276,7 @@ def test_a_run_whose_dependencies_are_already_done_starts_once():
     assert r.executor.started.count("check") == 1
     assert r.executor.started[-1] == "summary"
     assert set(r.summary.status.values()) == {scheduler.DONE}
-    assert all(
-        r.executor.started.index("lib") < i
-        for i, n in enumerate(r.executor.started)
-        if n == "prove"
-    )
+    assert all(r.executor.started.index("lib") < i for i, n in enumerate(r.executor.started) if n == "prove")
 
 
 def test_a_deferred_node_with_two_producers_survives_one_failing_and_the_other_finishing():

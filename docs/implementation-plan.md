@@ -265,7 +265,7 @@ class Hash(Protocol):                                                     # stat
 class FactsSource(Protocol):                                              # state
     def __call__(self, queries: Sequence[FactQuery]) -> list[StateFacts]: ...
 ```
-`Callbacks` is the one way out of `expand`: `convert(task, name, raw) -> Encoded | Error`, `each(callback, assignment) -> list[Encoded]`, `amount(callback, assignment) -> int`. Its arguments are ids and encodings, so a compiled core could call it through a thin shim.
+`Callbacks` is the one way out of `expand`: `convert(task, name, raw) -> Encoded | Error`, `each(callback, assignment) -> list[Encoded] | Error`. Its arguments are ids and encodings, so a compiled core could call it through a thin shim.
 
 ## Work item, result envelope and executor
 ```python

@@ -145,9 +145,7 @@ def sh(command, *, quiet: bool = False, check: bool = True, cwd=None, env=None, 
         sel.close()
         proc.stdout.close()
         proc.stderr.close()
-    result = ShResult(
-        b"".join(chunks[1]).decode(errors="replace"), b"".join(chunks[2]).decode(errors="replace"), code
-    )
+    result = ShResult(b"".join(chunks[1]).decode(errors="replace"), b"".join(chunks[2]).decode(errors="replace"), code)
     if check and code != 0:
         raise ShError(f"command exited with code {code}: {text}", result)
     return result

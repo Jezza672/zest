@@ -205,7 +205,7 @@ def _compile(found: ZestfileSource):
                 data = f.read()
             if data.startswith(header):
                 return marshal.loads(data[len(header) :])
-        except (OSError, ValueError, EOFError, TypeError):
+        except OSError, ValueError, EOFError, TypeError:
             pass
     import ast
 

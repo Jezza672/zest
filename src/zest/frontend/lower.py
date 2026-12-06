@@ -22,9 +22,7 @@ def clean_doc(doc: str | None) -> str:
     return "\n".join(cleaned).strip()
 
 
-def lower(
-    loaded: LoadedZestfile, callbacks: Callbacks | None = None
-) -> dict[str, ir.TaskSpec]:
+def lower(loaded: LoadedZestfile, callbacks: Callbacks | None = None) -> dict[str, ir.TaskSpec]:
     """A spec for each task of the Zestfile, by name.
 
     An alias made with `bind` is a spec of its own name whose runs are runs of the original task: it has
@@ -101,9 +99,7 @@ def _ir_param(slot: values.Slot, directory: str, cb: Callbacks) -> ir.ParamSlot:
     )
 
 
-def _signature(
-    loaded: LoadedZestfile, task: decl.TaskDecl, key: ir.TaskId, cb: Callbacks
-):
+def _signature(loaded: LoadedZestfile, task: decl.TaskDecl, key: ir.TaskId, cb: Callbacks):
     directory = loaded.directory
     slots = values.slots(loaded, task)
     found: dict[str, ir.ParamSlot] = {}
@@ -114,33 +110,21 @@ def _signature(
         try:
             return cb.values.encode(values.absolute(value, directory))
         except NotEncodable as err:
-            raise UsageError(
-                f"`{name}=` in {what} isn't a value Zest can use: {err}"
-            ) from None
+            raise UsageError(f"`{name}=` in {what} isn't a value Zest can use: {err}") from None
 
-    def fixed_value(
-        targets: list[decl.TaskDecl], name: str, value, what: str
-    ) -> Encoded:
+    def fixed_value(targets: list[decl.TaskDecl], name: str, value, what: str) -> Encoded:
         """The encoding of a value given to a parameter of the tasks a link reaches, as the first of them that
         has the parameter reads it, so a `@parameter` value carries the parameter's tag."""
         for target in targets:
             if name in {i.name for i in types.classify(target.fn)}:
-                slot = next(
-                    s
-                    for s in values.slots(loaded, target, {name: value})
-                    if s.name == name
-                )
+                slot = next(s for s in values.slots(loaded, target, {name: value}) if s.name == name)
                 enc = values.default_encoding(slot, directory)
                 assert enc is not None, "a fixed value has an encoding"
                 cb.values.default_of(enc, slot, directory)
                 return enc
-        return encode(
-            value, what, name
-        )  # `check` reports the parameter the targets lack
+        return encode(value, what, name)  # `check` reports the parameter the targets lack
 
-    def lower_each(
-        param: str, e: decl.EachDecl, what: str, targets: list[decl.TaskDecl]
-    ) -> ir.Each:
+    def lower_each(param: str, e: decl.EachDecl, what: str, targets: list[decl.TaskDecl]) -> ir.Each:
         arg = e.arg
         if isinstance(arg, decl.TaskDecl):
             return ir.Each(param, ir.EACH_TASK, target=_target_key(loaded, arg, what))
@@ -162,29 +146,19 @@ def _signature(
         choice = n.target if isinstance(n.target, decl.ChooseDecl) else None
         branches = ()
         if choice is not None:
-            branches = tuple(
-                (label, _target_key(loaded, t, what))
-                for label, t in choice.branches.items()
-            )
+            branches = tuple((label, _target_key(loaded, t, what)) for label, t in choice.branches.items())
             if not branches:
-                raise UsageError(
-                    f"`choose({choice.param!r})` in {what} has no branches"
-                )
+                raise UsageError(f"`choose({choice.param!r})` in {what} has no branches")
         else:
             target_key = _target_key(loaded, n.target, what)
-        targets = [
-            loaded.tasks[n]
-            for n in _names_of(loaded, [t for _, t in branches] or [target_key])
-        ]
+        targets = [loaded.tasks[n] for n in _names_of(loaded, [t for _, t in branches] or [target_key])]
         for name, value in n.fixed.items():
             if isinstance(value, decl.EachDecl):
                 sweeps.append(lower_each(name, value, what, targets))
             else:
                 fixed.append((name, fixed_value(targets, name, value, what)))
         if choice is not None:
-            default = (
-                None if choice.default is None else cb.values.encode(choice.default)
-            )
+            default = None if choice.default is None else cb.values.encode(choice.default)
             return ir.Link(
                 param,
                 None,

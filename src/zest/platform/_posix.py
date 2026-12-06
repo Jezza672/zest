@@ -51,7 +51,7 @@ def _signal(pid: int, sig: int, group: bool) -> None:
             os.killpg(pid, sig)
         else:
             os.kill(pid, sig)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError, PermissionError:
         pass
 
 
@@ -101,14 +101,14 @@ def stop_group(pgid: int, grace: float = 3.0) -> None:
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
         try:
             os.killpg(pgid, sig)
-        except (ProcessLookupError, PermissionError):
+        except ProcessLookupError, PermissionError:
             return
         deadline = time.monotonic() + wait
         while True:
             reap(-pgid)
             try:
                 os.killpg(pgid, 0)
-            except (ProcessLookupError, PermissionError):
+            except ProcessLookupError, PermissionError:
                 return
             if time.monotonic() >= deadline:
                 break

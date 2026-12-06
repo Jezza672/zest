@@ -36,16 +36,19 @@ def received(project) -> list[str]:
 
 
 class TestResult:
-    """"`sh` runs a shell command. ... result = sh("echo hello") / result.out # captured stdout /
+    """ "`sh` runs a shell command. ... result = sh("echo hello") / result.out # captured stdout /
     result.err # captured stderr / result.code # exit code" """
 
-    ZESTFILE = HEAD + '''
+    ZESTFILE = (
+        HEAD
+        + """
     def t():
         result = sh("fake-tool print hello")
         record("done", out=result.out, err=result.err, code=result.code)
         result = sh("fake-tool stderr oops")
         record("done2", out=result.out, err=result.err, code=result.code)
-'''
+"""
+    )
 
     def test_runs_the_command(self, project):
         project.zestfile(self.ZESTFILE)
@@ -74,21 +77,26 @@ class TestResult:
 
 
 class TestExitCode:
-    """"A non-zero exit code raises an exception, so the task fails. Pass `check=False` to handle the
+    """ "A non-zero exit code raises an exception, so the task fails. Pass `check=False` to handle the
     exit code yourself." """
 
     def test_non_zero_exit_fails_the_task(self, project):
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     def t():
         sh("fake-tool exit 3")
         record("after")
-''')
+"""
+        )
         r = project.zest("t")
         assert not r.ok, r
         assert project.count("after") == 0
 
     def test_non_zero_exit_fails_dependants(self, project):
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     from zest import needs
 
     def bad():
@@ -96,27 +104,34 @@ class TestExitCode:
 
     def user(x=needs(bad)):
         record("user")
-''')
+"""
+        )
         assert not project.zest("user").ok
         assert len(project.events("fake-tool")) == 1, "the failing command must have run"
         assert project.count("user") == 0
 
     def test_check_false_lets_the_task_handle_it(self, project):
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     def t():
         result = sh("fake-tool exit 3", check=False)
         record("after", code=result.code)
-''')
+"""
+        )
         r = project.zest("t")
         assert r.ok, r
         assert project.events("after")[0]["code"] == 3
 
     def test_check_false_still_captures_output(self, project):
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     def t():
         result = sh("fake-tool print partial && fake-tool exit 2", check=False)
         record("after", code=result.code, out=result.out)
-''')
+"""
+        )
         r = project.zest("t")
         assert r.ok, r
         event = project.events("after")[0]
@@ -124,16 +139,19 @@ class TestExitCode:
 
 
 class TestOptions:
-    """"`cwd=` sets the working directory for the command. `env=` adds variables to the environment the
+    """ "`cwd=` sets the working directory for the command. `env=` adds variables to the environment the
     command inherits. A value of `None` removes a variable. `shell=` chooses the shell. Otherwise the
     system default is used." """
 
     def test_cwd_sets_the_working_directory(self, project):
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     def t():
         result = sh("fake-tool pwd", cwd=Path("sub dir"))
         record("pwd", pwd=result.out.strip())
-''')
+"""
+        )
         project.path("sub dir").mkdir()
         r = project.zest("t")
         assert r.ok, r
@@ -141,62 +159,80 @@ class TestOptions:
 
     def test_cwd_accepts_an_output_directory(self, project):
         """The doc's examples run `sh(..., cwd=out)`."""
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     def t(*, out: Out):
         sh("fake-tool write made.txt hi", cwd=out)
         record("out", out=str(out))
-''')
+"""
+        )
         r = project.zest("t")
         assert r.ok, r
         out = Path(project.events("out")[0]["out"])
         assert (out / "made.txt").read_text() == "hi"
 
     def test_env_adds_to_the_inherited_environment(self, project):
-        """"`env=` adds variables to the environment the command inherits." """
-        project.zestfile(HEAD + '''
+        """ "`env=` adds variables to the environment the command inherits." """
+        project.zestfile(
+            HEAD
+            + """
     def t():
         result = sh("fake-tool getenv MY_VAR && fake-tool getenv INHERITED_VAR", env={"MY_VAR": "from-env-arg"})
         record("got", value=result.out.split())
-''')
+"""
+        )
         r = project.zest("t", env={"INHERITED_VAR": "from-parent"})
         assert r.ok, r
         assert project.events("got")[0]["value"] == ["from-env-arg", "from-parent"]
 
     def test_env_none_removes_a_variable(self, project):
-        """"A value of `None` removes a variable." """
-        project.zestfile(HEAD + '''
+        """ "A value of `None` removes a variable." """
+        project.zestfile(
+            HEAD
+            + """
     def t():
         before = sh("fake-tool getenv INHERITED_VAR").out.strip()
         after = sh("fake-tool getenv INHERITED_VAR", env={"INHERITED_VAR": None}).out.strip()
         record("got", before=before, after=after)
-''')
+"""
+        )
         r = project.zest("t", env={"INHERITED_VAR": "from-parent"})
         assert r.ok, r
         event = project.events("got")[0]
         assert event["before"] == "from-parent" and event["after"] == ""
 
     def test_default_environment_is_not_polluted(self, project):
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     def t():
         result = sh("fake-tool getenv MY_VAR")
         record("got", value=result.out.strip())
-''')
+"""
+        )
         assert project.zest("t").ok
         assert project.events("got")[0]["value"] == ""
 
     def test_shell_chooses_the_shell(self, project):
         # ASSUMPTION: the shell is run as `<shell> -c <command>`, so a wrapper script can prove it was used.
-        wrapper = project.write("my-shell", '''
+        wrapper = project.write(
+            "my-shell",
+            """
             #!/bin/sh
             echo used >> "$(dirname "$0")/my-shell-used"
             exec /bin/sh "$@"
-        ''')
+        """,
+        )
         wrapper.chmod(0o755)
-        project.zestfile(HEAD + f'''
+        project.zestfile(
+            HEAD
+            + f'''
     def t():
         result = sh("fake-tool print through-shell", shell="{wrapper}")
         record("got", value=result.out.strip())
-''')
+'''
+        )
         r = project.zest("t")
         assert r.ok, r
         assert project.events("got")[0]["value"] == "through-shell"
@@ -204,21 +240,26 @@ class TestOptions:
 
     def test_default_shell_is_used_otherwise(self, project):
         """Shell syntax works without `shell=`."""
-        project.zestfile(HEAD + '''
+        project.zestfile(
+            HEAD
+            + """
     def t():
         result = sh("fake-tool print a && fake-tool print b")
         record("got", value=result.out.split())
-''')
+"""
+        )
         r = project.zest("t")
         assert r.ok, r
         assert project.events("got")[0]["value"] == ["a", "b"]
 
 
 class TestOutputHandling:
-    """"Its output is forwarded to the terminal (unless `quiet=True`) and is also captured in the
+    """ "Its output is forwarded to the terminal (unless `quiet=True`) and is also captured in the
     task's log." """
 
-    ZESTFILE = HEAD + '''
+    ZESTFILE = (
+        HEAD
+        + """
     def loud():
         sh("fake-tool print LOUD-OUTPUT-1")
         sh("fake-tool stderr LOUD-ERROR-1")
@@ -227,7 +268,8 @@ class TestOutputHandling:
         result = sh("fake-tool print QUIET-OUTPUT-2", quiet=True)
         sh("fake-tool stderr QUIET-ERROR-2", quiet=True)
         record("quiet", out=result.out.strip())
-'''
+"""
+    )
 
     def test_output_is_forwarded_to_the_terminal(self, project):
         project.zestfile(self.ZESTFILE)
@@ -270,15 +312,17 @@ class TestOutputHandling:
 
 
 class TestTemplateStrings:
-    """"Use a t-string to put values into a command. `sh` quotes each value for you, and expands a list
+    """ "Use a t-string to put values into a command. `sh` quotes each value for you, and expands a list
     (or any other iterable) into separate arguments" """
 
     def test_the_docs_example(self, project):
-        """"sh(t"lint-tool --top {top} {srcs}") # runs: lint-tool --top soc 'rtl/a b.sv' rtl/c.sv" """
-        project.zestfile(argv_zestfile(
-            't"fake-tool argv --top {top} {srcs}"',
-            'top = "soc"\nsrcs = [Path("rtl/a b.sv"), Path("rtl/c.sv")]',
-        ))
+        """ "sh(t"lint-tool --top {top} {srcs}") # runs: lint-tool --top soc 'rtl/a b.sv' rtl/c.sv" """
+        project.zestfile(
+            argv_zestfile(
+                't"fake-tool argv --top {top} {srcs}"',
+                'top = "soc"\nsrcs = [Path("rtl/a b.sv"), Path("rtl/c.sv")]',
+            )
+        )
         r = project.zest("t")
         assert r.ok, r
         assert received(project) == ["--top", "soc", "rtl/a b.sv", "rtl/c.sv"]
@@ -289,15 +333,13 @@ class TestTemplateStrings:
         assert received(project) == ["two words"]
 
     def test_shell_metacharacters_are_quoted(self, project):
-        project.zestfile(argv_zestfile(
-            't"fake-tool argv {v}"', 'v = "a; touch pwned && $HOME `echo x` *"'))
+        project.zestfile(argv_zestfile('t"fake-tool argv {v}"', 'v = "a; touch pwned && $HOME `echo x` *"'))
         assert project.zest("t").ok
         assert received(project) == ["a; touch pwned && $HOME `echo x` *"]
         assert not project.path("pwned").exists()
 
     def test_quote_characters_in_a_value(self, project):
-        project.zestfile(argv_zestfile(
-            't"fake-tool argv {v}"', 'v = "it\'s a \\"test\\""'))
+        project.zestfile(argv_zestfile('t"fake-tool argv {v}"', 'v = "it\'s a \\"test\\""'))
         assert project.zest("t").ok
         assert received(project) == ['it\'s a "test"']
 
@@ -308,41 +350,41 @@ class TestTemplateStrings:
 
     def test_non_string_values(self, project):
         # ASSUMPTION: numbers and paths are passed as their text form.
-        project.zestfile(argv_zestfile(
-            't"fake-tool argv {n} {p}"', 'n = 42\np = Path("x y/z.txt")'))
+        project.zestfile(argv_zestfile('t"fake-tool argv {n} {p}"', 'n = 42\np = Path("x y/z.txt")'))
         assert project.zest("t").ok
         assert received(project) == ["42", "x y/z.txt"]
 
     def test_list_expands_into_separate_arguments(self, project):
-        project.zestfile(argv_zestfile(
-            't"fake-tool argv {items}"', 'items = ["one", "two words", "three"]'))
+        project.zestfile(argv_zestfile('t"fake-tool argv {items}"', 'items = ["one", "two words", "three"]'))
         assert project.zest("t").ok
         assert received(project) == ["one", "two words", "three"]
 
     def test_other_iterables_expand_too(self, project):
-        """"(or any other iterable)" """
-        project.zestfile(argv_zestfile(
-            't"fake-tool argv {a} {b} {c}"',
-            'a = ("t1", "t 2")\nb = (x for x in ["g1", "g 2"])\nc = {"d k": 1}'))
+        """ "(or any other iterable)" """
+        project.zestfile(
+            argv_zestfile(
+                't"fake-tool argv {a} {b} {c}"', 'a = ("t1", "t 2")\nb = (x for x in ["g1", "g 2"])\nc = {"d k": 1}'
+            )
+        )
         assert project.zest("t").ok
         assert received(project) == ["t1", "t 2", "g1", "g 2", "d k"]
 
     def test_empty_list_expands_to_nothing(self, project):
         # ASSUMPTION: an empty iterable contributes no arguments.
-        project.zestfile(argv_zestfile('t"fake-tool argv a {items} b"', 'items = []'))
+        project.zestfile(argv_zestfile('t"fake-tool argv a {items} b"', "items = []"))
         assert project.zest("t").ok
         assert received(project) == ["a", "b"]
 
     def test_list_in_the_middle_with_other_values(self, project):
-        project.zestfile(argv_zestfile(
-            't"fake-tool argv --x {x} {items} --y {y}"',
-            'x = "1 2"\nitems = ["a", "b"]\ny = "z"'))
+        project.zestfile(
+            argv_zestfile('t"fake-tool argv --x {x} {items} --y {y}"', 'x = "1 2"\nitems = ["a", "b"]\ny = "z"')
+        )
         assert project.zest("t").ok
         assert received(project) == ["--x", "1 2", "a", "b", "--y", "z"]
 
 
 class TestQuotingWarnings:
-    """"Don't put quotes around values yourself. A plain string is fine for a command that has no
+    """ "Don't put quotes around values yourself. A plain string is fine for a command that has no
     values put into it. Zest warns when a Zestfile passes `sh` an f-string with values in it, or puts
     quotes around a value in a t-string, because both usually mean the quoting is wrong." """
 
@@ -362,7 +404,7 @@ class TestQuotingWarnings:
         assert "warning:" in r.err, r
 
     def test_quotes_around_a_value_in_a_t_string_warn(self, project):
-        r = self._run(project, 't"fake-tool argv \'{v}\'"', 'v = "x"')
+        r = self._run(project, "t\"fake-tool argv '{v}'\"", 'v = "x"')
         assert "warning:" in r.err, r
 
     def test_double_quotes_around_a_value_in_a_t_string_warn(self, project):
@@ -380,13 +422,13 @@ class TestQuotingWarnings:
         assert "warning:" not in r.output.lower(), r
 
     def test_f_string_without_values_does_not_warn(self, project):
-        """"an f-string with values in it" - one with no values in it is the same as a plain string."""
+        """ "an f-string with values in it" - one with no values in it is the same as a plain string."""
         r = self._run(project, 'f"fake-tool argv plain"')
         assert r.ok, r
         assert "warning:" not in r.output.lower(), r
 
     def test_quotes_not_around_a_value_do_not_warn(self, project):
         """A quoted literal that holds no value is fine."""
-        r = self._run(project, 't"fake-tool argv \'literal text\' {v}"', 'v = "x"')
+        r = self._run(project, "t\"fake-tool argv 'literal text' {v}\"", 'v = "x"')
         assert r.ok, r
         assert "warning:" not in r.output.lower(), r

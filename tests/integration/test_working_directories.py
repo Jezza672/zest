@@ -30,17 +30,18 @@ def same(a, b) -> bool:
 
 
 class TestRelativeToTheZestfile:
-    """"Relative paths in a Zestfile are relative to the directory of the Zestfile that defines the
+    """ "Relative paths in a Zestfile are relative to the directory of the Zestfile that defines the
     task, wherever `zest` was run from." """
 
     @FROM
     def test_source_paths(self, project, cwd, prefix):
-        """"That covers paths in `source(...)`\""""
+        """ "That covers paths in `source(...)`\""""
         # ASSUMPTION: a static `source` yields a list of the matching files as Paths.
         project.write("proj/sub/config.toml", "wrong = true\n")
         project.write("proj/config.toml", "right = true\n")
         project.write("proj/configs/a.yaml", "a: 1\n")
-        project.zestfile("""
+        project.zestfile(
+            """
             from pathlib import Path
             from zest import source, needs
             from zest_testing import record
@@ -50,7 +51,9 @@ class TestRelativeToTheZestfile:
             def show(files=needs(configs)):
                 record("show", files=sorted(str(f) for f in files),
                        absolute=all(Path(f).is_absolute() for f in files))
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         r = project.zest(f"{prefix}show", cwd=cwd)
         assert r.ok, r
         (event,) = project.events("show")
@@ -61,14 +64,17 @@ class TestRelativeToTheZestfile:
 
     @FROM
     def test_creates_paths(self, project, cwd, prefix):
-        """"That covers paths in ... `@creates`\""""
-        project.zestfile("""
+        """ "That covers paths in ... `@creates`\""""
+        project.zestfile(
+            """
             from zest import creates, sh
 
             @creates("gen/regs.txt")
             def regs():
                 sh("fake-tool write gen/regs.txt generated")
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         r = project.zest(f"{prefix}regs", cwd=cwd)
         assert r.ok, r
         assert project.read("proj/gen/regs.txt") == "generated"
@@ -76,10 +82,11 @@ class TestRelativeToTheZestfile:
 
     @FROM
     def test_modifies_paths(self, project, cwd, prefix):
-        """"That covers paths in ... `@modifies`\""""
+        """ "That covers paths in ... `@modifies`\""""
         project.write("proj/rtl/a.sv", "module a;\n")
         project.write("proj/sub/rtl/a.sv", "module decoy;\n")
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest import modifies, sh
             from zest_testing import record
 
@@ -87,7 +94,9 @@ class TestRelativeToTheZestfile:
             def fmt():
                 record("fmt")
                 sh("fake-tool append rtl/a.sv formatted")
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         first = project.zest(f"{prefix}fmt", cwd=cwd)
         assert first.ok, first
         assert project.read("proj/rtl/a.sv") == "module a;\nformatted\n"
@@ -100,15 +109,18 @@ class TestRelativeToTheZestfile:
 
     @FROM
     def test_output_templates(self, project, cwd, prefix):
-        """"That covers paths in ... `Path` defaults, output templates, and commands run with `sh`.\""""
-        project.zestfile("""
+        """ "That covers paths in ... `Path` defaults, output templates, and commands run with `sh`.\""""
+        project.zestfile(
+            """
             from zest import Out
             from zest_testing import record
 
             def sim(seed: int = 1, *, out: Out = ".build/sim/seed_{seed}/"):
                 record("sim", out=str(out))
                 (out / "result.txt").write_text("done")
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         r = project.zest(f"{prefix}sim", "seed=3", cwd=cwd)
         assert r.ok, r
         (event,) = project.events("sim")
@@ -121,10 +133,11 @@ class TestRelativeToTheZestfile:
 
     @FROM
     def test_path_defaults(self, project, cwd, prefix):
-        """"That covers paths in ... `Path` defaults\""""
+        """ "That covers paths in ... `Path` defaults\""""
         project.write("proj/flows/synth.cfg", "effort = low\n")
         project.write("proj/sub/flows/synth.cfg", "effort = decoy\n")
-        project.zestfile("""
+        project.zestfile(
+            """
             from pathlib import Path
             from zest import test
             from zest_testing import record
@@ -132,7 +145,9 @@ class TestRelativeToTheZestfile:
             @test
             def check(recipe: Path = Path("flows/synth.cfg")):
                 record("check", recipe=str(recipe), text=recipe.read_text())
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         r = project.zest(f"{prefix}check", cwd=cwd)
         assert r.ok, r
         (event,) = project.events("check")
@@ -145,14 +160,17 @@ class TestRelativeToTheZestfile:
 
     @FROM
     def test_sh_commands(self, project, cwd, prefix):
-        """"That covers paths in ... commands run with `sh`.\""""
-        project.zestfile("""
+        """ "That covers paths in ... commands run with `sh`.\""""
+        project.zestfile(
+            """
             from zest import sh
 
             def where():
                 sh("fake-tool pwd")
                 sh("fake-tool write made-here.txt hi")
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         r = project.zest(f"{prefix}where", cwd=cwd)
         assert r.ok, r
         (event,) = project.events("fake-tool")[:1]
@@ -161,14 +179,15 @@ class TestRelativeToTheZestfile:
 
 
 class TestPathsPassedToTasksAreAbsolute:
-    """"The paths Zest passes to a task, such as sources, outputs and dependency results, are
+    """ "The paths Zest passes to a task, such as sources, outputs and dependency results, are
     absolute, so a task can safely run commands in another directory with `sh(..., cwd=out)`." """
 
     @FROM
     def test_outputs_and_dependency_results_are_absolute(self, project, cwd, prefix):
-        """"The paths Zest passes to a task, such as sources, outputs and dependency results, are absolute\""""
+        """ "The paths Zest passes to a task, such as sources, outputs and dependency results, are absolute\""""
         project.write("proj/inputs/in.txt", "input\n")
-        project.zestfile("""
+        project.zestfile(
+            """
             from pathlib import Path
             from zest import needs, source, Out
             from zest_testing import record
@@ -186,7 +205,9 @@ class TestPathsPassedToTasksAreAbsolute:
                        result=str(name_file), result_absolute=name_file.is_absolute(),
                        src_absolute=all(Path(s).is_absolute() for s in srcs),
                        out_absolute=out.is_absolute())
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         r = project.zest(f"{prefix}consume", cwd=cwd)
         assert r.ok, r
         assert project.events("generate")[0]["out_absolute"]
@@ -196,8 +217,9 @@ class TestPathsPassedToTasksAreAbsolute:
 
     @FROM
     def test_sh_in_another_directory_can_use_the_paths(self, project, cwd, prefix):
-        """"so a task can safely run commands in another directory with `sh(..., cwd=out)`\""""
-        project.zestfile("""
+        """ "so a task can safely run commands in another directory with `sh(..., cwd=out)`\""""
+        project.zestfile(
+            """
             import json
             from pathlib import Path
             from zest import needs, sh, Out
@@ -213,7 +235,9 @@ class TestPathsPassedToTasksAreAbsolute:
                 arg = Path(json.loads(r.out)[0])
                 record("consume", exists=arg.exists(), text=arg.read_text())
                 sh(t"fake-tool pwd", cwd=out)
-        """, dir="proj")
+        """,
+            dir="proj",
+        )
         r = project.zest(f"{prefix}consume", cwd=cwd)
         assert r.ok, r
         (event,) = project.events("consume")
@@ -224,7 +248,7 @@ class TestPathsPassedToTasksAreAbsolute:
 
 
 class TestCommandLinePaths:
-    """"Paths given on the command line are relative to the directory you ran `zest` from, so
+    """ "Paths given on the command line are relative to the directory you ran `zest` from, so
     tab-completed paths work from anywhere." """
 
     TASK = """
@@ -236,7 +260,7 @@ class TestCommandLinePaths:
     """
 
     def test_relative_to_the_invoking_directory(self, project):
-        """"Paths given on the command line are relative to the directory you ran `zest` from\""""
+        """ "Paths given on the command line are relative to the directory you ran `zest` from\""""
         project.zestfile(self.TASK, dir="proj")
         project.write("proj/data.txt", "at the Zestfile\n")
         project.write("proj/sub/data.txt", "at the invoking directory\n")
@@ -247,7 +271,7 @@ class TestCommandLinePaths:
         assert same(event["path"], project.path("proj/sub/data.txt"))
 
     def test_from_outside_the_zestfiles_directory(self, project):
-        """"so tab-completed paths work from anywhere\""""
+        """ "so tab-completed paths work from anywhere\""""
         project.zestfile(self.TASK, dir="proj")
         project.write("proj/data.txt", "at the Zestfile\n")
         project.write("elsewhere/data.txt", "at the invoking directory\n")
@@ -257,7 +281,7 @@ class TestCommandLinePaths:
         assert event["text"] == "at the invoking directory\n"
 
     def test_the_task_sees_an_absolute_path(self, project):
-        """"The paths Zest passes to a task ... are absolute\""""
+        """ "The paths Zest passes to a task ... are absolute\""""
         # ASSUMPTION: a `Path` parameter given on the command line reaches the task as an absolute path.
         project.zestfile(self.TASK, dir="proj")
         project.write("proj/sub/data.txt", "x\n")
@@ -266,7 +290,7 @@ class TestCommandLinePaths:
         assert Path(project.events("show")[0]["path"]).is_absolute()
 
     def test_a_path_with_dot_dot(self, project):
-        """"Paths given on the command line are relative to the directory you ran `zest` from\""""
+        """ "Paths given on the command line are relative to the directory you ran `zest` from\""""
         project.zestfile(self.TASK, dir="proj")
         project.write("proj/sub/deeper/x.txt", "x\n")
         project.write("proj/sub/y.txt", "y\n")

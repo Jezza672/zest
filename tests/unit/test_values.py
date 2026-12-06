@@ -40,9 +40,7 @@ def requests(loaded, *names):
 def resolve(loaded, names, given=(), passthrough=(), cwd="/cwd", **kw):
     if isinstance(names, str):
         names = [names]
-    return values.resolve(
-        requests(loaded, *names), list(given), list(passthrough), cwd, **kw
-    )
+    return values.resolve(requests(loaded, *names), list(given), list(passthrough), cwd, **kw)
 
 
 def by_name(resolved):
@@ -116,10 +114,7 @@ def test_an_unknown_name_gets_a_suggestion(project):
     loaded = load(project, ZESTFILE)
     with pytest.raises(UsageError) as caught:
         resolve(loaded, "synth", [("widht", "1")])
-    assert (
-        str(caught.value)
-        == "nothing in this invocation takes `widht`. Did you mean `width`?"
-    )
+    assert str(caught.value) == "nothing in this invocation takes `widht`. Did you mean `width`?"
 
 
 def test_an_unknown_name_without_a_close_match_lists_what_can_be_set(project):
@@ -150,10 +145,7 @@ def test_a_bound_parameter_cant_be_set_and_has_the_bound_value(project):
     with pytest.raises(UsageError, match="fixed by `bind`"):
         resolve(loaded, "small", [("width", "16")])
     [run] = resolve(loaded, "small")
-    assert (
-        by_name(run)["width"].typed == 8
-        and by_name(run)["width"].origin == values.BOUND
-    )
+    assert by_name(run)["width"].typed == 8 and by_name(run)["width"].origin == values.BOUND
 
 
 def test_a_value_given_to_a_task_that_has_a_bound_parameter_still_reaches_the_others(
@@ -173,9 +165,7 @@ def test_bind_of_an_unknown_parameter_is_an_error(project):
 
 def test_a_missing_required_value_is_an_error_naming_it(project):
     loaded = load(project, ZESTFILE)
-    with pytest.raises(
-        UsageError, match="`sim` needs a value for `seed`. Pass it as `seed=<int>`"
-    ):
+    with pytest.raises(UsageError, match="`sim` needs a value for `seed`. Pass it as `seed=<int>`"):
         resolve(loaded, "sim")
 
 
@@ -321,9 +311,7 @@ def test_two_zestfiles_defining_a_parameter_differently_warn(project):
         warn=warned.append,
     )
     assert len(warned) == 1 and "width" in warned[0]
-    root_run, lib_run = values.resolve(
-        requests(root, "a") + requests(lib, "b"), [("width", "4")], [], "/cwd"
-    )
+    root_run, lib_run = values.resolve(requests(root, "a") + requests(lib, "b"), [("width", "4")], [], "/cwd")
     assert by_name(root_run)["width"].typed == 4
     assert by_name(lib_run)["width"].typed == "4"
 
@@ -333,9 +321,7 @@ def test_the_same_definition_in_two_zestfiles_doesnt_warn(project):
     root = load(project, text)
     lib = load(project, text.replace("def a", "def b"), "lib")
     warned = []
-    values.resolve(
-        requests(root, "a") + requests(lib, "b"), [], [], "/cwd", warn=warned.append
-    )
+    values.resolve(requests(root, "a") + requests(lib, "b"), [], [], "/cwd", warn=warned.append)
     assert warned == []
 
 
@@ -345,22 +331,14 @@ def test_the_same_definition_in_two_zestfiles_doesnt_warn(project):
 def test_lowering_records_roles_defaults_and_flags(project):
     loaded = load(project, ZESTFILE)
     slots = {p.name: p for p in lower.lower(loaded)["synth"].params}
-    assert (
-        slots["width"].role == ir.VALUE
-        and slots["width"].default.text == "32"
-        and slots["width"].settable
-    )
+    assert slots["width"].role == ir.VALUE and slots["width"].default.text == "32" and slots["width"].settable
     assert slots["jobs"].keyed is False
     assert slots["d"].role == ir.NEEDS and not slots["d"].settable
     assert slots["out"].role == ir.OUT and not slots["out"].settable
     assert slots["top"].shared and slots["top"].type_ref.endswith("::top")
     assert lower.lower(loaded)["sim"].params[-1].role == ir.ARGS
     small = {p.name: p for p in lower.lower(loaded)["small"].params}
-    assert (
-        small["width"].fixed
-        and not small["width"].settable
-        and small["width"].default.text == "8"
-    )
+    assert small["width"].fixed and not small["width"].settable and small["width"].default.text == "8"
 
 
 def test_an_alias_is_a_task_of_its_own_whose_runs_are_runs_of_the_original(project):
@@ -388,9 +366,7 @@ def test_the_location_ignores_unkeyed_values_and_follows_the_others(project):
     base = location(loaded, "synth")
     assert location(loaded, "synth", [("jobs", "64")]) == base
     assert location(loaded, "synth", [("width", "16")]) != base
-    assert base.startswith(
-        (str(project.resolve()) + "/zest-out/synth/", str(project) + "/zest-out/synth/")
-    )
+    assert base.startswith((str(project.resolve()) + "/zest-out/synth/", str(project) + "/zest-out/synth/"))
 
 
 def test_an_alias_shares_the_directory_of_the_original_with_the_same_values(project):
@@ -428,17 +404,13 @@ def test_help_rows_show_required_and_bound_values(project):
     [run] = resolve(loaded, "sim", allow_missing=True)
     assert {r.name: r.status for r in values.help_rows(run)}["seed"] == "required"
     [small] = resolve(loaded, "small")
-    assert {r.name: r.status for r in values.help_rows(small)}[
-        "width"
-    ] == "fixed by bind: 8"
+    assert {r.name: r.status for r in values.help_rows(small)}["width"] == "fixed by bind: 8"
 
 
 def test_shared_rows_list_the_definitions_with_their_defaults(project):
     loaded = load(project, ZESTFILE)
     rows = {r.name: r for r in values.shared_rows(loaded)}
-    assert rows["top"] == values.Row(
-        "top", "soc|alu|fpu|… (5)", "Top-level module.", "default soc"
-    )
+    assert rows["top"] == values.Row("top", "soc|alu|fpu|… (5)", "Top-level module.", "default soc")
     assert rows["board"].shown == "small|large"
 
 
@@ -470,9 +442,7 @@ def test_a_difference_in_either_type_warns(project, argument, returned, default)
         "lib",
     )
     warned = []
-    values.resolve(
-        requests(root, "a") + requests(lib, "b"), [], [], "/cwd", warn=warned.append
-    )
+    values.resolve(requests(root, "a") + requests(lib, "b"), [], [], "/cwd", warn=warned.append)
     assert len(warned) == 1 and "width" in warned[0]
 
 
@@ -482,9 +452,7 @@ def test_the_directory_of_a_template_ignores_unkeyed_values(project):
         "from zest import Out, Unkeyed\n"
         "def t(seed: int = 1, jobs: Unkeyed[int] = 8, *, out: Out = 'x/{hash}/'): pass\n",
     )
-    assert location(loaded, "t", [("jobs", "4")]) == location(
-        loaded, "t", [("jobs", "64")]
-    )
+    assert location(loaded, "t", [("jobs", "4")]) == location(loaded, "t", [("jobs", "64")])
     assert location(loaded, "t", [("seed", "2")]) != location(loaded, "t")
 
 
@@ -504,9 +472,7 @@ def test_a_bound_value_with_no_encoding_is_an_error_naming_the_parameter(project
 
 def test_a_value_fixed_by_a_link_with_no_encoding_is_an_error(project):
     loaded = load(project, "def show(cfg=None): pass\n")
-    request = values.Request(
-        lower.lower(loaded)["show"], loaded, loaded.tasks["show"], {"cfg": Opaque(1)}
-    )
+    request = values.Request(lower.lower(loaded)["show"], loaded, loaded.tasks["show"], {"cfg": Opaque(1)})
     with pytest.raises(UsageError, match=r"`cfg` of `show`.*@parameter"):
         values.resolve([request], [], [], "/cwd")
 

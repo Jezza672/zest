@@ -17,17 +17,13 @@ def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
     for tid in dict.fromkeys(run.task for run in graph.runs.values()):
         spec = specs[tid]
         for link in spec.links:
-            targets = (
-                [t for _, t in link.choose.branches] if link.choose else [link.target]
-            )
+            targets = [t for _, t in link.choose.branches] if link.choose else [link.target]
             names = [name for name, _ in link.fixed] + [e.param for e in link.each]
             for target in targets:
                 taken = {s.name for s in specs[target].params if s.role == VALUE}
                 for name in names:
                     if name not in taken:
                         errors.append(
-                            CheckError(
-                                f"`{spec.name}` fixes `{name}`, which `{specs[target].name}` doesn't take"
-                            )
+                            CheckError(f"`{spec.name}` fixes `{name}`, which `{specs[target].name}` doesn't take")
                         )
     return errors

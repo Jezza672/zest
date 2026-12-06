@@ -40,9 +40,7 @@ class Hooks(Protocol):
         """The work item for a run whose dependencies have finished."""
         ...
 
-    def fan_out(
-        self, node: Deferred, results: Mapping[RunId, ResultEnvelope]
-    ) -> dict[str, list[Encoded]]:
+    def fan_out(self, node: Deferred, results: Mapping[RunId, ResultEnvelope]) -> dict[str, list[Encoded]]:
         """The values of each awaited parameter of a deferred node, from its producers' results.
 
         Raises:
@@ -83,9 +81,7 @@ class Scheduler:
         self._results: dict[RunId, ResultEnvelope] = {}
         self._cause: dict[RunId, RunId] = {}
         self._needs: dict[str, set[str]] = {}  # run or node -> what it still waits for
-        self._waiters: dict[
-            str, list[str]
-        ] = {}  # run or node -> the runs and nodes waiting for it
+        self._waiters: dict[str, list[str]] = {}  # run or node -> the runs and nodes waiting for it
         self._nodes: dict[str, Deferred] = {}
         self._rank: dict[RunId, int] = {}
         self._ready: list[tuple[int, RunId]] = []
@@ -98,11 +94,7 @@ class Scheduler:
         self._add(list(self.graph.order))
         try:
             while True:
-                while (
-                    self._ready
-                    and len(self._running) < self.max_running
-                    and self._may_start()
-                ):
+                while self._ready and len(self._running) < self.max_running and self._may_start():
                     rid = heapq.heappop(self._ready)[1]
                     if self._status[rid] == PENDING:
                         self._start(rid)
@@ -223,9 +215,7 @@ class Scheduler:
     def _start(self, rid: RunId) -> None:
         run = self.graph.runs[rid]
         spec = self.specs[run.task]
-        facts = decide.Facts(
-            phase=decide.EXECUTE, kind=spec.kind, flags=spec.flags, pending=None
-        )
+        facts = decide.Facts(phase=decide.EXECUTE, kind=spec.kind, flags=spec.flags, pending=None)
         outcome = decide.decide(facts).outcome
         assert outcome in (decide.RUN, decide.EVALUATE), (
             "a run that is decided just before it starts has no pending input"
@@ -244,9 +234,7 @@ class Scheduler:
             envelope = ResultEnvelope(
                 run=item.run,
                 status=protocol.FAILED,
-                error=ErrorInfo(
-                    "WorkerDied", died_message(end.status, end.detail), "", True
-                ),
+                error=ErrorInfo("WorkerDied", died_message(end.status, end.detail), "", True),
             )
         self._results[rid] = envelope
         if envelope.status == protocol.OK:
@@ -259,9 +247,7 @@ class Scheduler:
         else:
             self._status[rid] = FAILED
             self._failed = True
-            self.hooks.failed(
-                rid, envelope.error or ErrorInfo("Failed", "the task failed", "", True)
-            )
+            self.hooks.failed(rid, envelope.error or ErrorInfo("Failed", "the task failed", "", True))
             self._stop_dependants(rid, rid)
 
 

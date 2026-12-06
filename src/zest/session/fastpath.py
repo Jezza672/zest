@@ -5,11 +5,7 @@ from zest.core.ir import TaskSpec
 
 def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str]]:
     """(name, one-line description) for each task, in the order the Zestfile defines them."""
-    return [
-        (name, spec.summary)
-        for name, spec in specs.items()
-        if show_all or not spec.hidden
-    ]
+    return [(name, spec.summary) for name, spec in specs.items() if show_all or not spec.hidden]
 
 
 def shared_parameters(inv) -> list[tuple[str, str, str, str]]:
@@ -17,9 +13,7 @@ def shared_parameters(inv) -> list[tuple[str, str, str, str]]:
     from zest.frontend import values
 
     loaded = inv.nearest_loaded()
-    return (
-        [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
-    )
+    return [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
 
 
 class TaskHelp:
@@ -51,9 +45,7 @@ def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp
         for row in values.help_rows(resolved[i]):
             if row.name not in merged:
                 merged[row.name] = (row, [] if i == index else [owner])
-            elif (
-                i != index and merged[row.name][1] and owner not in merged[row.name][1]
-            ):
+            elif i != index and merged[row.name][1] and owner not in merged[row.name][1]:
                 merged[row.name][1].append(owner)
     rows = [
         (

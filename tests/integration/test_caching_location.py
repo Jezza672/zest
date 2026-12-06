@@ -32,7 +32,7 @@ def _build_twice(project, cwd=None) -> None:
 
 
 class TestProjectRoot:
-    """"Each project has its own cache, in `.zest/` at the project root. The project root is the nearest
+    """ "Each project has its own cache, in `.zest/` at the project root. The project root is the nearest
     directory that contains a `pyproject.toml`, looking from the Zestfile's own directory upwards. If
     there isn't one, it is the root of the git repository, and failing that, the Zestfile's own
     directory." """
@@ -74,7 +74,7 @@ class TestProjectRoot:
         assert project.path("hw/blocks/.zest").is_dir()
 
     def test_included_zestfiles_use_the_invoked_projects_cache(self, project):
-        """"Tasks from included Zestfiles use the cache of the project you ran `zest` in." """
+        """ "Tasks from included Zestfiles use the cache of the project you ran `zest` in." """
         project.write("pyproject.toml", PYPROJECT)
         project.write("lib/pyproject.toml", PYPROJECT)
         project.zestfile("""
@@ -91,7 +91,7 @@ class TestProjectRoot:
 
 
 class TestCacheDirectoryContents:
-    """"Zest puts a `.gitignore` inside `.zest/`, so the cache isn't committed. It also marks the folder
+    """ "Zest puts a `.gitignore` inside `.zest/`, so the cache isn't committed. It also marks the folder
     so that backup tools skip it, with a `CACHEDIR.TAG` file" """
 
     def test_gitignore_and_cachedir_tag(self, project):
@@ -106,14 +106,15 @@ class TestCacheDirectoryContents:
         project.write("pyproject.toml", PYPROJECT)
         project.zestfile(BUILD)
         assert project.zest("build").ok
-        status = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=project.root,
-                                capture_output=True, text=True, check=True)
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "-uall"], cwd=project.root, capture_output=True, text=True, check=True
+        )
         assert "Zestfile.py" in status.stdout, "git status must have shown the untracked files"
         assert ".zest" not in status.stdout
 
 
 class TestClearingAndMoving:
-    """"Deleting `.zest/` clears the cache, including the run history that `--why` and `--log` use. Your
+    """ "Deleting `.zest/` clears the cache, including the run history that `--why` and `--log` use. Your
     outputs in `zest-out/` are untouched." and "Cache entries belong to a task's full path. Outputs can
     contain absolute paths, so a project that is moved or copied starts with an empty cache, and two
     checkouts of a project don't share results." """
@@ -172,12 +173,13 @@ class TestClearingAndMoving:
 
 
 class TestSharedByInvocations:
-    """"Several `zest` invocations can share the cache at once, including jobs on a compute farm. If
+    """ "Several `zest` invocations can share the cache at once, including jobs on a compute farm. If
     another invocation finishes a task first, it is restored instead of run again." """
 
     def test_task_finished_by_another_running_invocation_is_restored(self, project):
         project.write("pyproject.toml", PYPROJECT)
-        project.zestfile("""
+        project.zestfile(
+            """
             from pathlib import Path
             from zest import Out, needs
             from zest_testing import record, wait_for_file
@@ -192,7 +194,8 @@ class TestSharedByInvocations:
             def slow(q=needs(quick)):
                 record("slow.started")
                 wait_for_file(RELEASE)
-        """.replace("@ROOT@", str(project.root)))
+        """.replace("@ROOT@", str(project.root))
+        )
         first = project.start("slow")
         try:
             project.wait_for_event("slow.started")

@@ -58,19 +58,13 @@ def test_parameters_roles_defaults_and_unkeyed(project):
         """,
     )
     s = slots(specs["t"])
-    assert (
-        s["top"].role == ir.VALUE
-        and s["top"].default is None
-        and s["top"].type_ref == "str"
-    )
+    assert s["top"].role == ir.VALUE and s["top"].default is None and s["top"].type_ref == "str"
     assert s["width"].default.text == "32" and s["width"].type_ref == "int"
     assert s["jobs"].keyed is False and s["jobs"].type_ref == "int"
     assert s["srcs"].role == ir.NEEDS and not s["srcs"].settable
     assert s["args"].role == ir.ARGS and not s["args"].settable
     assert s["out"].role == ir.OUT and s["tmp"].role == ir.SCRATCH
-    assert s["recipe"].default.text == str(
-        project / "flows" / "x.cfg"
-    )  # against the Zestfile's directory
+    assert s["recipe"].default.text == str(project / "flows" / "x.cfg")  # against the Zestfile's directory
     assert [p.name for p in specs["t"].params][:3] == ["top", "width", "jobs"]
 
 
@@ -90,18 +84,12 @@ def test_links_fixed_values_each_and_decorator_form(project):
             pass
         """,
     )
-    assert [(l.param, l.target) for l in specs["build"].links] == [
-        (None, specs["gen"].id)
-    ]
+    assert [(l.param, l.target) for l in specs["build"].links] == [(None, specs["gen"].id)]
     a, b = specs["regress"].links
     assert a.param == "a" and a.target == specs["sim"].id
     assert [(n, e.text) for n, e in a.fixed] == [("width", "8")]
     [each] = a.each
-    assert (
-        each.param == "seed"
-        and each.kind == ir.EACH_LIST
-        and [e.text for e in each.values] == ["0", "1", "2"]
-    )
+    assert each.param == "seed" and each.kind == ir.EACH_LIST and [e.text for e in each.values] == ["0", "1", "2"]
     assert [(n, e.text) for n, e in b.fixed] == [("seed", "5")] and b.each == ()
 
 
@@ -132,9 +120,7 @@ def test_each_over_a_task_and_over_a_function(project):
     assert ea.kind == ir.EACH_TASK and ea.target == specs["props"].id
     [eb] = specs["b"].links[0].each
     assert eb.kind == ir.EACH_CALLBACK and eb.args == ("n",)
-    assert (
-        "n" in slots(specs["b"]) and slots(specs["b"])["n"].default is None
-    )  # `n` becomes a parameter
+    assert "n" in slots(specs["b"]) and slots(specs["b"])["n"].default is None  # `n` becomes a parameter
     three = cb.values.encode(3)
     assert [e.text for e in cb.each(eb.callback, (("n", three),))] == ["0", "1", "2"]
 
@@ -162,11 +148,7 @@ def test_a_self_sweep_is_a_slot_with_a_sweep_and_no_default(project):
         """,
     )
     seed = slots(specs["sim"])["seed"]
-    assert (
-        seed.default is None
-        and seed.sweep.kind == ir.EACH_LIST
-        and len(seed.sweep.values) == 4
-    )
+    assert seed.default is None and seed.sweep.kind == ir.EACH_LIST and len(seed.sweep.values) == 4
 
 
 def test_choose_adds_a_parameter_with_the_choices(project):
@@ -185,12 +167,8 @@ def test_choose_adds_a_parameter_with_the_choices(project):
         "asic",
     ]
     target = slots(specs["flow"])["target"]
-    assert (
-        target.default.text == "fpga" and target.type_ref == "Literal['fpga', 'asic']"
-    )
-    assert cb.convert(specs["flow"].id, "target", "fpag").message.endswith(
-        "Did you mean `fpga`?"
-    )
+    assert target.default.text == "fpga" and target.type_ref == "Literal['fpga', 'asic']"
+    assert cb.convert(specs["flow"].id, "target", "fpag").message.endswith("Did you mean `fpga`?")
 
 
 def test_needs_must_name_a_task_of_the_zestfile(project):
@@ -199,14 +177,8 @@ def test_needs_must_name_a_task_of_the_zestfile(project):
 
 
 def test_a_source_is_hidden_and_always_evaluated(project):
-    _, specs, _ = lowered(
-        project, "from zest import source\n@source\ndef s(): return 1\n"
-    )
-    assert (
-        specs["s"].kind == ir.SOURCE
-        and specs["s"].hidden
-        and specs["s"].flags & ir.ALWAYS
-    )
+    _, specs, _ = lowered(project, "from zest import source\n@source\ndef s(): return 1\n")
+    assert specs["s"].kind == ir.SOURCE and specs["s"].hidden and specs["s"].flags & ir.ALWAYS
 
 
 def test_cached_with_and_without_arguments(project):
@@ -481,8 +453,6 @@ def test_result_values_reports_unreadable_bytes_and_unencodable_values():
     cb = Callbacks()
     unreadable = cb.result_values(b"not a pickle")
     unencodable = cb.result_values(pickle.dumps([object]))
-    assert (
-        isinstance(unreadable, Error) and "can't read the result" in unreadable.message
-    )
+    assert isinstance(unreadable, Error) and "can't read the result" in unreadable.message
     assert isinstance(unencodable, Error) and "can't be used" in unencodable.message
     assert isinstance(cb.result_values(None), Error)

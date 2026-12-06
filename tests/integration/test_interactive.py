@@ -20,7 +20,7 @@ SYNTH = """
 
 
 class TestMarkingTasks:
-    """"Mark a task that is always interactive with `@interactive`. If a task has both a batch mode
+    """ "Mark a task that is always interactive with `@interactive`. If a task has both a batch mode
     and an interactive mode, give it an `Interactive` parameter" """
 
     def test_interactive_decorator_runs_the_task(self, project):
@@ -39,7 +39,7 @@ class TestMarkingTasks:
         assert project.count("ui") == 1
 
     def test_interactive_parameter_batch_mode(self, project):
-        """"`zest synth` runs the batch mode" """
+        """ "`zest synth` runs the batch mode" """
         project.zestfile(SYNTH)
         r = project.zest_tty("synth")
         assert r.ok, r
@@ -47,7 +47,7 @@ class TestMarkingTasks:
         assert (project.out_dir("synth") / "netlist.v").read_text() == "batch-soc"
 
     def test_interactive_parameter_interactive_mode(self, project):
-        """"`zest synth gui=true` opens the UI." """
+        """ "`zest synth gui=true` opens the UI." """
         project.zestfile(SYNTH)
         r = project.zest_tty("synth", "gui=true")
         assert r.ok, r
@@ -56,10 +56,10 @@ class TestMarkingTasks:
 
 
 class TestNeverCached:
-    """"An interactive run: isn't cached or restored;" """
+    """ "An interactive run: isn't cached or restored;" """
 
     def test_batch_mode_is_cached_as_usual(self, project):
-        """"`zest synth` runs the batch mode, which is cached as usual." """
+        """ "`zest synth` runs the batch mode, which is cached as usual." """
         project.zestfile(SYNTH)
         assert project.zest_tty("synth").ok
         r = project.zest_tty("synth")
@@ -109,7 +109,7 @@ class TestNeverCached:
 
 
 class TestTerminalToItself:
-    """"has the terminal to itself. It starts once its dependencies are done. Other tasks keep running,
+    """ "has the terminal to itself. It starts once its dependencies are done. Other tasks keep running,
     but their output and the status line are held back until it finishes;" """
 
     def test_task_and_its_tools_are_attached_to_the_terminal(self, project):
@@ -189,7 +189,7 @@ class TestTerminalToItself:
 
 
 class TestWithoutATerminal:
-    """"An interactive run doesn't need a terminal. A tool's UI opens in its own window, so you can
+    """ "An interactive run doesn't need a terminal. A tool's UI opens in its own window, so you can
     start one from an editor. A tool that reads typed input gets none." """
 
     def test_runs_without_a_terminal(self, project):
@@ -227,7 +227,7 @@ class TestWithoutATerminal:
 
 
 class TestOwnOutputDirectory:
-    """"gets its own output directory, because `gui=true` is one of its parameter values, so it doesn't
+    """ "gets its own output directory, because `gui=true` is one of its parameter values, so it doesn't
     overwrite the batch result;" """
 
     def test_directories_differ_and_the_name_is_a_hash(self, project):
@@ -274,7 +274,7 @@ DOWNSTREAM = """
 
 
 class TestDownstreamIsNotCached:
-    """"stops caching downstream of it. In that invocation, every task that depends on the interactive
+    """ "stops caching downstream of it. In that invocation, every task that depends on the interactive
     run runs, and its results aren't stored, because Zest can't know what the person changed." """
 
     def test_dependants_run_every_time(self, project):
@@ -294,13 +294,16 @@ class TestDownstreamIsNotCached:
         assert not any("report" in l and "restored" in l for l in r.out.splitlines()), r.out
 
     def test_transitive_dependants_run_too(self, project):
-        """"every task that depends on the interactive run runs" - including through another task."""
-        project.zestfile(DOWNSTREAM + """
+        """ "every task that depends on the interactive run runs" - including through another task."""
+        project.zestfile(
+            DOWNSTREAM
+            + """
     def final(r=needs(report), *, out: Out) -> Path:
         record("final")
         (out / "final.txt").write_text("final")
         return out / "final.txt"
-""")
+"""
+        )
         assert project.zest_tty("final").ok
         r = project.zest_tty("final")
         assert r.ok, r
@@ -316,25 +319,31 @@ class TestDownstreamIsNotCached:
         assert project.count("control") == 1
 
     def test_dependants_of_the_interactive_parameter_run_every_time(self, project):
-        project.zestfile(SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh") + """
+        project.zestfile(
+            SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh")
+            + """
     def pack(netlist: Path = needs(synth), *, out: Out) -> Path:
         record("pack")
         (out / "pack.txt").write_text(netlist.read_text())
         return out / "pack.txt"
-""")
+"""
+        )
         assert project.zest_tty("pack", "gui=true").ok
         assert project.zest_tty("pack", "gui=true").ok
         assert project.count("pack") == 2
 
     def test_results_are_not_stored_for_a_later_invocation(self, project):
-        """"its results aren't stored" - a batch run afterwards doesn't pick up the results of the
+        """ "its results aren't stored" - a batch run afterwards doesn't pick up the results of the
         interactive invocation."""
-        project.zestfile(SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh") + """
+        project.zestfile(
+            SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh")
+            + """
     def pack(netlist: Path = needs(synth), *, out: Out) -> Path:
         record("pack", gui=netlist.read_text())
         (out / "pack.txt").write_text(netlist.read_text())
         return out / "pack.txt"
-""")
+"""
+        )
         assert project.zest_tty("pack", "gui=true").ok
         assert project.zest_tty("pack").ok
         assert [e["gui"] for e in project.events("pack")] == ["gui-soc", "batch-soc"]
@@ -342,7 +351,7 @@ class TestDownstreamIsNotCached:
 
 
 class TestDependenciesAreRestored:
-    """"The interactive run's own dependencies are restored from the cache as usual, so the UI opens
+    """ "The interactive run's own dependencies are restored from the cache as usual, so the UI opens
     quickly with the same inputs a batch run would use." """
 
     ZESTFILE = """
@@ -376,18 +385,21 @@ class TestDependenciesAreRestored:
         assert any("gen" in l and "restored" in l for l in r.out.splitlines()), r.out
 
     def test_dependency_already_built_by_a_batch_run_is_reused(self, project):
-        """"the same inputs a batch run would use" """
+        """ "the same inputs a batch run would use" """
         project.zestfile(self.ZESTFILE)
         assert project.zest_tty("gen").ok
         assert project.zest_tty("ui").ok
         assert project.count("gen") == 1
 
     def test_parameterised_dependency_is_restored(self, project):
-        project.zestfile(SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh") + """
+        project.zestfile(
+            SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh")
+            + """
     @interactive
     def view(netlist: Path = needs(synth, gui=False)):
         record("view", data=netlist.read_text())
-""")
+"""
+        )
         assert project.zest_tty("synth").ok
         r = project.zest_tty("view")
         assert r.ok, r
@@ -396,7 +408,7 @@ class TestDependenciesAreRestored:
 
 
 class TestSessionChangesReachBatchRuns:
-    """"Interactive work gets back into the cached flow through the source tree. If a session changes
+    """ "Interactive work gets back into the cached flow through the source tree. If a session changes
     a file that a batch task uses as an input, the next batch run picks up the change like any other
     edit." """
 
@@ -438,7 +450,7 @@ class TestSessionChangesReachBatchRuns:
 
 
 class TestInteractiveVersusPlainBool:
-    """"Use `Interactive` rather than a plain `bool`. With a `bool`, the second `zest synth gui=true`
+    """ "Use `Interactive` rather than a plain `bool`. With a `bool`, the second `zest synth gui=true`
     would restore the first session's result instead of opening the UI." """
 
     def test_plain_bool_restores_the_second_run(self, project):

@@ -126,9 +126,7 @@ class ValueTable:
             from zest.frontend import values
 
             slot, directory = self._defaults[key]
-            self._python[key] = values.finish(
-                slot, slot.default, directory, self._cache
-            )[0]
+            self._python[key] = values.finish(slot, slot.default, directory, self._cache)[0]
         return self._python[key]
 
 
@@ -143,9 +141,7 @@ class Callbacks:
         # relative paths on the command line start here
         self.cwd = cwd if cwd is not None else os.getcwd()
         self.tasks: dict[TaskId, tuple[LoadedZestfile, TaskDecl]] = {}
-        self.functions: dict[
-            str, tuple[object, str]
-        ] = {}  # callback id -> (function, its Zestfile's directory)
+        self.functions: dict[str, tuple[object, str]] = {}  # callback id -> (function, its Zestfile's directory)
         self.slots: dict[TaskId, dict[str, Slot]] = {}  # task key -> its parameters
         self._cache: dict = {}
 
@@ -178,14 +174,9 @@ class Callbacks:
 
         _, decl = self.tasks[task]
         slot = next(s for s in self.slots[task].values() if s.role == ir.ARGS)
-        return [
-            values.convert_argument(slot, t, self.cwd, decl.name, self._cache)
-            for t in texts
-        ]
+        return [values.convert_argument(slot, t, self.cwd, decl.name, self._cache) for t in texts]
 
-    def each(
-        self, callback: str, assignment: tuple[tuple[str, Encoded], ...]
-    ) -> list[Encoded] | Error:
+    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | Error:
         """The values an `each` function gives for the parameter values `assignment`, or an `Error`."""
         fn, directory = self.functions[callback]
         try:
@@ -198,9 +189,7 @@ class Callbacks:
                 result = list(fn(**kwargs))  # ty: ignore[not-callable]
             return [self.values.encode(v) for v in result]
         except Exception as e:  # noqa: BLE001 -- the user's function may fail with anything
-            return Error(
-                f"the function given to `each` failed: {type(e).__name__}: {e}"
-            )
+            return Error(f"the function given to `each` failed: {type(e).__name__}: {e}")
 
     def result_values(self, pickled: bytes | None) -> list[Encoded] | Error:
         """The values in a task's pickled result, which `each` sweeps over."""
@@ -209,21 +198,12 @@ class Callbacks:
         try:
             result = pickle.loads(pickled) if pickled is not None else None
         except Exception as e:  # noqa: BLE001 -- unpickling can fail in many ways
+            return Error(f"can't read the result of the task given to `each`: {type(e).__name__}: {e}")
+        if result is None or isinstance(result, (str, bytes)) or not hasattr(result, "__iter__"):
             return Error(
-                f"can't read the result of the task given to `each`: {type(e).__name__}: {e}"
-            )
-        if (
-            result is None
-            or isinstance(result, (str, bytes))
-            or not hasattr(result, "__iter__")
-        ):
-            return Error(
-                "the result of the task given to `each` isn't a list of values "
-                f"(it is {type(result).__name__})"
+                f"the result of the task given to `each` isn't a list of values (it is {type(result).__name__})"
             )
         try:
             return [self.values.encode(v) for v in result]
         except NotEncodable as e:
-            return Error(
-                f"the result of the task given to `each` has a value that can't be used: {e}"
-            )
+            return Error(f"the result of the task given to `each` has a value that can't be used: {e}")

@@ -64,10 +64,7 @@ def task_help(
         parts.append(rest.strip("\n"))
     parts.extend(_rows(parameters or []))
     if needs:
-        chain = [
-            f"{name} \u2190 {', '.join(below)}" if below else name
-            for name, below in needs
-        ]
+        chain = [f"{name} \u2190 {', '.join(below)}" if below else name for name, below in needs]
         parts.append("  needs: " + "; ".join(chain))
     for name_ in passthrough or []:
         parts.append(f"  {name_}: the arguments after `--`")
@@ -81,14 +78,10 @@ def plan(rows: list[tuple[str, str, str, str]]) -> str:
 
     A task with several runs, or a fan-out that waits for a result, shows its count after its name.
     """
-    labels = [
-        f"{name} \u00d7 {count}" if count != "1" else name for name, count, _, _ in rows
-    ]
+    labels = [f"{name} \u00d7 {count}" if count != "1" else name for name, count, _, _ in rows]
     width = max((len(label) for label in labels), default=0)
     outcome_width = max((len(outcome) for _, _, outcome, _ in rows), default=0)
     lines = []
     for label, (_, _, outcome, reason) in zip(labels, rows, strict=True):
-        lines.append(
-            f"  {label.ljust(width)}  {outcome.ljust(outcome_width)}  {reason}".rstrip()
-        )
+        lines.append(f"  {label.ljust(width)}  {outcome.ljust(outcome_width)}  {reason}".rstrip())
     return "\n".join(lines) + "\n"

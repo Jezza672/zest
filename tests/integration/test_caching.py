@@ -50,7 +50,7 @@ BUILD = """
 
 
 class TestCodeChanges:
-    """"A cached task reruns only when one of these changes:
+    """ "A cached task reruns only when one of these changes:
     - **Its code.** This is the function's body (ignoring comments, docstrings and formatting) and
     the Zestfile helpers it calls." """
 
@@ -60,14 +60,14 @@ class TestCodeChanges:
         assert project.count("build") == 1
 
     def test_unchanged_code_does_not_rerun(self, project):
-        """"A cached task reruns only when one of these changes" """
+        """ "A cached task reruns only when one of these changes" """
         self._first(project)
         r = project.zest("build")
         assert r.ok, r
         assert project.count("build") == 1
 
     def test_body_edit_reruns(self, project):
-        """"This is the function's body" """
+        """ "This is the function's body" """
         self._first(project)
         _zf(project, _swap(BUILD, '"one"', '"two"'))
         r = project.zest("build")
@@ -76,7 +76,7 @@ class TestCodeChanges:
         assert (project.out_dir("build") / "result.txt").read_text() == "two"
 
     def test_comment_edit_does_not_rerun(self, project):
-        """"(ignoring comments, docstrings and formatting)" - comments."""
+        """ "(ignoring comments, docstrings and formatting)" - comments."""
         self._first(project)
         _zf(project, _swap(BUILD, "# first comment", "# a quite different comment\n        # and another"))
         r = project.zest("build")
@@ -84,22 +84,22 @@ class TestCodeChanges:
         assert project.count("build") == 1
 
     def test_adding_a_docstring_does_not_rerun(self, project):
-        """"(ignoring comments, docstrings and formatting)" - adding a docstring."""
+        """ "(ignoring comments, docstrings and formatting)" - adding a docstring."""
         self._first(project)
-        _zf(project, _swap(BUILD, "record(\"build\")", "\"\"\"Build it.\"\"\"\n        record(\"build\")"))
+        _zf(project, _swap(BUILD, 'record("build")', '"""Build it."""\n        record("build")'))
         assert project.zest("build").ok
         assert project.count("build") == 1
 
     def test_editing_a_docstring_does_not_rerun(self, project):
-        """"(ignoring comments, docstrings and formatting)" - changing a docstring."""
-        with_doc = _swap(BUILD, "record(\"build\")", "\"\"\"Build it.\"\"\"\n        record(\"build\")")
+        """ "(ignoring comments, docstrings and formatting)" - changing a docstring."""
+        with_doc = _swap(BUILD, 'record("build")', '"""Build it."""\n        record("build")')
         self._first(project, with_doc)
         _zf(project, _swap(with_doc, "Build it.", "Build it, slowly and carefully."))
         assert project.zest("build").ok
         assert project.count("build") == 1
 
     def test_formatting_does_not_rerun(self, project):
-        """"(ignoring comments, docstrings and formatting)" - formatting."""
+        """ "(ignoring comments, docstrings and formatting)" - formatting."""
         self._first(project)
         reformatted = _swap(BUILD, 'path.write_text("one")', 'path.write_text(  "one"  )\n\n\n')
         reformatted = _swap(reformatted, 'path = out / "result.txt"', 'path = (out /\n            "result.txt")')
@@ -127,7 +127,7 @@ class TestCodeChanges:
     """
 
     def test_editing_a_helper_it_calls_reruns(self, project):
-        """"and the Zestfile helpers it calls." """
+        """ "and the Zestfile helpers it calls." """
         self._first(project, self.HELPER)
         _zf(project, _swap(self.HELPER, 'return "one"', 'return "two"'))
         r = project.zest("build")
@@ -136,15 +136,15 @@ class TestCodeChanges:
         assert (project.out_dir("build") / "result.txt").read_text() == "two"
 
     def test_editing_a_helper_comment_does_not_rerun(self, project):
-        """"(ignoring comments, docstrings and formatting) and the Zestfile helpers it calls." """
+        """ "(ignoring comments, docstrings and formatting) and the Zestfile helpers it calls." """
         self._first(project, self.HELPER)
         _zf(project, _swap(self.HELPER, "# helper comment", "# changed helper comment"))
         assert project.zest("build").ok
         assert project.count("build") == 1
 
     def test_editing_an_unrelated_helper_does_not_rerun(self, project):
-        """"the Zestfile helpers it calls" - only the ones it calls."""
-        source = self.HELPER + '\n    def _unrelated():\n        return 1\n'
+        """ "the Zestfile helpers it calls" - only the ones it calls."""
+        source = self.HELPER + "\n    def _unrelated():\n        return 1\n"
         self._first(project, source)
         _zf(project, _swap(source, "return 1", "return 2"))
         assert project.zest("build").ok
@@ -152,7 +152,7 @@ class TestCodeChanges:
 
 
 class TestVersionNumber:
-    """"Zest can't track every piece of Python a task might reach, so a task can also be given a
+    """ "Zest can't track every piece of Python a task might reach, so a task can also be given a
     version number, and changing it forces a rerun: `@cached(version=2)`." """
 
     SOURCE = """
@@ -193,7 +193,7 @@ class TestVersionNumber:
 
 
 class TestParameterValues:
-    """"- **Its parameter values**, except for `Unkeyed` ones (see [Parameters that don't affect
+    """ "- **Its parameter values**, except for `Unkeyed` ones (see [Parameters that don't affect
     results](#parameters-that-dont-affect-results))." """
 
     SOURCE = """
@@ -237,7 +237,7 @@ class TestParameterValues:
         assert project.count("build") == 2
 
     def test_unkeyed_value_change_does_not_rerun(self, project):
-        """"except for `Unkeyed` ones" """
+        """ "except for `Unkeyed` ones" """
         _zf(project, self.SOURCE)
         assert project.zest("build", "jobs=1").ok
         r = project.zest("build", "jobs=4")
@@ -246,7 +246,7 @@ class TestParameterValues:
 
 
 class TestPathContent:
-    """"- **The content of any `Path` it receives**, whether from a parameter, a source or a
+    """ "- **The content of any `Path` it receives**, whether from a parameter, a source or a
     dependency." and "Zest treats a `Path` as "the content of this file is an input". A `str` is just
     a string, even if it happens to look like a path." """
 
@@ -269,7 +269,7 @@ class TestPathContent:
         assert project.count("build") == 1
 
     def test_path_parameter_content_change_reruns(self, project):
-        """"The content of any `Path` it receives, whether from a parameter" """
+        """ "The content of any `Path` it receives, whether from a parameter" """
         self._setup(project)
         project.write("cfg.txt", "two\n")
         r = project.zest("build")
@@ -278,7 +278,7 @@ class TestPathContent:
         assert (project.out_dir("build") / "result.txt").read_text() == "two\n"
 
     def test_path_parameter_unchanged_content_does_not_rerun(self, project):
-        """"Zest treats a `Path` as "the content of this file is an input"" - it is the content, not
+        """ "Zest treats a `Path` as "the content of this file is an input"" - it is the content, not
         the timestamp."""
         self._setup(project)
         project.write("cfg.txt", "one\n")  # rewritten with the same content
@@ -286,7 +286,7 @@ class TestPathContent:
         assert project.count("build") == 1
 
     def test_path_given_on_the_command_line(self, project):
-        """"The content of any `Path` it receives, whether from a parameter" """
+        """ "The content of any `Path` it receives, whether from a parameter" """
         self._setup(project)
         project.write("other.txt", "one\n")
         assert project.zest("build", "cfg=other.txt").ok
@@ -296,7 +296,7 @@ class TestPathContent:
         assert project.count("build") == count + 1
 
     def test_str_is_just_a_string(self, project):
-        """"A `str` is just a string, even if it happens to look like a path." """
+        """ "A `str` is just a string, even if it happens to look like a path." """
         source = """
             from pathlib import Path
             from zest import Out
@@ -315,7 +315,7 @@ class TestPathContent:
         assert project.count("build") == 1
 
     def test_path_from_a_source_content_change_reruns(self, project):
-        """"The content of any `Path` it receives, whether from a parameter, a source" """
+        """ "The content of any `Path` it receives, whether from a parameter, a source" """
         source = """
             from pathlib import Path
             from zest import Out, needs, source
@@ -339,7 +339,7 @@ class TestPathContent:
         assert project.count("build") == 2
 
     def test_path_from_a_dependency_content_change_reruns(self, project):
-        """"The content of any `Path` it receives, whether from ... a dependency." A dependency's
+        """ "The content of any `Path` it receives, whether from ... a dependency." A dependency's
         output file changes because its own input changed."""
         source = """
             from pathlib import Path
@@ -370,11 +370,11 @@ class TestPathContent:
 
 
 class TestSourceAndDependencyResults:
-    """"- **The results of its sources and dependencies:** their return values and the content of
+    """ "- **The results of its sources and dependencies:** their return values and the content of
     their outputs." """
 
     def test_source_result_change_reruns(self, project):
-        """"The results of its sources" """
+        """ "The results of its sources" """
         source = """
             from pathlib import Path
             from zest import Out, needs, sh, source
@@ -399,7 +399,7 @@ class TestSourceAndDependencyResults:
         assert project.count("build") == 2
 
     def test_environment_variables_are_not_tracked(self, project):
-        """"Don't rely on environment variables such as `PATH`, which differ from machine to machine."
+        """ "Don't rely on environment variables such as `PATH`, which differ from machine to machine."
         Only what a source returns is an input, so a bare environment variable doesn't rerun a task."""
         # ASSUMPTION: the doc implies, but doesn't state, that environment variables the task reads
         # are not part of its inputs.
@@ -438,7 +438,7 @@ class TestSourceAndDependencyResults:
     """
 
     def test_dependency_return_value_change_reruns(self, project):
-        """"The results of its ... dependencies: their return values" - `gen`'s output stays the
+        """ "The results of its ... dependencies: their return values" - `gen`'s output stays the
         same, only its return value changes."""
         _zf(project, self.GEN)
         project.write("src.txt", "a\n")
@@ -451,7 +451,7 @@ class TestSourceAndDependencyResults:
         assert project.events("use")[-1]["value"] == "ret-b"
 
     def test_dependency_output_content_change_reruns(self, project):
-        """"The results of its ... dependencies: ... the content of their outputs" - `gen`'s return
+        """ "The results of its ... dependencies: ... the content of their outputs" - `gen`'s return
         value stays the same, only a file it wrote changes."""
         source = """
             from pathlib import Path
@@ -488,7 +488,7 @@ class TestSourceAndDependencyResults:
 
 
 class TestModifiedFileContent:
-    """"- **The content of the files it `@modifies`**, as described above." """
+    """ "- **The content of the files it `@modifies`**, as described above." """
 
     SOURCE = """
         from pathlib import Path
@@ -525,7 +525,7 @@ class TestModifiedFileContent:
 
 
 class TestEarlyCutoff:
-    """"A dependency counts by what it *produced*, not by what it was given. So if an edit, such as a
+    """ "A dependency counts by what it *produced*, not by what it was given. So if an edit, such as a
     changed comment, leaves a dependency's output unchanged, the tasks after it don't rerun." """
 
     SOURCE = """
@@ -568,7 +568,7 @@ class TestEarlyCutoff:
 
 
 class TestFingerprint:
-    """"A fingerprint function tells Zest which part of each file to compare: `def _strip_timestamps(path:
+    """ "A fingerprint function tells Zest which part of each file to compare: `def _strip_timestamps(path:
     Path) -> bytes`, used as `@cached(fingerprint=_strip_timestamps)`. Zest calls the function once for
     each output file and compares what it returns, instead of the file. The files themselves are still
     stored and restored unchanged." """
@@ -649,24 +649,29 @@ class TestFingerprint:
 
 
 class TestWhichTasksAreCached:
-    """"- A task that produces files is cached. That means it takes `out`, or uses `@creates` or
+    """ "- A task that produces files is cached. That means it takes `out`, or uses `@creates` or
     `@modifies`." """
 
     def test_task_with_out_is_cached(self, project):
-        _zf(project, """
+        _zf(
+            project,
+            """
             from zest import Out
             from zest_testing import record
 
             def gen(*, out: Out):
                 record("gen")
                 (out / "a.txt").write_text("a")
-        """)
+        """,
+        )
         assert project.zest("gen").ok
         assert project.zest("gen").ok
         assert project.count("gen") == 1
 
     def test_task_with_creates_is_cached(self, project):
-        _zf(project, """
+        _zf(
+            project,
+            """
             from pathlib import Path
             from zest import creates
             from zest_testing import record
@@ -675,13 +680,16 @@ class TestWhichTasksAreCached:
             def gen():
                 record("gen")
                 Path("@ROOT@/made.txt").write_text("a")
-        """)
+        """,
+        )
         assert project.zest("gen").ok
         assert project.zest("gen").ok
         assert project.count("gen") == 1
 
     def test_task_with_modifies_is_cached(self, project):
-        _zf(project, """
+        _zf(
+            project,
+            """
             from pathlib import Path
             from zest import modifies
             from zest_testing import record
@@ -691,7 +699,8 @@ class TestWhichTasksAreCached:
                 record("gen")
                 p = Path("@ROOT@/data.txt")
                 p.write_text(p.read_text() + "x")
-        """)
+        """,
+        )
         project.write("data.txt", "a")
         assert project.zest("gen").ok
         assert project.zest("gen").ok
@@ -699,15 +708,18 @@ class TestWhichTasksAreCached:
         assert project.read("data.txt") == "ax"
 
     def test_task_that_produces_nothing_runs_every_time(self, project):
-        """"A task that produces nothing runs every time." """
-        _zf(project, """
+        """ "A task that produces nothing runs every time." """
+        _zf(
+            project,
+            """
             from zest import sh
             from zest_testing import record
 
             def hello():
                 record("hello")
                 print("hi")
-        """)
+        """,
+        )
         assert project.zest("hello").ok
         assert project.zest("hello").ok
         assert project.zest("hello").ok
@@ -715,7 +727,7 @@ class TestWhichTasksAreCached:
 
 
 class TestCachedWithoutOutputs:
-    """"Mark it `@cached` if it is worth skipping when its inputs haven't changed, such as a lint or
+    """ "Mark it `@cached` if it is worth skipping when its inputs haven't changed, such as a lint or
     a long-running check. It is then skipped if it last succeeded with the same inputs." """
 
     SOURCE = """
@@ -747,7 +759,7 @@ class TestCachedWithoutOutputs:
         assert project.count("lint") == 2
 
     def test_not_skipped_after_a_failure(self, project):
-        """"It is then skipped if it last succeeded" - so not if it last failed."""
+        """ "It is then skipped if it last succeeded" - so not if it last failed."""
         _zf(project, self.SOURCE)
         project.write("src.txt", "a\n")
         project.write("flag.txt", "fail\n")
@@ -780,12 +792,14 @@ class TestCachedWithoutOutputs:
 
 
 class TestAlways:
-    """"- `@always` marks a task that isn't cached, even if it produces files. ... An
+    """ "- `@always` marks a task that isn't cached, even if it produces files. ... An
     `@always` task only reruns itself: the tasks that depend on it rerun only if its result changes." """
 
     def test_never_cached_even_with_out(self, project):
-        """"isn't cached, even if it produces files" """
-        _zf(project, """
+        """ "isn't cached, even if it produces files" """
+        _zf(
+            project,
+            """
             from zest import Out, always
             from zest_testing import record
 
@@ -793,7 +807,8 @@ class TestAlways:
             def fetch(*, out: Out):
                 record("fetch")
                 (out / "a.txt").write_text("a")
-        """)
+        """,
+        )
         assert project.zest("fetch").ok
         assert project.zest("fetch").ok
         assert project.count("fetch") == 2
@@ -816,7 +831,7 @@ class TestAlways:
     """
 
     def test_dependants_do_not_rerun_if_its_result_is_the_same(self, project):
-        """"the tasks that depend on it rerun only if its result changes" - same result."""
+        """ "the tasks that depend on it rerun only if its result changes" - same result."""
         _zf(project, self.DEPENDANT)
         project.write("v.txt", "one\n")
         assert project.zest("use").ok
@@ -826,7 +841,7 @@ class TestAlways:
         assert project.count("use") == 1
 
     def test_dependants_rerun_if_its_result_changes(self, project):
-        """"the tasks that depend on it rerun only if its result changes" - changed result."""
+        """ "the tasks that depend on it rerun only if its result changes" - changed result."""
         _zf(project, self.DEPENDANT)
         project.write("v.txt", "one\n")
         assert project.zest("use").ok
@@ -851,7 +866,7 @@ class TestAlways:
 
 
 class TestTaskListMarksCachedTasks:
-    """"The task list that `zest` prints marks which tasks are cached." """
+    """ "The task list that `zest` prints marks which tasks are cached." """
 
     SOURCE = """
         from pathlib import Path
@@ -923,7 +938,7 @@ SYNTH = """
 
 
 class TestCacheHits:
-    """"When Zest skips a task, it restores the task's outputs and return value and prints one line:
+    """ "When Zest skips a task, it restores the task's outputs and return value and prints one line:
     synth (top=soc width=32)  restored — ran 3 days ago, saved 2h04m" """
 
     def _run_twice(self, project, *args):
@@ -935,7 +950,7 @@ class TestCacheHits:
         return first, second
 
     def test_prints_the_restored_line(self, project):
-        first, second = self._run_twice(project, "top=soc", "width=32")
+        _, second = self._run_twice(project, "top=soc", "width=32")
         assert project.count("synth") == 1
         line = _line(second.output, "synth", containing="restored")
         assert "top=soc" in line and "width=32" in line, line
@@ -955,7 +970,7 @@ class TestCacheHits:
         assert "top=alu" in line and "width=16" in line, line
 
     def test_restores_the_outputs(self, project):
-        """"it restores the task's outputs" """
+        """ "it restores the task's outputs" """
         self._run_twice(project, "top=soc", "width=32")
         out = project.out_dir("synth", "top=soc", "width=32")
         (out / "netlist.v").unlink()
@@ -965,7 +980,7 @@ class TestCacheHits:
         assert (out / "netlist.v").read_text() == "soc-32"
 
     def test_restores_the_return_value(self, project):
-        """"it restores the task's ... return value" - a dependant sees it although `synth` didn't run."""
+        """ "it restores the task's ... return value" - a dependant sees it although `synth` didn't run."""
         _zf(project, SYNTH)
         assert project.zest("report", "top=soc", "width=32").ok
         # `report` produces nothing, so it runs again; `synth` is restored.
@@ -975,14 +990,14 @@ class TestCacheHits:
         assert "report sees soc-32" in r.output
 
     def test_restored_task_output_is_not_shown_again(self, project):
-        """"A restored task doesn't run, so its output, including anything it printed, isn't shown again." """
+        """ "A restored task doesn't run, so its output, including anything it printed, isn't shown again." """
         first, second = self._run_twice(project, "top=soc", "width=32")
         assert "SYNTH-CHATTER-7731" in first.output
         assert project.count("synth") == 1, "the second invocation restored rather than ran"
         assert "SYNTH-CHATTER-7731" not in second.output, second
 
     def test_log_shows_the_original_run_after_a_restore(self, project):
-        """"`zest synth top=soc width=32 --log` shows the full log of the original run." """
+        """ "`zest synth top=soc width=32 --log` shows the full log of the original run." """
         self._run_twice(project, "top=soc", "width=32")
         r = project.zest("synth", "top=soc", "width=32", "--log")
         assert r.ok, r
@@ -1000,7 +1015,7 @@ class TestCacheHits:
 
 
 class TestPlanAndWhy:
-    """"`--plan` and `--why` (see [Command line](#command-line)) show what would rerun and why,
+    """ "`--plan` and `--why` (see [Command line](#command-line)) show what would rerun and why,
     before anything runs." (Tested lightly; the flags are covered in full elsewhere.)"""
 
     CFG = """
@@ -1036,7 +1051,7 @@ class TestPlanAndWhy:
         assert project.count("build") == 1
 
     def test_why_names_the_changed_file(self, project):
-        """"`--why` ... Explains why a task would rerun, naming the file ... that changed." """
+        """ "`--why` ... Explains why a task would rerun, naming the file ... that changed." """
         _zf(project, self.CFG)
         project.write("cfg.txt", "one\n")
         assert project.zest("build").ok
@@ -1047,12 +1062,12 @@ class TestPlanAndWhy:
         assert project.count("build") == 1
 
     def test_why_names_changed_code(self, project):
-        """"naming the file, parameter, dependency or code that changed" """
+        """ "naming the file, parameter, dependency or code that changed" """
         # ASSUMPTION: for a code change the explanation uses the word "code" or "body".
         _zf(project, self.CFG)
         project.write("cfg.txt", "one\n")
         assert project.zest("build").ok
-        _zf(project, _swap(self.CFG, "record(\"build\")", "record(\"build\")\n            x = 1"))
+        _zf(project, _swap(self.CFG, 'record("build")', 'record("build")\n            x = 1'))
         r = project.zest("build", "--why")
         assert r.ok, r
         assert re.search(r"\b(code|body)\b", r.output, re.IGNORECASE), r
@@ -1063,7 +1078,7 @@ class TestPlanAndWhy:
 
 
 class TestSeparateTheWorkFromTheJudgement:
-    """"A failing check then takes seconds to re-evaluate, and the expensive task doesn't rerun just
+    """ "A failing check then takes seconds to re-evaluate, and the expensive task doesn't rerun just
     to reproduce the same failure." """
 
     SOURCE = """
@@ -1109,7 +1124,7 @@ class TestSeparateTheWorkFromTheJudgement:
         assert project.count("check_timing") == 2
 
     def test_expensive_task_succeeds_when_the_check_fails(self, project):
-        """"The expensive task succeeds whenever its tool ran, and its result is cached." """
+        """ "The expensive task succeeds whenever its tool ran, and its result is cached." """
         _zf(project, self.SOURCE)
         assert not project.zest("check_timing").ok
         r = project.zest("synth")
@@ -1121,7 +1136,7 @@ class TestSeparateTheWorkFromTheJudgement:
 
 
 class TestNondeterministicTasks:
-    """"The cache keeps one valid result and returns it every time, which makes results reproducible.
+    """ "The cache keeps one valid result and returns it every time, which makes results reproducible.
     If you want a different result, make whatever varies, such as a seed, a parameter." """
 
     SOURCE = """
@@ -1158,7 +1173,7 @@ class TestNondeterministicTasks:
         assert (project.out_dir("roll") / "roll.txt").read_text() == tokens[0]
 
     def test_a_parameter_gives_a_different_result(self, project):
-        """"If you want a different result, make whatever varies, such as a seed, a parameter." """
+        """ "If you want a different result, make whatever varies, such as a seed, a parameter." """
         _zf(project, self.SOURCE)
         a = self._token(project.zest("show", "seed=1"))
         b = self._token(project.zest("show", "seed=2"))

@@ -37,9 +37,7 @@ class Runtime:
             if snap.module == locator.module:
                 loaded = found
         if loaded is None:
-            raise LookupError(
-                f"{locator.module} isn't among the Zestfiles this item was sent with"
-            )
+            raise LookupError(f"{locator.module} isn't among the Zestfiles this item was sent with")
         decl = loaded.tasks.get(locator.name)
         if not isinstance(decl, TaskDecl):
             raise LookupError(f"{locator.module} has no task `{locator.name}`")  # noqa: TRY004 -- a missing name
@@ -67,18 +65,14 @@ class Runtime:
                 given[name] = pickle.loads(payload)
             else:
                 text, base, fixed = raw
-                given[name] = values.reconvert(
-                    loaded, decl, name, text, base, pickle.loads(fixed)
-                )
+                given[name] = values.reconvert(loaded, decl, name, text, base, pickle.loads(fixed))
         for name, spec in (pickle.loads(item.inputs) if item.inputs else {}).items():
             if spec[0] == "one":
                 given[name] = _unpickle(spec[1])
             else:
                 _, fields, pairs = spec
                 key = points.key_class(tuple(fields))
-                given[name] = points.PointMap(
-                    {key(*point): _unpickle(result) for point, result in pairs}
-                )
+                given[name] = points.PointMap({key(*point): _unpickle(result) for point, result in pairs})
         for name, path in item.outs:
             os.makedirs(path, exist_ok=True)
             given[name] = Path(path)
@@ -91,9 +85,7 @@ class Runtime:
                 directory = tempfile.mkdtemp(prefix="zest-scratch-")
                 scratch.append(directory)
                 given[name] = Path(directory)
-            return types.call_task(
-                decl.fn, given, tuple(pickle.loads(a) for a in item.args)
-            )
+            return types.call_task(decl.fn, given, tuple(pickle.loads(a) for a in item.args))
         finally:
             for directory in scratch:
                 shutil.rmtree(directory, ignore_errors=True)
@@ -152,11 +144,7 @@ def _traceback(error: BaseException) -> str:
     package = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 
     def trim(exception: traceback.TracebackException) -> None:
-        kept = [
-            f
-            for f in exception.stack
-            if not os.path.abspath(f.filename).startswith(package)
-        ]
+        kept = [f for f in exception.stack if not os.path.abspath(f.filename).startswith(package)]
         if kept:
             exception.stack = traceback.StackSummary.from_list(kept)
         for chained in (exception.__cause__, exception.__context__):

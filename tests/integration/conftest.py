@@ -126,6 +126,7 @@ class Project:
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         return Result(proc.returncode, proc.stdout, proc.stderr)
 
@@ -220,7 +221,7 @@ class Project:
 @pytest.fixture(scope="session", autouse=True)
 def _zest_importable() -> None:
     """Stop at once, with an explanation, if the installed `zest` can't be imported."""
-    proc = subprocess.run([sys.executable, "-c", "import zest"], capture_output=True, text=True)
+    proc = subprocess.run([sys.executable, "-c", "import zest"], capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         pytest.exit(
             "`import zest` fails in the test environment, so every test would fail for the wrong reason.\n"

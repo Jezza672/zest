@@ -75,7 +75,7 @@ def _complete(project, *words: str, cwd=None) -> set[str]:
 
 
 def test_the_type_hint_decides_how_a_value_is_read(project):
-    """"The type hint decides how a value is read from the command line" """
+    """ "The type hint decides how a value is read from the command line" """
     project.zestfile("""
         from zest_testing import record
 
@@ -90,18 +90,21 @@ def test_the_type_hint_decides_how_a_value_is_read(project):
 
 
 class TestStr:
-    """"| `str` | any text |" """
+    """ "| `str` | any text |" """
 
-    @pytest.mark.parametrize("text", [
-        "hello",
-        "hello world",
-        "007",
-        "1,2,3",
-        "none",
-        "true",
-        "a=b",
-        "héllo",
-    ])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "hello",
+            "hello world",
+            "007",
+            "1,2,3",
+            "none",
+            "true",
+            "a=b",
+            "héllo",
+        ],
+    )
     def test_any_text(self, project, text):
         # ASSUMPTION: `key=value` splits at the first `=`, so `value=a=b` gives "a=b".
         _write_show(project, "value: str")
@@ -111,7 +114,7 @@ class TestStr:
 
 
 class TestNumbers:
-    """"| `int`, `float` | numbers |" """
+    """ "| `int`, `float` | numbers |" """
 
     @pytest.mark.parametrize("raw, expected", [("42", 42), ("-7", -7), ("0", 0)])
     def test_int(self, project, raw, expected):
@@ -128,11 +131,14 @@ class TestNumbers:
         assert event["value_type"] == "float"
         assert event["value_repr"] == repr(expected)
 
-    @pytest.mark.parametrize("annotation, raw", [
-        ("int", "abc"),
-        ("int", "2.5"),  # ASSUMPTION: an int isn't silently truncated from a float.
-        ("float", "abc"),
-    ])
+    @pytest.mark.parametrize(
+        "annotation, raw",
+        [
+            ("int", "abc"),
+            ("int", "2.5"),  # ASSUMPTION: an int isn't silently truncated from a float.
+            ("float", "abc"),
+        ],
+    )
     def test_rejects_non_numbers(self, project, annotation, raw):
         _write_show(project, f"value: {annotation}")
         output = _rejected(project, f"value={raw}")
@@ -140,14 +146,21 @@ class TestNumbers:
 
 
 class TestBool:
-    """"| `bool` | `true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0` |" """
+    """ "| `bool` | `true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0` |" """
 
-    @pytest.mark.parametrize("raw, expected", [
-        ("true", True), ("false", False),
-        ("yes", True), ("no", False),
-        ("on", True), ("off", False),
-        ("1", True), ("0", False),
-    ])
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            ("true", True),
+            ("false", False),
+            ("yes", True),
+            ("no", False),
+            ("on", True),
+            ("off", False),
+            ("1", True),
+            ("0", False),
+        ],
+    )
     def test_spellings(self, project, raw, expected):
         _write_show(project, "value: bool")
         event = _received(project, f"value={raw}")
@@ -161,7 +174,7 @@ class TestBool:
 
 
 class TestPath:
-    """"| `Path` | a path, relative to the directory you ran `zest` from |" """
+    """ "| `Path` | a path, relative to the directory you ran `zest` from |" """
 
     ZESTFILE = """
         from pathlib import Path
@@ -206,7 +219,7 @@ CORNER = """
 
 
 class TestLiteral:
-    """"| `Literal["a", "b"]` | one of the listed values |" """
+    """ "| `Literal["a", "b"]` | one of the listed values |" """
 
     @pytest.mark.parametrize("choice", ["a", "b"])
     def test_accepts_a_listed_value(self, project, choice):
@@ -221,7 +234,7 @@ class TestLiteral:
 
 
 class TestEnum:
-    """"| an `Enum` | the name of a member |" """
+    """ "| an `Enum` | the name of a member |" """
 
     def test_accepts_a_member_name(self, project):
         _write_show(project, "value: Corner", preamble=CORNER)
@@ -241,7 +254,7 @@ class TestEnum:
 
 
 class TestList:
-    """"| `list[X]` | comma-separated values: `seeds=1,2,3` |" """
+    """ "| `list[X]` | comma-separated values: `seeds=1,2,3` |" """
 
     def test_doc_example(self, project):
         project.zestfile("""
@@ -256,11 +269,14 @@ class TestList:
         assert event["seeds"] == [1, 2, 3]
         assert event["types"] == ["int", "int", "int"]
 
-    @pytest.mark.parametrize("annotation, raw, expected", [
-        ("list[str]", "alu,uart", ["alu", "uart"]),
-        ("list[int]", "5", [5]),
-        ("list[float]", "0.5,2", [0.5, 2.0]),
-    ])
+    @pytest.mark.parametrize(
+        "annotation, raw, expected",
+        [
+            ("list[str]", "alu,uart", ["alu", "uart"]),
+            ("list[int]", "5", [5]),
+            ("list[float]", "0.5,2", [0.5, 2.0]),
+        ],
+    )
     def test_comma_separated_values_of_the_item_type(self, project, annotation, raw, expected):
         _write_show(project, f"value: {annotation}")
         event = _received(project, f"value={raw}")
@@ -274,7 +290,7 @@ class TestList:
 
 
 class TestOptional:
-    """"| `X | None` | `none`, or an `X` |" """
+    """ "| `X | None` | `none`, or an `X` |" """
 
     def test_none(self, project):
         _write_show(project, "value: int | None = 5")
@@ -299,15 +315,18 @@ class TestOptional:
 
 
 class TestUnion:
-    """"| `X | Y` | tried in order |" """
+    """ "| `X | Y` | tried in order |" """
 
-    @pytest.mark.parametrize("annotation, raw, expected", [
-        ("int | str", "5", 5),
-        ("int | str", "abc", "abc"),
-        ("str | int", "5", "5"),
-        ("int | float", "2", 2),
-        ("int | float", "2.5", 2.5),
-    ])
+    @pytest.mark.parametrize(
+        "annotation, raw, expected",
+        [
+            ("int | str", "5", 5),
+            ("int | str", "abc", "abc"),
+            ("str | int", "5", "5"),
+            ("int | float", "2", 2),
+            ("int | float", "2.5", 2.5),
+        ],
+    )
     def test_tried_in_order(self, project, annotation, raw, expected):
         _write_show(project, f"value: {annotation}")
         event = _received(project, f"value={raw}")
@@ -320,22 +339,26 @@ class TestUnion:
 
 
 class TestOtherTypes:
-    """"| anything else | needs a `@parameter` to convert it |" """
+    """ "| anything else | needs a `@parameter` to convert it |" """
 
     def test_without_a_parameter_definition_it_is_an_error(self, project):
         # ASSUMPTION: the error comes when the task is invoked with a value for it.
-        _write_show(project, "value: Board = None", preamble="""
+        _write_show(
+            project,
+            "value: Board = None",
+            preamble="""
             class Board:
                 def __init__(self, name):
                     self.name = name
-        """)
+        """,
+        )
         output = _rejected(project, "value=small")
         assert "`value`" in output and "@parameter" in output
         assert project.zest("show").ok
 
 
 class TestChoices:
-    """"Zest uses the choices from `Literal` and `Enum` for tab completion, `--help`, and "did you
+    """ "Zest uses the choices from `Literal` and `Enum` for tab completion, `--help`, and "did you
     mean" errors." """
 
     ZESTFILE = """

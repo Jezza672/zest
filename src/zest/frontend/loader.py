@@ -39,11 +39,7 @@ def collect_parameters(module) -> dict[str, ParameterDecl]:
     """The `@parameter` definitions a module owns, by the name of their function."""
     found = {}
     for value in list(vars(module).values()):
-        if (
-            isinstance(value, ParameterDecl)
-            and value.owner == module.__name__
-            and value.name not in found
-        ):
+        if isinstance(value, ParameterDecl) and value.owner == module.__name__ and value.name not in found:
             found[value.name] = value
     return found
 
@@ -73,9 +69,7 @@ def _execute(root: str, zestfile: str, found) -> LoadedZestfile:
         raise
     except Exception as e:
         raise UsageError(_load_failure(zestfile, e)) from e
-    return LoadedZestfile(
-        zestfile, module, found.digest, found.source, collect(module), collect_parameters(module)
-    )
+    return LoadedZestfile(zestfile, module, found.digest, found.source, collect(module), collect_parameters(module))
 
 
 def _load_failure(zestfile: str, error: Exception) -> str:

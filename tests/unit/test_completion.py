@@ -176,9 +176,7 @@ def zest(project, *args):
 
 
 def test_a_bad_value_exits_2_before_any_task_runs(project):
-    (project / "Zestfile.py").write_text(
-        "from pathlib import Path\ndef t(n: int):\n    Path('ran').write_text('x')\n"
-    )
+    (project / "Zestfile.py").write_text("from pathlib import Path\ndef t(n: int):\n    Path('ran').write_text('x')\n")
     done = zest(project, "t", "n=abc")
     assert done.returncode == 2
     assert "can't use `abc` for `n` of `t`" in done.stderr

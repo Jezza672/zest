@@ -21,7 +21,7 @@ def project(tmp_path):
 
 
 def zest(cwd, *args, **kw):
-    return subprocess.run([ZEST, *args], cwd=cwd, capture_output=True, text=True, timeout=60, **kw)
+    return subprocess.run([ZEST, *args], cwd=cwd, capture_output=True, text=True, timeout=60, check=False, **kw)
 
 
 def zestfile(project, text):
@@ -29,11 +29,14 @@ def zestfile(project, text):
 
 
 def test_a_task_runs_outside_the_invoker(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        """
         import os
         def where():
             print(os.getpid())
-    ''')
+    """,
+    )
     r = zest(project, "where")
     assert r.returncode == 0
     assert int(r.stdout) not in (os.getpid(),)
@@ -47,12 +50,15 @@ def test_task_runs_with_the_zestfile_directory_as_its_working_directory(project)
 
 
 def test_output_appears_while_the_task_runs(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        """
         import time
         def slow():
             print("early", flush=True)
             time.sleep(2)
-    ''')
+    """,
+    )
     proc = subprocess.Popen([ZEST, "slow"], cwd=project, stdout=subprocess.PIPE, text=True)
     started = time.monotonic()
     assert proc.stdout.readline() == "early\n"
@@ -62,13 +68,16 @@ def test_output_appears_while_the_task_runs(project):
 
 
 def test_failures_and_their_messages(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        """
         from zest import TaskFailed
         def boom():
             raise ValueError("kaboom")
         def polite():
             raise TaskFailed("not good enough")
-    ''')
+    """,
+    )
     r = zest(project, "boom")
     assert r.returncode == 1 and "Traceback" in r.stderr and "kaboom" in r.stderr
     r = zest(project, "polite")
@@ -83,7 +92,9 @@ def test_unknown_task_exits_2_with_a_suggestion(project):
 
 
 def test_the_list_shows_public_tasks_and_hides_the_rest(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        '''
         from zest import hidden
         def shown():
             """Shown."""
@@ -92,7 +103,8 @@ def test_the_list_shows_public_tasks_and_hides_the_rest(project):
             pass
         def _helper():
             pass
-    ''')
+    ''',
+    )
     r = zest(project)
     assert "shown" in r.stdout and "Shown." in r.stdout and "secret" not in r.stdout
     assert "secret" in zest(project, "--list", "--all").stdout
@@ -100,31 +112,40 @@ def test_the_list_shows_public_tasks_and_hides_the_rest(project):
 
 
 def test_an_unpicklable_return_value_fails_the_task(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        """
         def t():
             return lambda: 1
-    ''')
+    """,
+    )
     r = zest(project, "t")
     assert r.returncode == 1 and "pickl" in r.stderr and "`t`" in r.stderr
 
 
 def test_a_dying_worker_is_a_failure_not_a_hang(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        """
         import os
         def die():
             os._exit(3)
-    ''')
+    """,
+    )
     r = zest(project, "die")
     assert r.returncode == 1 and "worker" in r.stderr
 
 
 def test_ctrl_c_stops_the_worker_and_exits_130(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        """
         import time
         def hang():
             print("up", flush=True)
             time.sleep(60)
-    ''')
+    """,
+    )
     proc = subprocess.Popen([ZEST, "hang"], cwd=project, stdout=subprocess.PIPE, text=True)
     assert proc.stdout.readline() == "up\n"
     proc.send_signal(signal.SIGINT)
@@ -135,11 +156,14 @@ def test_ctrl_c_stops_the_worker_and_exits_130(project):
 
 
 def test_a_task_that_starts_a_background_process_does_not_hold_zests_pipes(project):
-    zestfile(project, '''
+    zestfile(
+        project,
+        """
         import subprocess
         def t():
             subprocess.Popen(["sleep", "5"])
-    ''')
+    """,
+    )
     started = time.monotonic()
     r = zest(project, "t")
     assert r.returncode == 0 and time.monotonic() - started < 4

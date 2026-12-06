@@ -9,7 +9,6 @@ essential content of each example, not its exact layout.
 import re
 import shlex
 
-
 # The doc's running example, with fake-tool standing in for the synthesis tool. design_files
 # picks the files for `top` out of a static source, so that the paths it returns come from Zest.
 SESSION_PROJECT = """
@@ -104,8 +103,9 @@ def _param_line(output: str, name: str) -> str:
 def _plan_line(output: str, name: str) -> str:
     """The line of `--plan` output for task `name`: it names the task and an action."""
     for line in output.splitlines():
-        if (re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", line)
-                and re.search(r"\b(restor\w*|run\w*|evaluat\w*)", line, re.IGNORECASE)):
+        if re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", line) and re.search(
+            r"\b(restor\w*|run\w*|evaluat\w*)", line, re.IGNORECASE
+        ):
             return line
     raise AssertionError(f"no plan line for {name!r} in:\n{output}")
 
@@ -121,7 +121,7 @@ def _many_choices(line: str) -> bool:
 
 
 class TestTaskList:
-    """"$ zest      # list tasks and shared parameters", e.g.
+    """ "$ zest      # list tasks and shared parameters", e.g.
     "synth          ●  Synthesise `top`. Takes about two hours." and
     "top   = soc|alu|fpu|… (42)    Top-level module    default soc" """
 
@@ -181,7 +181,7 @@ class TestTaskList:
 
 
 class TestHelpExample:
-    """"$ zest check_timing --help", e.g.
+    """ "$ zest check_timing --help", e.g.
     "top   = soc|alu|fpu|… (42)    Top-level module    default soc    (via synth, design_files)" and
     "needs: synth ← design_files, tool_version" """
 
@@ -193,8 +193,10 @@ class TestHelpExample:
 
     def test_names_the_task_and_its_docstring(self, project):
         output = self._help(project)
-        assert any("check_timing" in line and "Fail if the synthesised design misses its timing target" in line
-                   for line in output.splitlines()), output
+        assert any(
+            "check_timing" in line and "Fail if the synthesised design misses its timing target" in line
+            for line in output.splitlines()
+        ), output
 
     def test_shows_type_docstring_and_default(self, project):
         output = self._help(project)
@@ -228,7 +230,7 @@ class TestHelpExample:
 
 
 class TestPlanExample:
-    """"$ zest check_timing --plan", e.g.
+    """ "$ zest check_timing --plan", e.g.
     "design_files, tool_version   evaluate",
     "synth                        run       rtl/alu.sv changed since the last run with these parameters" and
     "check_timing                 run       not cached" """
@@ -272,7 +274,7 @@ class TestPlanExample:
 
 
 def test_unknown_parameter_example(project):
-    """"$ zest check_timing widht=16" gives
+    """ "$ zest check_timing widht=16" gives
     "error: nothing in this invocation takes `widht`. Did you mean `width`?" """
     _write_session_project(project)
     r = project.zest("check_timing", "widht=16")
@@ -285,7 +287,7 @@ def test_unknown_parameter_example(project):
 
 
 class TestFailureMessage:
-    """"When a task fails, Zest prints the chain of tasks that led to it and a command that
+    """ "When a task fails, Zest prints the chain of tasks that led to it and a command that
     reruns just the failing task:" e.g. "check_timing → synth (top=alu width=16) failed" and
     "rerun with: zest synth top=alu width=16" """
 
@@ -321,8 +323,14 @@ class TestFailureMessage:
 
     def test_prints_the_chain(self, project):
         output = self._fail(project)
-        line = next((line for line in output.splitlines()
-                     if "check_timing" in line and re.search(r"\bsynth\b", line) and "failed" in line), None)
+        line = next(
+            (
+                line
+                for line in output.splitlines()
+                if "check_timing" in line and re.search(r"\bsynth\b", line) and "failed" in line
+            ),
+            None,
+        )
         assert line, output
         synth_at = re.search(r"\bsynth\b", line).start()
         assert line.index("check_timing") < synth_at < line.index("failed"), line
@@ -336,7 +344,7 @@ class TestFailureMessage:
 
     def test_the_command_reruns_just_the_failing_task(self, project):
         line = self._rerun_line(self._fail(project))
-        command = shlex.split(line[line.index("zest "):].strip().strip("`"))
+        command = shlex.split(line[line.index("zest ") :].strip().strip("`"))
         assert command[0] == "zest", command
         project.clear_events()
         project.zest(*command[1:])

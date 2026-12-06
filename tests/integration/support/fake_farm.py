@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from zest_testing import record  # noqa: E402
+from zest_testing import record
 
 
 def main(argv: list[str]) -> int:
@@ -22,7 +22,7 @@ def main(argv: list[str]) -> int:
         print("fake-farm: expected `-- COMMAND...`", file=sys.stderr)
         return 2
     split = argv.index("--")
-    options, command = argv[:split], argv[split + 1:]
+    options, command = argv[:split], argv[split + 1 :]
     record("fake-farm.submit", options=options, command=command)
 
     child = subprocess.Popen(command if len(command) > 1 else command[0], shell=len(command) == 1)

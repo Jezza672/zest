@@ -42,14 +42,14 @@ class TestTestIsATask:
     """Mark a task as a test with `@test` ... A test is a task, so `zest sim_passes` runs it."""
 
     def test_zest_runs_a_test(self, project):
-        """"A test is a task, so `zest sim_passes` runs it." (all the points of the sweep)"""
+        """ "A test is a task, so `zest sim_passes` runs it." (all the points of the sweep)"""
         project.zestfile(sim_zestfile())
         r = project.zest("sim_passes")
         assert r.ok, r
         assert sorted(e["seed"] for e in project.events("sim_passes")) == [0, 1, 2]
 
     def test_zest_runs_one_point_of_a_test(self, project):
-        """"A test is a task, so `zest sim_passes` runs it." One point, given as `seed=1`, runs only that point and its `sim`."""
+        """ "A test is a task, so `zest sim_passes` runs it." One point, given as `seed=1`, runs only that point and its `sim`."""
         project.zestfile(sim_zestfile())
         r = project.zest("sim_passes", "seed=1")
         assert r.ok, r
@@ -57,7 +57,7 @@ class TestTestIsATask:
         assert [e["seed"] for e in project.events("sim")] == [1]
 
     def test_a_point_uses_the_run_of_its_dependency_with_the_same_value(self, project):
-        """"`sim_passes` has its own `seed` parameter, so `sim_passes` with `seed=3` uses the `sim` run
+        """ "`sim_passes` has its own `seed` parameter, so `sim_passes` with `seed=3` uses the `sim` run
         with `seed=3`." - here `seed=2`: a `sim` run made on its own is the one the test uses."""
         project.zestfile(sim_zestfile())
         first = project.zest("sim", "seed=2")
@@ -65,11 +65,11 @@ class TestTestIsATask:
         assert [e["seed"] for e in project.events("sim")] == [2]
         second = project.zest("sim_passes", "seed=2")
         assert second.ok, second
-        assert [e["seed"] for e in project.events("sim")] == [2]   # restored, not run again
+        assert [e["seed"] for e in project.events("sim")] == [2]  # restored, not run again
         assert [e["seed"] for e in project.events("sim_passes")] == [2]
 
     def test_each_point_uses_its_own_run(self, project):
-        """"`sim_passes` with `seed=3` uses the `sim` run with `seed=3`.\" - a bad run fails only its own point."""
+        """ "`sim_passes` with `seed=3` uses the `sim` run with `seed=3`.\" - a bad run fails only its own point."""
         project.zestfile(sim_zestfile(bad_seeds={1}))
         good = project.zest("sim_passes", "seed=0")
         assert good.ok, good
@@ -78,7 +78,7 @@ class TestTestIsATask:
         assert "seed 1 did not pass" in bad.output
 
     def test_failing_test_fails_the_invocation(self, project):
-        """"A task fails if it raises an exception." A `@test` that raises `TaskFailed` fails the run."""
+        """ "A task fails if it raises an exception." A `@test` that raises `TaskFailed` fails the run."""
         project.zestfile(sim_zestfile(bad_seeds={1}))
         r = project.zest("sim_passes", "seed=1")
         assert not r.ok, r
@@ -99,7 +99,7 @@ class TestTestIsATask:
         assert "seeds [0, 1, 2] failed" in r.output
 
     def test_one_bad_point_fails_only_its_own_test(self, project):
-        """"One test per seed." One bad seed fails that seed's test; `regression` still passes."""
+        """ "One test per seed." One bad seed fails that seed's test; `regression` still passes."""
         project.zestfile(sim_zestfile(bad_seeds={1}))
         r = project.zest("sim_passes", "regression", "--keep-going")
         assert not r.ok, r
@@ -112,7 +112,7 @@ class TestTestImpliesCached:
     """`@test` implies `@cached`: a test that passed is skipped while its inputs haven't changed."""
 
     def test_passed_test_is_skipped_next_time(self, project):
-        """"`@test` implies `@cached`: a test that passed is skipped while its inputs haven't changed.\""""
+        """ "`@test` implies `@cached`: a test that passed is skipped while its inputs haven't changed.\""""
         project.zestfile("""
             from zest import test
             from zest_testing import record
@@ -128,7 +128,7 @@ class TestTestImpliesCached:
         assert project.count("lint_ok") == 1
 
     def test_test_reruns_when_an_input_changes(self, project):
-        """"a test that passed is skipped while its inputs haven't changed." Once an input changes it runs again."""
+        """ "a test that passed is skipped while its inputs haven't changed." Once an input changes it runs again."""
         project.write("lint.cfg", "strict = false\n")
         project.zestfile("""
             from pathlib import Path
@@ -189,7 +189,7 @@ class TestTestsShareDependencyRuns:
     """In the example, `sim_passes` and `regression` share the same 100 `sim` runs."""
 
     def test_in_one_invocation(self, project):
-        """"`sim_passes` and `regression` share the same 100 `sim` runs." (one invocation)"""
+        """ "`sim_passes` and `regression` share the same 100 `sim` runs." (one invocation)"""
         project.zestfile(sim_zestfile())
         r = project.zest("sim_passes", "regression")
         assert r.ok, r
@@ -198,7 +198,7 @@ class TestTestsShareDependencyRuns:
         assert project.count("regression") == 1
 
     def test_across_invocations(self, project):
-        """"`sim_passes` and `regression` share the same 100 `sim` runs." (the second invocation restores them)"""
+        """ "`sim_passes` and `regression` share the same 100 `sim` runs." (the second invocation restores them)"""
         project.zestfile(sim_zestfile())
         first = project.zest("regression")
         assert first.ok, first

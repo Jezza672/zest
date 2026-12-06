@@ -7,7 +7,7 @@ import os
 
 
 class TestIntro:
-    """"Tasks can be discovered by running `zest` on its own." """
+    """ "Tasks can be discovered by running `zest` on its own." """
 
     def test_zest_alone_lists_tasks(self, project):
         project.zestfile('''
@@ -29,7 +29,7 @@ class TestIntro:
 
 
 class TestTasksAreFunctions:
-    """"The core unit of work in a Zestfile is a task, which is an ordinary Python function defined
+    """ "The core unit of work in a Zestfile is a task, which is an ordinary Python function defined
     in the Zestfile." (the `hello` example)"""
 
     def test_hello_example(self, project):
@@ -44,7 +44,7 @@ class TestTasksAreFunctions:
 
 
 class TestWhatIsATask:
-    """"Only functions *defined* in a Zestfile are tasks. Functions whose names start with `_` are
+    """ "Only functions *defined* in a Zestfile are tasks. Functions whose names start with `_` are
     helpers rather than tasks, and functions imported from other modules aren't tasks of the Zestfile." """
 
     ZESTFILE = '''
@@ -99,10 +99,10 @@ class TestWhatIsATask:
 
 
 class TestSeveralTasks:
-    """"You can give any number of tasks on the command line. Zest runs them as one graph, so a
+    """ "You can give any number of tasks on the command line. Zest runs them as one graph, so a
     dependency shared by two of the tasks runs only once." """
 
-    ZESTFILE = '''
+    ZESTFILE = """
         from zest import needs
         from zest_testing import record
 
@@ -115,7 +115,7 @@ class TestSeveralTasks:
 
         def two(x=needs(shared)):
             record("two", x=x)
-    '''
+    """
 
     def test_every_named_task_runs(self, project):
         project.zestfile(self.ZESTFILE)
@@ -133,18 +133,18 @@ class TestSeveralTasks:
 
 
 class TestFailure:
-    """"A task fails if it raises an exception. Raise `TaskFailed("message")` to fail with a message
+    """ "A task fails if it raises an exception. Raise `TaskFailed("message")` to fail with a message
     and no traceback." """
 
     def test_exception_fails_the_task(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest_testing import record
 
             def boom():
                 record("boom")
                 raise RuntimeError("kaboom-detail")
                 record("after")
-        ''')
+        """)
         r = project.zest("boom")
         assert not r.ok, r
         assert project.count("boom") == 1
@@ -153,76 +153,76 @@ class TestFailure:
     def test_exception_shows_a_traceback(self, project):
         """The contrast with `TaskFailed`, which has "no traceback"."""
         # ASSUMPTION: an ordinary exception is reported with a Python traceback and its message.
-        project.zestfile('''
+        project.zestfile("""
             def boom():
                 raise RuntimeError("kaboom-detail")
-        ''')
+        """)
         r = project.zest("boom")
         assert not r.ok, r
         assert "kaboom-detail" in r.output
         assert "Traceback" in r.output
 
     def test_task_failed_fails_with_message_and_no_traceback(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import TaskFailed
 
             def check():
                 raise TaskFailed("timing target not met")
-        ''')
+        """)
         r = project.zest("check")
         assert not r.ok, r
         assert "timing target not met" in r.output
         assert "Traceback" not in r.output
 
     def test_task_failed_stops_the_task(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import TaskFailed
             from zest_testing import record
 
             def check():
                 raise TaskFailed("nope")
                 record("after")
-        ''')
+        """)
         assert not project.zest("check").ok
         assert project.count("after") == 0
 
 
 class TestReturnValues:
-    """"Zest doesn't print what a task returns. Return values are for the tasks that depend on it. To
+    """ "Zest doesn't print what a task returns. Return values are for the tasks that depend on it. To
     show something when a task runs, print it. To find the files a task built, use `--where`, which
     prints the task's output directory." """
 
     def test_return_value_is_not_printed(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest_testing import record
 
             def value():
                 record("value")
                 return "SECRET-RETURN-123"
-        ''')
+        """)
         r = project.zest("value")
         assert r.ok, r
         assert project.count("value") == 1
         assert "SECRET-RETURN-123" not in r.output
 
     def test_printed_text_is_shown(self, project):
-        project.zestfile('''
+        project.zestfile("""
             def talk():
                 print("printed-text-456")
-        ''')
+        """)
         r = project.zest("talk")
         assert r.ok, r
         assert "printed-text-456" in r.out
 
     def test_where_prints_the_output_directory(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import Out
             from pathlib import Path
 
             def build(*, out: Out) -> Path:
                 (out / "result.txt").write_text("built")
                 return out / "result.txt"
-        ''')
+        """)
         assert project.zest("build").ok
         r = project.zest("build", "--where")
         assert r.ok, r
@@ -232,13 +232,13 @@ class TestReturnValues:
         assert (directory / "result.txt").read_text() == "built"
 
     def test_where_does_not_run_the_task(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import Out
             from zest_testing import record
 
             def build(*, out: Out):
                 record("build")
-        ''')
+        """)
         r = project.zest("build", "--where")
         assert r.ok, r
         assert project.count("build") == 0

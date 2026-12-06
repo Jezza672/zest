@@ -18,9 +18,7 @@ DEFAULT_OUTPUT_DIR = "zest-out"
 _FIELD = re.compile(r"\{([^{}]*)\}")
 
 
-def location_hash(
-    assignment: Iterable[tuple[str, Encoded]], keyed: Iterable[str] | None = None
-) -> str:
+def location_hash(assignment: Iterable[tuple[str, Encoded]], keyed: Iterable[str] | None = None) -> str:
     """12 hex characters over the keyed part of `assignment`.
 
     Values are taken in name order. `keyed` lists the names that count; `None` counts every name. `Unkeyed`
@@ -32,12 +30,7 @@ def location_hash(
         if wanted is not None and name not in wanted:
             continue
         key = name.encode()
-        h.update(
-            len(key).to_bytes(4, "big")
-            + key
-            + len(encoded.data).to_bytes(8, "big")
-            + encoded.data
-        )
+        h.update(len(key).to_bytes(4, "big") + key + len(encoded.data).to_bytes(8, "big") + encoded.data)
     return h.hexdigest()[:HASH_LENGTH]
 
 
@@ -65,9 +58,7 @@ def render_template(
                 f"the output template `{template}` names `{{{field}}}`, which isn't a parameter of the task. "
                 f"The task's parameters are: {known}"
             )
-    rest = location_hash(
-        ((n, e) for n, e in assignment.items() if n not in named), keyed - named
-    )
+    rest = location_hash(((n, e) for n, e in assignment.items() if n not in named), keyed - named)
 
     def fill(match: re.Match[str]) -> str:
         field = match.group(1)
@@ -76,9 +67,7 @@ def render_template(
     return _FIELD.sub(fill, template)
 
 
-def default_location(
-    zestfile_dir: str, task: str, run_hash: str, output_dir: str = DEFAULT_OUTPUT_DIR
-) -> str:
+def default_location(zestfile_dir: str, task: str, run_hash: str, output_dir: str = DEFAULT_OUTPUT_DIR) -> str:
     """`<output_dir>/<task>/<hash>`, with a relative `output_dir` taken next to the Zestfile.
 
     The result is absolute and normalised.
@@ -107,9 +96,5 @@ def run_location(
     """
     keyed = list(keyed)
     if template is None:
-        return default_location(
-            zestfile_dir, task, location_hash(assignment.items(), keyed), output_dir
-        )
-    return templated_location(
-        zestfile_dir, render_template(template, assignment, keyed)
-    )
+        return default_location(zestfile_dir, task, location_hash(assignment.items(), keyed), output_dir)
+    return templated_location(zestfile_dir, render_template(template, assignment, keyed))

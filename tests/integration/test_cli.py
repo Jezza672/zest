@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -68,14 +69,15 @@ def _mentions_path(output: str, path: Path, root: Path) -> bool:
 def _plan_line(output: str, name: str) -> str:
     """The line of `--plan` output for task `name`: it names the task and an action."""
     for line in output.splitlines():
-        if (re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", line)
-                and re.search(r"\b(restor\w*|run\w*|evaluat\w*)", line, re.IGNORECASE)):
+        if re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", line) and re.search(
+            r"\b(restor\w*|run\w*|evaluat\w*)", line, re.IGNORECASE
+        ):
             return line
     raise AssertionError(f"no plan line for {name!r} in:\n{output}")
 
 
 def test_synopsis(project):
-    """"$ zest <task>... [key=value]... [flags] [-- args]" """
+    """ "$ zest <task>... [key=value]... [flags] [-- args]" """
     project.zestfile("""
         from zest import Out
         from zest_testing import record
@@ -130,7 +132,7 @@ HELP_PROJECT = """
 
 
 class TestHelpFlag:
-    """"| `--help`, `-h` | With task names, shows everything about those tasks: each parameter
+    """ "| `--help`, `-h` | With task names, shows everything about those tasks: each parameter
     (including those of dependencies) with its type, choices, default and where its value comes
     from, plus the dependency chain and where outputs go. |" """
 
@@ -198,8 +200,9 @@ class TestHelpFlag:
 
 # --list [--all] -----------------------------------------------------------------------------------
 
+
 class TestListFlag:
-    """"| `--list [--all]` | Lists tasks. `--all` includes hidden tasks. |" """
+    """ "| `--list [--all]` | Lists tasks. `--all` includes hidden tasks. |" """
 
     ZESTFILE = """
         from zest import hidden, source
@@ -257,7 +260,7 @@ PLAN_PROJECT = """
 
 
 class TestPlanFlag:
-    """"| `--plan` | Shows what would happen, without running anything: for each task, whether it
+    """ "| `--plan` | Shows what would happen, without running anything: for each task, whether it
     would be restored, run or evaluated, and why. |" """
 
     def _setup(self, project):
@@ -324,7 +327,7 @@ WHY_PROJECT = """
 
 
 class TestWhyFlag:
-    """"| `--why` | Explains why a task would rerun, naming the file, parameter, dependency or code
+    """ "| `--why` | Explains why a task would rerun, naming the file, parameter, dependency or code
     that changed. |" """
 
     def _setup(self, project):
@@ -374,8 +377,9 @@ class TestWhyFlag:
 
 # --log --------------------------------------------------------------------------------------------
 
+
 class TestLogFlag:
-    """"| `--log` | Shows the log of a task's most recent run, cached or not. |" """
+    """ "| `--log` | Shows the log of a task's most recent run, cached or not. |" """
 
     def test_cached_task(self, project):
         project.zestfile("""
@@ -414,8 +418,9 @@ class TestLogFlag:
 
 # --where ------------------------------------------------------------------------------------------
 
+
 class TestWhereFlag:
-    """"| `--where` | Prints a task's output directory. |" """
+    """ "| `--where` | Prints a task's output directory. |" """
 
     ZESTFILE = """
         from zest import Out
@@ -446,8 +451,9 @@ class TestWhereFlag:
 
 # --what <path> ------------------------------------------------------------------------------------
 
+
 class TestWhatFlag:
-    """"| `--what <path>` | Shows the task and parameter values that produced a file or directory, and
+    """ "| `--what <path>` | Shows the task and parameter values that produced a file or directory, and
     the command that rebuilds it. |" """
 
     ZESTFILE = """
@@ -471,7 +477,7 @@ class TestWhatFlag:
         return project.out_dir("synth", "top=alu", "width=16")
 
     def test_a_file_in_an_output_directory(self, project):
-        """"given a file or directory, it shows the task and parameter values that produced it\""""
+        """ "given a file or directory, it shows the task and parameter values that produced it\""""
         where = self._built(project)
         r = project.zest("--what", str(where / "netlist.v"))
         assert r.ok, r
@@ -480,7 +486,7 @@ class TestWhatFlag:
         assert project.count("synth") == 0
 
     def test_a_directory(self, project):
-        """"given a file or directory\""""
+        """ "given a file or directory\""""
         where = self._built(project)
         r = project.zest("--what", str(where))
         assert r.ok, r
@@ -488,7 +494,7 @@ class TestWhatFlag:
         assert "top=alu" in r.output and "width=16" in r.output, r
 
     def test_shows_the_command_that_rebuilds_it(self, project):
-        """"and the command that rebuilds it.\""""
+        """ "and the command that rebuilds it.\""""
         where = self._built(project)
         r = project.zest("--what", str(where / "netlist.v"))
         assert r.ok, r
@@ -496,7 +502,7 @@ class TestWhatFlag:
         assert line, r
         assert "top=alu" in line and "width=16" in line, line
         # The command does rebuild it: running what it says makes the file again.
-        command = line[line.index("zest "):].strip().strip("`").split()
+        command = line[line.index("zest ") :].strip().strip("`").split()
         shutil.rmtree(where)
         again = project.zest(*command[1:])
         assert again.ok, again
@@ -512,7 +518,7 @@ class TestWhatFlag:
         assert "width=16" in r.output, r
 
     def test_a_fixed_place_output(self, project):
-        """"given a file or directory, it shows the task and parameter values that produced it\""""
+        """ "given a file or directory, it shows the task and parameter values that produced it\""""
         project.zestfile(self.ZESTFILE)
         assert project.zest("regs", "block=pcie").ok
         r = project.zest("--what", "gen/regs.txt")
@@ -530,8 +536,9 @@ class TestWhatFlag:
 
 # --rerun[=task,...] -------------------------------------------------------------------------------
 
+
 class TestRerunFlag:
-    """"| `--rerun[=task,...]` | Ignores the cache for all tasks, or just for the listed ones.
+    """ "| `--rerun[=task,...]` | Ignores the cache for all tasks, or just for the listed ones.
     Results are still stored. |" """
 
     ZESTFILE = """
@@ -600,8 +607,9 @@ class TestRerunFlag:
 
 # --keep-going, -k ---------------------------------------------------------------------------------
 
+
 class TestKeepGoingFlag:
-    """"| `--keep-going`, `-k` | Keeps running independent tasks after one fails. |" """
+    """ "| `--keep-going`, `-k` | Keeps running independent tasks after one fails. |" """
 
     # `after` can only start once `bad` has failed: it needs `waiter`, which waits for the flag
     # file that `bad` writes just before it fails. `waiter` and `bad` are independent.
@@ -646,6 +654,7 @@ class TestKeepGoingFlag:
 
 # -j <n> -------------------------------------------------------------------------------------------
 
+
 def _max_overlap(events: list[dict]) -> int:
     """The largest number of tasks running at once, from their "start" and "end" events."""
     points = sorted((e["time"], 1 if e["name"] == "start" else -1) for e in events)
@@ -657,7 +666,7 @@ def _max_overlap(events: list[dict]) -> int:
 
 
 class TestJobsFlag:
-    """"| `-j <n>` | Lets local tasks use `n` CPUs in total. This is the `cpus` setting. |" """
+    """ "| `-j <n>` | Lets local tasks use `n` CPUs in total. This is the `cpus` setting. |" """
 
     def test_one_cpu_runs_one_task_at_a_time(self, project):
         project.zestfile("""
@@ -714,8 +723,9 @@ class TestJobsFlag:
 
 # --on <executors> ---------------------------------------------------------------------------------
 
+
 class TestOnFlag:
-    """"| `--on <executors>` | Runs tasks with the given executors, e.g. `--on=farm`, `--on=local,farm`
+    """ "| `--on <executors>` | Runs tasks with the given executors, e.g. `--on=farm`, `--on=local,farm`
     or `--on=all`. This is the `executor` setting. |" """
 
     ZESTFILE = """
@@ -754,10 +764,12 @@ class TestOnFlag:
         r = project.zest("job", "farm_job", f"--on={value}")
         assert r.ok, r
         assert project.count("job") == 1 and project.count("farm_job") == 1
-        assert project.count("fake-farm.submit") == 0 or project.count("fake-farm.done") == project.count("fake-farm.submit")
+        assert project.count("fake-farm.submit") == 0 or project.count("fake-farm.done") == project.count(
+            "fake-farm.submit"
+        )
 
     def test_is_the_executor_setting(self, project):
-        """"This is the `executor` setting.\""""
+        """ "This is the `executor` setting.\""""
         project.zestfile(self.ZESTFILE)
         r = project.zest("job", env={"ZEST_EXECUTOR": "farm"})
         assert r.ok, r
@@ -766,8 +778,9 @@ class TestOnFlag:
 
 # --preset <name> ----------------------------------------------------------------------------------
 
+
 def test_preset_flag(project):
-    """"| `--preset <name>` | Applies a preset. |" """
+    """ "| `--preset <name>` | Applies a preset. |" """
     project.zestfile("""
         from zest import presets
         from zest_testing import record
@@ -784,8 +797,9 @@ def test_preset_flag(project):
 
 # --force ------------------------------------------------------------------------------------------
 
+
 class TestForceFlag:
-    """"| `--force` | Lets restoring from the cache replace or remove files that Zest has no copy of. |" """
+    """ "| `--force` | Lets restoring from the cache replace or remove files that Zest has no copy of. |" """
 
     # gen/out.txt is a fixed-place output. Running with spec "A", then "B", then "A" again makes
     # the third run a cache hit that has to restore gen/out.txt over a file the user has edited.
@@ -820,17 +834,17 @@ class TestForceFlag:
         assert project.count("gen") == 2  # it was a restore that was refused, not a rerun
 
     def test_the_error_names_the_file_and_says_what_to_do(self, project):
-        """"Zest doesn't ask questions while it runs. When something needs your decision, it stops with an
+        """ "Zest doesn't ask questions while it runs. When something needs your decision, it stops with an
         error that says what to do.\" - and Outputs: "an error that names the file and tells you to delete it or pass `--force`"."""
         self._edited_output_needing_restore(project)
-        r = project.zest_tty("gen", timeout=60)   # a terminal, with nobody to answer
+        r = project.zest_tty("gen", timeout=60)  # a terminal, with nobody to answer
         assert not r.ok, r
         assert "gen/out.txt" in r.out, r
         assert "--force" in r.out, r
         assert project.read("gen/out.txt") == "my edits"
 
     def test_with_it_the_restore_removes_files_zest_has_no_copy_of(self, project):
-        """"replace or remove files that Zest has no copy of\""""
+        """ "replace or remove files that Zest has no copy of\""""
         # ASSUMPTION: a file you added to an output directory that a restore has to replace counts as
         # a file Zest has no copy of, so the restore stops without `--force` and removes it with it.
         project.zestfile("""
@@ -864,8 +878,9 @@ class TestForceFlag:
 
 # --cache ------------------------------------------------------------------------------------------
 
+
 class TestCacheFlag:
-    """"| `--cache [--clear]` | Shows cache usage. `--clear` empties the cache. |" """
+    """ "| `--cache [--clear]` | Shows cache usage. `--clear` empties the cache. |" """
 
     ZESTFILE = """
         from zest import Out
@@ -885,7 +900,7 @@ class TestCacheFlag:
         assert project.count("synth") == 1
 
     def test_without_clear_it_keeps_the_cache(self, project):
-        """"`--cache` Shows cache usage.\" - it doesn't empty it."""
+        """ "`--cache` Shows cache usage.\" - it doesn't empty it."""
         project.zestfile(self.ZESTFILE)
         assert project.zest("synth").ok
         assert project.zest("--cache").ok
@@ -893,7 +908,7 @@ class TestCacheFlag:
         assert project.count("synth") == 1
 
     def test_clears_it(self, project):
-        """"`--clear` empties the cache.\""""
+        """ "`--clear` empties the cache.\""""
         project.zestfile(self.ZESTFILE)
         assert project.zest("synth").ok
         r = project.zest("--cache", "--clear")
@@ -902,10 +917,10 @@ class TestCacheFlag:
         assert project.count("synth") == 2
 
     def test_clears_it_without_asking(self, project):
-        """"`--clear` empties the cache without asking\" (and "Zest doesn't ask questions while it runs")."""
+        """ "`--clear` empties the cache without asking\" (and "Zest doesn't ask questions while it runs")."""
         project.zestfile(self.ZESTFILE)
         assert project.zest("synth").ok
-        r = project.zest_tty("--cache", "--clear", timeout=60)   # a terminal with nobody typing
+        r = project.zest_tty("--cache", "--clear", timeout=60)  # a terminal with nobody typing
         assert r.ok, r
         assert project.zest("synth").ok
         assert project.count("synth") == 2
@@ -913,16 +928,20 @@ class TestCacheFlag:
 
 # -C <dir> -----------------------------------------------------------------------------------------
 
+
 class TestDirectoryFlag:
-    """"| `-C <dir>` | Runs as if `zest` were started in `<dir>`. |" """
+    """ "| `-C <dir>` | Runs as if `zest` were started in `<dir>`. |" """
 
     def test_uses_the_zestfile_found_from_dir(self, project):
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest_testing import record
 
             def job():
                 record("job")
-        """, dir="sub")
+        """,
+            dir="sub",
+        )
         r = project.zest("-C", "sub", "job")
         assert r.ok, r
         assert project.count("job") == 1
@@ -957,18 +976,23 @@ class TestDirectoryFlag:
 
 # --completions <shell> ----------------------------------------------------------------------------
 
+
 class TestCompletionsFlag:
-    """"| `--completions <shell>` | Prints a tab-completion script for bash, zsh or fish. |" """
+    """ "| `--completions <shell>` | Prints a tab-completion script for bash, zsh or fish. |" """
 
     # ASSUMPTION: the script is meant to be loaded into the shell (e.g. `source <(zest
     # --completions bash)` or `eval "$(zest --completions zsh)"`), and registers completion for
     # the `zest` command when it is.
-    REGISTERED = {
-        "bash": ["bash", "--norc", "--noprofile", "-c",
-                 'source "$1" >/dev/null && complete -p zest', "_"],
-        "zsh": ["zsh", "-f", "-c",
-                'autoload -Uz compinit && compinit -u -D && source "$1" >/dev/null; (( $+_comps[zest] ))', "_"],
-        "fish": ["fish", "--no-config", "-c", 'source $argv[1]; complete -c zest | string length -q'],
+    REGISTERED: ClassVar[dict[str, list[str]]] = {
+        "bash": ["bash", "--norc", "--noprofile", "-c", 'source "$1" >/dev/null && complete -p zest', "_"],
+        "zsh": [
+            "zsh",
+            "-f",
+            "-c",
+            'autoload -Uz compinit && compinit -u -D && source "$1" >/dev/null; (( $+_comps[zest] ))',
+            "_",
+        ],
+        "fish": ["fish", "--no-config", "-c", "source $argv[1]; complete -c zest | string length -q"],
     }
 
     @pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
@@ -985,15 +1009,23 @@ class TestCompletionsFlag:
             return  # the script is checked above; loading it needs the shell itself
         script = tmp_path / f"zest-completion.{shell}"
         script.write_text(r.out)
-        check = subprocess.run([*self.REGISTERED[shell], str(script)], capture_output=True, text=True,
-                               env=project.env, cwd=tmp_path, timeout=30)
+        check = subprocess.run(
+            [*self.REGISTERED[shell], str(script)],
+            capture_output=True,
+            text=True,
+            env=project.env,
+            cwd=tmp_path,
+            timeout=30,
+            check=False,
+        )
         assert check.returncode == 0, (r, check.stdout, check.stderr)
 
 
 # Tab completion -----------------------------------------------------------------------------------
 
+
 class TestTabCompletion:
-    """"Tab completion covers task names, parameter names and choice values, and completes `Path`
+    """ "Tab completion covers task names, parameter names and choice values, and completes `Path`
     values as files." """
 
     ZESTFILE = """
@@ -1037,8 +1069,9 @@ class TestTabCompletion:
 
 # Questions and warnings ---------------------------------------------------------------------------
 
+
 class TestWarnings:
-    """"Warnings go to stderr, start with `warning:`, and don't change the exit status." """
+    """ "Warnings go to stderr, start with `warning:`, and don't change the exit status." """
 
     # Two Zestfiles that define `width` with different types make Zest warn (see test_shared_parameters.py).
     def _conflicting(self, project):
@@ -1055,7 +1088,8 @@ class TestWarnings:
             def top_task(width, dep=needs(lib.show)):
                 record("top_task", width=width)
         """)
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest import parameter
             from zest_testing import record
 
@@ -1065,7 +1099,9 @@ class TestWarnings:
 
             def show(width):
                 record("lib.show", width=width)
-        """, dir="lib")
+        """,
+            dir="lib",
+        )
 
     def test_a_warning_goes_to_stderr_and_starts_with_warning(self, project):
         self._conflicting(project)
@@ -1083,7 +1119,7 @@ class TestWarnings:
 
 
 class TestZestDoesntAskQuestions:
-    """"Zest doesn't ask questions while it runs. When something needs your decision, it stops with an
+    """ "Zest doesn't ask questions while it runs. When something needs your decision, it stops with an
     error that says what to do." """
 
     def test_a_task_run_on_a_terminal_doesnt_wait_for_an_answer(self, project):

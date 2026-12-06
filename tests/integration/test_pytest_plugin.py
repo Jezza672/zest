@@ -53,48 +53,63 @@ def line_with(result, text: str) -> str:
 
 
 class TestCollection:
-    """"Installing Zest also installs a pytest plugin that collects `Zestfile.py` files, so running
+    """ "Installing Zest also installs a pytest plugin that collects `Zestfile.py` files, so running
     `pytest` in a directory runs the tests of every Zestfile below it." """
 
     def test_tests_of_every_zestfile_below_the_directory_run(self, pytester, project):
-        """"running `pytest` in a directory runs the tests of every Zestfile below it\""""
-        zestfile(pytester, """
+        """ "running `pytest` in a directory runs the tests of every Zestfile below it\""""
+        zestfile(
+            pytester,
+            """
             from zest import test
             from zest_testing import record
 
             @test
             def top_test():
                 record("top_test")
-        """)
-        zestfile(pytester, """
+        """,
+        )
+        zestfile(
+            pytester,
+            """
             from zest import test
             from zest_testing import record
 
             @test
             def sub_test():
                 record("sub_test")
-        """, dir="sub")
-        zestfile(pytester, """
+        """,
+            dir="sub",
+        )
+        zestfile(
+            pytester,
+            """
             from zest import test
             from zest_testing import record
 
             @test
             def deep_test():
                 record("deep_test")
-        """, dir="sub/deeper")
+        """,
+            dir="sub/deeper",
+        )
         result = pytester.runpytest_subprocess("-v")
         result.assert_outcomes(passed=3)
-        result.stdout.fnmatch_lines([
-            "*Zestfile.py::top_test*PASSED*",
-            "*sub/Zestfile.py::sub_test*PASSED*",
-            "*sub/deeper/Zestfile.py::deep_test*PASSED*",
-        ])
+        result.stdout.fnmatch_lines(
+            [
+                "*Zestfile.py::top_test*PASSED*",
+                "*sub/Zestfile.py::sub_test*PASSED*",
+                "*sub/deeper/Zestfile.py::deep_test*PASSED*",
+            ]
+        )
         assert [project.count(n) for n in ("top_test", "sub_test", "deep_test")] == [1, 1, 1]
 
     def test_only_tests_are_collected(self, pytester, project):
-        """"runs the tests of every Zestfile below it" - a task that isn't a `@test` isn't one."""
+        """ "runs the tests of every Zestfile below it" - a task that isn't a `@test` isn't one."""
         # ASSUMPTION: plain tasks are not collected as pytest tests.
-        zestfile(pytester, """
+        zestfile(
+            pytester,
+            """
             from zest import test
             from zest_testing import record
 
@@ -104,7 +119,8 @@ class TestCollection:
             @test
             def check():
                 record("check")
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess("-v")
         result.assert_outcomes(passed=1)
         assert project.count("check") == 1
@@ -112,13 +128,13 @@ class TestCollection:
 
 
 class TestParameterisedTests:
-    """"**Parameterised tests:** a test that sweeps one of its own parameters appears as one pytest
+    """ "**Parameterised tests:** a test that sweeps one of its own parameters appears as one pytest
     test per point, like `pytest.mark.parametrize`. In the example, `sim_passes` appears as
     `Zestfile.py::sim_passes[seed=3]` and so on. A test that depends on a fan-out, like
     `regression`, is a single test." """
 
     def test_one_pytest_test_per_point(self, pytester):
-        """"`sim_passes` appears as `Zestfile.py::sim_passes[seed=3]` and so on\""""
+        """ "`sim_passes` appears as `Zestfile.py::sim_passes[seed=3]` and so on\""""
         zestfile(pytester, SIM)
         result = pytester.runpytest_subprocess("--collect-only", "-q")
         ids = [line.strip() for line in result.stdout.lines if "::" in line]
@@ -126,7 +142,7 @@ class TestParameterisedTests:
             assert f"Zestfile.py::sim_passes[seed={seed}]" in ids
 
     def test_fan_out_dependant_is_a_single_test(self, pytester):
-        """"A test that depends on a fan-out, like `regression`, is a single test.\""""
+        """ "A test that depends on a fan-out, like `regression`, is a single test.\""""
         zestfile(pytester, SIM)
         result = pytester.runpytest_subprocess("--collect-only", "-q")
         ids = [line.strip() for line in result.stdout.lines if "::" in line]
@@ -135,7 +151,7 @@ class TestParameterisedTests:
         assert len(ids) == 4
 
     def test_running_all_points_and_the_fan_out_test(self, pytester, project):
-        """"In the example, `sim_passes` and `regression` share the same 100 `sim` runs" - as tests."""
+        """ "In the example, `sim_passes` and `regression` share the same 100 `sim` runs" - as tests."""
         zestfile(pytester, SIM)
         result = pytester.runpytest_subprocess("-v")
         result.assert_outcomes(passed=4)
@@ -143,7 +159,7 @@ class TestParameterisedTests:
         assert sorted(e["seed"] for e in project.events("sim")) == [0, 1, 2]
 
     def test_one_point_by_test_id(self, pytester, project):
-        """"`-k` and test IDs work as usual.\""""
+        """ "`-k` and test IDs work as usual.\""""
         zestfile(pytester, SIM)
         result = pytester.runpytest_subprocess("Zestfile.py::sim_passes[seed=2]")
         result.assert_outcomes(passed=1)
@@ -152,7 +168,7 @@ class TestParameterisedTests:
 
 
 class TestMarks:
-    """"**Marks:** pytest marks work directly on test tasks, e.g. `@pytest.mark.nightly` and then
+    """ "**Marks:** pytest marks work directly on test tasks, e.g. `@pytest.mark.nightly` and then
     `pytest -m nightly`. `-k` and test IDs work as usual." """
 
     SOURCE = """
@@ -175,7 +191,7 @@ class TestMarks:
         zestfile(pytester, self.SOURCE)
 
     def test_m_selects_marked_tests(self, pytester, project):
-        """"`@pytest.mark.nightly` and then `pytest -m nightly`\""""
+        """ "`@pytest.mark.nightly` and then `pytest -m nightly`\""""
         self._setup(pytester)
         result = pytester.runpytest_subprocess("-m", "nightly")
         result.assert_outcomes(passed=1)
@@ -183,7 +199,7 @@ class TestMarks:
         assert project.count("quick_check") == 0
 
     def test_m_not_deselects_marked_tests(self, pytester, project):
-        """"pytest marks work directly on test tasks\""""
+        """ "pytest marks work directly on test tasks\""""
         self._setup(pytester)
         result = pytester.runpytest_subprocess("-m", "not nightly")
         result.assert_outcomes(passed=1)
@@ -191,7 +207,7 @@ class TestMarks:
         assert project.count("quick_check") == 1
 
     def test_k_selects_by_name(self, pytester, project):
-        """"`-k` and test IDs work as usual.\""""
+        """ "`-k` and test IDs work as usual.\""""
         self._setup(pytester)
         result = pytester.runpytest_subprocess("-k", "quick")
         result.assert_outcomes(passed=1)
@@ -199,7 +215,7 @@ class TestMarks:
         assert project.count("slow_check") == 0
 
     def test_test_id_selects_one_test(self, pytester, project):
-        """"`-k` and test IDs work as usual.\""""
+        """ "`-k` and test IDs work as usual.\""""
         self._setup(pytester)
         result = pytester.runpytest_subprocess("Zestfile.py::slow_check")
         result.assert_outcomes(passed=1)
@@ -208,26 +224,31 @@ class TestMarks:
 
 
 class TestOutcomes:
-    """"**Outcomes:** a test that raises is reported as *failed*. A test whose dependency failed is
+    """ "**Outcomes:** a test that raises is reported as *failed*. A test whose dependency failed is
     reported as an *error*, naming the dependency, and that dependency's failure is reported only
     once. Failure reports include the end of the log, the chain of tasks and a command that reruns
     just the failing task." """
 
     def test_a_test_that_raises_is_failed(self, pytester):
-        """"a test that raises is reported as *failed*\""""
-        zestfile(pytester, """
+        """ "a test that raises is reported as *failed*\""""
+        zestfile(
+            pytester,
+            """
             from zest import test, TaskFailed
 
             @test
             def broken():
                 raise TaskFailed("the check did not pass")
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(failed=1)
 
     def test_a_test_whose_dependency_failed_is_an_error(self, pytester, project):
-        """"A test whose dependency failed is reported as an *error*, naming the dependency\""""
-        zestfile(pytester, """
+        """ "A test whose dependency failed is reported as an *error*, naming the dependency\""""
+        zestfile(
+            pytester,
+            """
             from zest import test, needs, TaskFailed
             from zest_testing import record
 
@@ -237,17 +258,20 @@ class TestOutcomes:
             @test
             def uses_base(b=needs(base_setup)):
                 record("uses_base")
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(errors=1)
         assert "base_setup" in result.stdout.str()
         assert project.count("uses_base") == 0
 
     def test_dependency_failure_is_reported_once(self, pytester):
-        """"that dependency's failure is reported only once\""""
+        """ "that dependency's failure is reported only once\""""
         # ASSUMPTION: with two tests that depend on one failing task, its message appears exactly
         # once in the whole output.
-        zestfile(pytester, """
+        zestfile(
+            pytester,
+            """
             from zest import test, needs, TaskFailed
 
             def base_setup():
@@ -260,14 +284,17 @@ class TestOutcomes:
             @test
             def second(b=needs(base_setup)):
                 pass
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(errors=2)
         assert result.stdout.str().count("base exploded") == 1
 
     def test_failure_report_has_end_of_log_and_rerun_command(self, pytester):
-        """"Failure reports include the end of the log ... and a command that reruns just the failing task.\""""
-        zestfile(pytester, """
+        """ "Failure reports include the end of the log ... and a command that reruns just the failing task.\""""
+        zestfile(
+            pytester,
+            """
             from zest import test, TaskFailed
 
             @test
@@ -275,7 +302,8 @@ class TestOutcomes:
                 for i in range(60):
                     print(f"log-line-{i}")
                 raise TaskFailed("nope")
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(failed=1)
         text = result.stdout.str()
@@ -283,8 +311,10 @@ class TestOutcomes:
         assert re.search(r"zest\s+noisy_failure\b", text)
 
     def test_error_report_has_chain_and_rerun_command_for_the_dependency(self, pytester):
-        """"Failure reports include ... the chain of tasks and a command that reruns just the failing task.\""""
-        zestfile(pytester, """
+        """ "Failure reports include ... the chain of tasks and a command that reruns just the failing task.\""""
+        zestfile(
+            pytester,
+            """
             from zest import test, needs, TaskFailed
 
             def leaf_task():
@@ -295,7 +325,8 @@ class TestOutcomes:
             @test
             def top_test(x=needs(leaf_task)):
                 pass
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(errors=1)
         text = result.stdout.str()
@@ -305,7 +336,7 @@ class TestOutcomes:
 
 
 class TestCachedPasses:
-    """"**Cached passes** are reported as passed and marked as cached in pytest's verbose output.
+    """ "**Cached passes** are reported as passed and marked as cached in pytest's verbose output.
     `pytest --zest-rerun` ignores the cache." """
 
     SOURCE = """
@@ -318,7 +349,7 @@ class TestCachedPasses:
     """
 
     def test_cached_pass_is_passed_and_marked_cached(self, pytester, project):
-        """"Cached passes are reported as passed and marked as cached in pytest's verbose output.\""""
+        """ "Cached passes are reported as passed and marked as cached in pytest's verbose output.\""""
         zestfile(pytester, self.SOURCE)
         first = pytester.runpytest_subprocess("-v")
         first.assert_outcomes(passed=1)
@@ -330,7 +361,7 @@ class TestCachedPasses:
         assert project.count("stable") == 1
 
     def test_zest_rerun_ignores_the_cache(self, pytester, project):
-        """"`pytest --zest-rerun` ignores the cache.\""""
+        """ "`pytest --zest-rerun` ignores the cache.\""""
         zestfile(pytester, self.SOURCE)
         pytester.runpytest_subprocess().assert_outcomes(passed=1)
         again = pytester.runpytest_subprocess("--zest-rerun", "-v")
@@ -340,13 +371,15 @@ class TestCachedPasses:
 
 
 class TestScheduling:
-    """"**Scheduling:** Zest runs the selected tests with its own scheduling, parallelism and
+    """ "**Scheduling:** Zest runs the selected tests with its own scheduling, parallelism and
     executors, and pytest reports each test as it finishes." """
 
     def test_independent_tests_run_in_parallel(self, pytester):
-        """"Zest runs the selected tests with its own scheduling, parallelism and executors\""""
+        """ "Zest runs the selected tests with its own scheduling, parallelism and executors\""""
         # ASSUMPTION: with no options, Zest's default CPU budget allows two one-CPU tests at once.
-        zestfile(pytester, """
+        zestfile(
+            pytester,
+            """
             from zest import test
             from zest_testing import barrier
 
@@ -357,13 +390,16 @@ class TestScheduling:
             @test
             def right():
                 barrier("pair", 2)
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(passed=2)
 
     def test_tests_use_zests_executors(self, pytester, project):
-        """"Zest runs the selected tests with its own scheduling, parallelism and executors\""""
-        zestfile(pytester, """
+        """ "Zest runs the selected tests with its own scheduling, parallelism and executors\""""
+        zestfile(
+            pytester,
+            """
             from zest import test, executor, runs_on
             from zest_testing import record
 
@@ -377,17 +413,20 @@ class TestScheduling:
             @test
             def near():
                 record("near")
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(passed=2)
         assert project.count("far") == 1 and project.count("near") == 1
         assert project.count("fake-farm.submit") == 1
 
     def test_tests_use_zests_cpu_budget(self, pytester, project):
-        """"Zest runs the selected tests with its own scheduling, parallelism and executors\" - the
+        """ "Zest runs the selected tests with its own scheduling, parallelism and executors\" - the
         `cpus` setting limits how many run at once."""
         pytester.makepyprojecttoml("[tool.zest]\ncpus = 1\n")
-        zestfile(pytester, """
+        zestfile(
+            pytester,
+            """
             import os, time
             from pathlib import Path
             from zest import test
@@ -409,15 +448,18 @@ class TestScheduling:
             @test
             def two():
                 _busy("two")
-        """)
+        """,
+        )
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(passed=2)
         assert [e["n"] for e in project.events("busy")] == [1, 1]
 
     def test_each_test_is_reported_as_it_finishes(self, pytester, monkeypatch, tmp_path):
-        """"pytest reports each test as it finishes.\""""
+        """ "pytest reports each test as it finishes.\""""
         release = tmp_path / "release-slow"
-        zestfile(pytester, f"""
+        zestfile(
+            pytester,
+            f"""
             from pathlib import Path
             from zest import test
             from zest_testing import wait_for_file
@@ -429,13 +471,17 @@ class TestScheduling:
             @test
             def slow_one():
                 wait_for_file({str(release)!r})
-        """)
+        """,
+        )
         monkeypatch.setenv("PYTHONUNBUFFERED", "1")
         import subprocess
         import sys
 
-        proc = pytester.popen([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider"],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = pytester.popen(
+            [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
         try:
             seen = ""
             deadline = time.monotonic() + 30
@@ -455,11 +501,13 @@ class TestScheduling:
 
 
 class TestNoDuplicates:
-    """"**No duplicates:** a test is collected only from the Zestfile that defines it, so tests that
+    """ "**No duplicates:** a test is collected only from the Zestfile that defines it, so tests that
     another Zestfile includes aren't collected twice." """
 
     def _setup(self, pytester):
-        zestfile(pytester, """
+        zestfile(
+            pytester,
+            """
             from zest import test, include
             from zest_testing import record
 
@@ -468,25 +516,30 @@ class TestNoDuplicates:
             @test
             def own_test():
                 record("own_test")
-        """)
-        zestfile(pytester, """
+        """,
+        )
+        zestfile(
+            pytester,
+            """
             from zest import test
             from zest_testing import record
 
             @test
             def lib_test():
                 record("lib_test")
-        """, dir="lib")
+        """,
+            dir="lib",
+        )
 
     def test_included_test_is_collected_once(self, pytester):
-        """"a test is collected only from the Zestfile that defines it\""""
+        """ "a test is collected only from the Zestfile that defines it\""""
         self._setup(pytester)
         result = pytester.runpytest_subprocess("--collect-only", "-q")
         ids = [line.strip() for line in result.stdout.lines if "::" in line]
         assert sorted(ids) == ["Zestfile.py::own_test", "lib/Zestfile.py::lib_test"]
 
     def test_included_test_runs_once(self, pytester, project):
-        """"tests that another Zestfile includes aren't collected twice\""""
+        """ "tests that another Zestfile includes aren't collected twice\""""
         self._setup(pytester)
         result = pytester.runpytest_subprocess()
         result.assert_outcomes(passed=2)
@@ -494,11 +547,11 @@ class TestNoDuplicates:
 
 
 class TestJUnitXml:
-    """"Editors and CI systems that understand pytest therefore show Zest tests like any other tests,
+    """ "Editors and CI systems that understand pytest therefore show Zest tests like any other tests,
     for example in an editor's test view or in JUnit XML reports." """
 
     def test_junit_xml_lists_every_test(self, pytester):
-        """"Zest tests like any other tests, for example ... in JUnit XML reports.\""""
+        """ "Zest tests like any other tests, for example ... in JUnit XML reports.\""""
         zestfile(pytester, SIM.replace("passed=True", "passed=seed != 1"))
         result = pytester.runpytest_subprocess("--junitxml=report.xml")
         result.assert_outcomes(passed=3, failed=1)

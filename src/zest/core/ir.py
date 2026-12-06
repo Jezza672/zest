@@ -74,15 +74,11 @@ Choose = namedtuple("Choose", "param branches default", defaults=((), None))
 Choose.__doc__ = """A dependency picked by the value of the parameter `param`: `branches` are (choice, task key) pairs and
 `default` an `Encoded` or None."""
 
-Link = namedtuple(
-    "Link", "param target fixed each choose", defaults=(None, None, (), (), None)
-)
+Link = namedtuple("Link", "param target fixed each choose", defaults=(None, None, (), (), None))
 Link.__doc__ = """A dependency. `param` is the parameter that receives its result, None for the decorator form.
 `target` is a task key, None when `choose` picks it. `fixed` are (name, Encoded) pairs and `each` is a tuple of
 `Each`, one per swept parameter."""
-Outputs = namedtuple(
-    "Outputs", "template creates modifies local fingerprint", defaults=(None, (), (), (), None)
-)
+Outputs = namedtuple("Outputs", "template creates modifies local fingerprint", defaults=(None, (), (), (), None))
 
 
 class TaskSpec(

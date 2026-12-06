@@ -58,6 +58,7 @@ def _tab_complete(project, line: str) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
 
 
@@ -67,7 +68,7 @@ def _tab_complete(project, line: str) -> subprocess.CompletedProcess:
 
 
 class TestSourceEvaluatedEveryInvocationNeverCached:
-    """"A source is an input that is evaluated on every invocation and isn't cached." """
+    """ "A source is an input that is evaluated on every invocation and isn't cached." """
 
     ZESTFILE = """
         from pathlib import Path
@@ -91,7 +92,7 @@ class TestSourceEvaluatedEveryInvocationNeverCached:
     """
 
     def test_evaluated_on_every_invocation(self, project):
-        """"evaluated on every invocation" - even when the task that needs it is cached."""
+        """ "evaluated on every invocation" - even when the task that needs it is cached."""
         project.zestfile(self.ZESTFILE)
         project.write("settings.txt", "fast\n")
         for _ in range(3):
@@ -101,7 +102,7 @@ class TestSourceEvaluatedEveryInvocationNeverCached:
         assert project.count("build") == 1
 
     def test_result_is_never_reused_from_an_earlier_invocation(self, project):
-        """"isn't cached": each invocation sees the source's current result."""
+        """ "isn't cached": each invocation sees the source's current result."""
         project.zestfile(self.ZESTFILE)
         project.write("settings.txt", "fast\n")
         assert project.zest("check").ok
@@ -111,7 +112,7 @@ class TestSourceEvaluatedEveryInvocationNeverCached:
         assert [e["value"] for e in project.events("check")] == ["fast", "slow"]
 
     def test_shared_source_evaluated_once_per_invocation(self, project):
-        """"evaluated on every invocation": once, however many tasks in the invocation need it."""
+        """ "evaluated on every invocation": once, however many tasks in the invocation need it."""
         # ASSUMPTION: like any shared dependency ("a dependency shared by two of the tasks
         # runs only once"), a source needed by two tasks is evaluated once per invocation.
         project.zestfile(self.ZESTFILE)
@@ -124,7 +125,7 @@ class TestSourceEvaluatedEveryInvocationNeverCached:
 
 
 class TestSourceResultDecidesRerun:
-    """"Its result decides whether the tasks that depend on it need to re-run." """
+    """ "Its result decides whether the tasks that depend on it need to re-run." """
 
     ZESTFILE = """
         from pathlib import Path
@@ -172,7 +173,7 @@ class TestSourceResultDecidesRerun:
 
 
 class TestStaticSource:
-    """"# A static source: files and globs, relative to this Zestfile.
+    """ "# A static source: files and globs, relative to this Zestfile.
     configs = source("config.toml", "configs/*.yaml")" """
 
     ZESTFILE = """
@@ -208,7 +209,7 @@ class TestStaticSource:
         )
 
     def test_result_is_a_sorted_list_of_absolute_paths(self, project):
-        """"A static source gives a sorted list of absolute `Path`s, so its order is the same on every
+        """ "A static source gives a sorted list of absolute `Path`s, so its order is the same on every
         machine." """
         project.zestfile("""
             from pathlib import Path
@@ -236,7 +237,7 @@ class TestStaticSource:
         )
 
     def test_paths_are_relative_to_the_zestfile(self, project):
-        """"relative to this Zestfile" - not to the directory `zest` was run from."""
+        """ "relative to this Zestfile" - not to the directory `zest` was run from."""
         project.zestfile(self.ZESTFILE, dir="hw")
         self._files(project, "hw")
         # Decoys next to where zest is run, and above the Zestfile.
@@ -251,7 +252,7 @@ class TestStaticSource:
         )
 
     def test_editing_a_listed_file_reruns_dependants(self, project):
-        """"Its result decides whether the tasks that depend on it need to re-run." """
+        """ "Its result decides whether the tasks that depend on it need to re-run." """
         project.zestfile(self.ZESTFILE)
         self._files(project)
         assert project.zest("build").ok
@@ -261,7 +262,7 @@ class TestStaticSource:
         assert project.count("build") == 2
 
     def test_rewriting_identical_content_does_not_rerun(self, project):
-        """"Its result decides whether the tasks that depend on it need to re-run." """
+        """ "Its result decides whether the tasks that depend on it need to re-run." """
         project.zestfile(self.ZESTFILE)
         self._files(project)
         assert project.zest("build").ok
@@ -271,7 +272,7 @@ class TestStaticSource:
         assert project.count("build") == 1
 
     def test_new_file_matching_the_glob_reruns_dependants(self, project):
-        """"evaluated on every invocation" - so a new file matching the glob is seen."""
+        """ "evaluated on every invocation" - so a new file matching the glob is seen."""
         project.zestfile(self.ZESTFILE)
         self._files(project)
         assert project.zest("build").ok
@@ -282,7 +283,7 @@ class TestStaticSource:
         assert project.path("configs/c.yaml").resolve() in _resolved(project.events("build")[-1]["files"])
 
     def test_new_file_not_matching_does_not_rerun(self, project):
-        """"Its result decides whether the tasks that depend on it need to re-run." """
+        """ "Its result decides whether the tasks that depend on it need to re-run." """
         project.zestfile(self.ZESTFILE)
         self._files(project)
         assert project.zest("build").ok
@@ -298,7 +299,7 @@ class TestStaticSource:
 
 
 class TestDynamicSource:
-    """"# A dynamic source: a function, evaluated on every invocation.
+    """ "# A dynamic source: a function, evaluated on every invocation.
     @source
     def design_files(top: str) -> list[Path]:"
     "A task uses a source the same way it uses any other dependency, e.g. `srcs=needs(design_files)`." """
@@ -339,7 +340,7 @@ class TestDynamicSource:
         assert _resolved(event["srcs"]) == _resolved([project.path("rtl/alu/adder.sv"), project.path("rtl/alu/alu.sv")])
 
     def test_source_takes_parameters(self, project):
-        """"A source can take parameters ... just like a task." """
+        """ "A source can take parameters ... just like a task." """
         project.zestfile(self.ZESTFILE)
         self._rtl(project)
         assert project.zest("synth", "top=alu").ok
@@ -348,7 +349,7 @@ class TestDynamicSource:
         assert _resolved(project.events("synth")[-1]["srcs"]) == _resolved([project.path("rtl/soc/soc.sv")])
 
     def test_evaluated_every_invocation_dependant_cached(self, project):
-        """"evaluated on every invocation" """
+        """ "evaluated on every invocation" """
         project.zestfile(self.ZESTFILE)
         self._rtl(project)
         assert project.zest("synth", "top=alu").ok
@@ -358,7 +359,7 @@ class TestDynamicSource:
         assert project.count("synth") == 1
 
     def test_new_file_in_result_reruns_dependant(self, project):
-        """"Its result decides whether the tasks that depend on it need to re-run." """
+        """ "Its result decides whether the tasks that depend on it need to re-run." """
         project.zestfile(self.ZESTFILE)
         self._rtl(project)
         assert project.zest("synth", "top=alu").ok
@@ -368,7 +369,7 @@ class TestDynamicSource:
         assert project.count("synth") == 2
 
     def test_content_of_returned_paths_counts(self, project):
-        """"Its result decides whether the tasks that depend on it need to re-run." and, from Caching,
+        """ "Its result decides whether the tasks that depend on it need to re-run." and, from Caching,
         "The content of any `Path` it receives, whether from a parameter, a source or a dependency." """
         project.zestfile(self.ZESTFILE)
         self._rtl(project)
@@ -379,7 +380,7 @@ class TestDynamicSource:
         assert project.count("synth") == 2
 
     def test_change_to_files_outside_result_does_not_rerun(self, project):
-        """"the tasks that depend on it only rerun when its result changes." """
+        """ "the tasks that depend on it only rerun when its result changes." """
         project.zestfile(self.ZESTFILE)
         self._rtl(project)
         assert project.zest("synth", "top=alu").ok
@@ -390,7 +391,7 @@ class TestDynamicSource:
 
 
 class TestSourceUsesNeeds:
-    """"A source can take parameters and use `needs` just like a task." """
+    """ "A source can take parameters and use `needs` just like a task." """
 
     def test_source_needs_a_task(self, project):
         project.zestfile("""
@@ -447,7 +448,7 @@ class TestSourceUsesNeeds:
         assert project.events("show")[0]["files"] == ["rtl/uart/top.sv"]
 
     def test_decorator_form_on_a_tool_version_source(self, project):
-        """"@source
+        """ "@source
         def tool_version() -> str:
             return sh("synth-tool --version", quiet=True).out"
         with "@needs(tool_version)" on the task, from the Output directories example."""
@@ -482,7 +483,7 @@ class TestSourceUsesNeeds:
 
 
 class TestSourceIsAlwaysPlusHidden:
-    """"`@source` behaves like `@always` plus `@hidden`: the source is evaluated every time, but the
+    """ "`@source` behaves like `@always` plus `@hidden`: the source is evaluated every time, but the
     tasks that depend on it only rerun when its result changes." """
 
     ZESTFILE = """
@@ -513,7 +514,7 @@ class TestSourceIsAlwaysPlusHidden:
 
     @pytest.mark.parametrize("args", [[], ["--list"]], ids=["zest", "zest --list"])
     def test_not_in_task_list(self, project, args):
-        """"@hidden" - hidden tasks "aren't shown in the task list"."""
+        """ "@hidden" - hidden tasks "aren't shown in the task list"."""
         self._setup(project)
         r = project.zest(*args)
         assert r.ok, r
@@ -521,7 +522,7 @@ class TestSourceIsAlwaysPlusHidden:
         assert "tool_version" not in r.out
 
     def test_listed_with_all(self, project):
-        """"@hidden" - "`zest --list --all` shows them too." """
+        """ "@hidden" - "`zest --list --all` shows them too." """
         self._setup(project)
         r = project.zest("--list", "--all")
         assert r.ok, r
@@ -529,7 +530,7 @@ class TestSourceIsAlwaysPlusHidden:
         assert "tool_version" in r.out
 
     def test_static_source_hidden_too(self, project):
-        """"Tasks marked `@hidden`, which includes all sources" - static sources as well, listed under
+        """ "Tasks marked `@hidden`, which includes all sources" - static sources as well, listed under
         "the name they're assigned to"."""
         self._setup(project)
         listed = project.zest("--list")
@@ -540,7 +541,7 @@ class TestSourceIsAlwaysPlusHidden:
         assert "configs" in everything.out
 
     def test_can_still_be_run_and_is_evaluated_every_time(self, project):
-        """"@hidden" tasks "can still be run"; "@always": "the source is evaluated every time"."""
+        """ "@hidden" tasks "can still be run"; "@always": "the source is evaluated every time"."""
         self._setup(project)
         assert project.zest("tool_version").ok
         r = project.zest("tool_version")
@@ -548,7 +549,7 @@ class TestSourceIsAlwaysPlusHidden:
         assert project.count("tool_version") == 2
 
     def test_dependants_rerun_only_when_result_changes(self, project):
-        """"the source is evaluated every time, but the tasks that depend on it only rerun when its
+        """ "the source is evaluated every time, but the tasks that depend on it only rerun when its
         result changes." """
         self._setup(project)
         assert project.zest("synth").ok
@@ -567,8 +568,10 @@ class TestSourceIsAlwaysPlusHidden:
 
 
 def test_language_plugin_provides_sources_and_helpers(project):
-    """"Language plugins are ordinary Python libraries that provide sources and helpers." """
-    project.write("vendor/zest_demo_lang.py", """
+    """ "Language plugins are ordinary Python libraries that provide sources and helpers." """
+    project.write(
+        "vendor/zest_demo_lang.py",
+        """
         from zest import source, sh
         from zest_testing import record
 
@@ -579,7 +582,8 @@ def test_language_plugin_provides_sources_and_helpers(project):
 
         def lang_flags(*names: str) -> list[str]:
             return [f"--{n}" for n in names]
-    """)
+    """,
+    )
     project.zestfile("""
         from pathlib import Path
         from zest import needs, sh, Out
@@ -619,14 +623,16 @@ def test_language_plugin_provides_sources_and_helpers(project):
 
 
 class TestOwnership:
-    """"Sources and tasks belong to the Zestfile that creates them, under the name they're assigned to.
+    """ "Sources and tasks belong to the Zestfile that creates them, under the name they're assigned to.
     That covers the functions it defines, and the ones made by calls such as `source(...)`,
     `include(...)` or a plugin's `rtl = sv_sources(top="soc")`. A source or task that is only imported
     from a module doesn't belong to the Zestfile, so it isn't listed and can't be run by name, but it
     can still be used in `needs(...)`." """
 
     def _plugin(self, project):
-        project.write("vendor/zest_demo_rtl.py", """
+        project.write(
+            "vendor/zest_demo_rtl.py",
+            """
             from zest import source
             from zest_testing import record
 
@@ -641,7 +647,8 @@ class TestOwnership:
             def imported_source() -> str:
                 record("imported_source")
                 return "imported"
-        """)
+        """,
+        )
         return f"{project.path('vendor')}{os.pathsep}{project.env['PYTHONPATH']}"
 
     def test_source_made_by_a_plugin_call_is_listed_under_its_name(self, project):
@@ -697,7 +704,7 @@ class TestOwnership:
 
 
 class TestTopLevelRunsOnEveryInvocation:
-    """"It runs on every `zest` invocation, including listing tasks and tab completion." """
+    """ "It runs on every `zest` invocation, including listing tasks and tab completion." """
 
     ZESTFILE = """
         from zest_testing import record
@@ -730,7 +737,7 @@ class TestTopLevelRunsOnEveryInvocation:
 
 
 class TestSourceOnlyEvaluatedWhenNeeded:
-    """"Put anything expensive, such as globbing a large tree or running a command, inside a source,
+    """ "Put anything expensive, such as globbing a large tree or running a command, inside a source,
     which is only evaluated when it is needed." """
 
     ZESTFILE = """

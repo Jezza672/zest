@@ -43,7 +43,7 @@ def _param_line(output: str, name: str) -> str:
 
 
 class TestPresets:
-    """"A project with many parameters can define presets" and
+    """ "A project with many parameters can define presets" and
     "$ zest synth --preset small width=16   # values on the command line win" """
 
     def test_preset_sets_its_values(self, project):
@@ -78,7 +78,7 @@ class TestPresets:
 
 
 class TestLocalToml:
-    """"Personal defaults go in a `zest.local.toml` next to the Zestfile." """
+    """ "Personal defaults go in a `zest.local.toml` next to the Zestfile." """
 
     def test_sets_a_value(self, project):
         """`jobs = 16`"""
@@ -99,7 +99,7 @@ class TestLocalToml:
         assert project.events("lint")[0]["top"] == "alu"
 
     def test_can_also_hold_settings_apart_from_the_defaults(self, project):
-        """"It can also hold your own Zest settings." and "`zest.local.toml` takes the same `[tool.zest]`
+        """ "It can also hold your own Zest settings." and "`zest.local.toml` takes the same `[tool.zest]`
         table. That keeps settings apart from the parameter defaults at the top level of the file." """
         project.zestfile(SYNTH)
         project.write("zest.local.toml", 'jobs = 16\n\n[tool.zest]\ncache-size = "50GB"\ncpus = 2\n')
@@ -112,7 +112,7 @@ class TestLocalToml:
         assert "warning" not in r.err.lower(), r
 
     def test_a_setting_in_the_table_is_not_a_parameter_default(self, project):
-        """"keeps settings apart from the parameter defaults at the top level of the file\" - a parameter
+        """ "keeps settings apart from the parameter defaults at the top level of the file\" - a parameter
         called like a setting key isn't set by the `[tool.zest]` table."""
         project.zestfile("""
             from zest_testing import record
@@ -126,7 +126,7 @@ class TestLocalToml:
         assert project.events("lint")[0]["cpus"] == 1
 
     def test_a_file_that_isnt_next_to_the_zestfile_is_ignored(self, project):
-        """"Personal defaults go in a `zest.local.toml` next to the Zestfile." """
+        """ "Personal defaults go in a `zest.local.toml` next to the Zestfile." """
         # ASSUMPTION: only the file in the Zestfile's own directory is read, not one in a parent
         # directory or in the directory zest was started from.
         project.zestfile(SYNTH, dir="proj")
@@ -143,7 +143,7 @@ class TestLocalToml:
 
 
 class TestPrecedence:
-    """"Zest takes each value from the first of these that sets it: the command line, the preset,
+    """ "Zest takes each value from the first of these that sets it: the command line, the preset,
     `zest.local.toml`, then the default in the code." """
 
     def test_the_default_in_the_code(self, project):
@@ -175,13 +175,13 @@ class TestPrecedence:
         project.write("zest.local.toml", "width = 24\ndepth = 2\njobs = 16\n")
         event = _synth(project, "--preset", "small", "width=16")
         assert event["width"] == 16  # command line
-        assert event["depth"] == 4   # preset
-        assert event["jobs"] == 16   # zest.local.toml
-        assert event["seed"] == 7    # default in the code
+        assert event["depth"] == 4  # preset
+        assert event["jobs"] == 16  # zest.local.toml
+        assert event["seed"] == 7  # default in the code
 
 
 class TestHelpShowsWhereEachValueCameFrom:
-    """"`--help` shows where each value came from." """
+    """ "`--help` shows where each value came from." """
 
     # ASSUMPTION: each parameter's line names its source: the command line (e.g. "command line"
     # or "cli"), the preset ("preset"), the file ("zest.local.toml" or "local"), or the code

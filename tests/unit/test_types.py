@@ -191,9 +191,7 @@ def test_roles_come_from_annotations_and_defaults():
     assert by_name["top"].role == ir.VALUE and by_name["top"].keyed
     assert by_name["jobs"].role == ir.VALUE and not by_name["jobs"].keyed
     assert by_name["jobs"].converter.ref == "int"
-    assert (
-        by_name["gui"].role == ir.INTERACTIVE and by_name["gui"].converter.ref == "bool"
-    )
+    assert by_name["gui"].role == ir.INTERACTIVE and by_name["gui"].converter.ref == "bool"
     assert by_name["d"].role == ir.NEEDS
     assert by_name["args"].role == ir.ARGS
     assert by_name["out"].role == ir.OUT and by_name["out"].template == "x/{top}"
@@ -241,7 +239,5 @@ def test_reading_annotations_doesnt_import_the_heavy_modules():
         "bad = [m for m in ('inspect', 'dataclasses', 'annotationlib', 'ast') if m in sys.modules]\n"
         "print(bad)\n"
     )
-    done = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "[]"

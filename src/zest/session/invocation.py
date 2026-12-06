@@ -51,9 +51,7 @@ class Invocation:
         self.args = args
         self.console = console
         self.cwd = os.getcwd()
-        self.zestfile: str | None = (
-            None  # the nearest Zestfile, for tasks given without a path
-        )
+        self.zestfile: str | None = None  # the nearest Zestfile, for tasks given without a path
         self.root: str | None = None
         self.layout: Layout | None = None
         self.id: str | None = None
@@ -85,9 +83,7 @@ class Invocation:
 
     def will_execute(self) -> bool:
         """Whether the command goes past step 4: it names tasks and no flag stops at loading."""
-        return bool(self.args.tasks) and not any(
-            self.args.flag(f) for f in _STOPS_AT_LOADING
-        )
+        return bool(self.args.tasks) and not any(self.args.flag(f) for f in _STOPS_AT_LOADING)
 
     def start(self) -> None:
         """Create `.zest/` and start the first worker, so its start-up overlaps loading."""
@@ -134,9 +130,7 @@ class Invocation:
     def _resolve(self, path: str | None, name: str) -> TaskSpec:
         from zest.frontend import locate
 
-        zestfile = (
-            locate.zestfile_at(path, self.cwd) if path is not None else self.zestfile
-        )
+        zestfile = locate.zestfile_at(path, self.cwd) if path is not None else self.zestfile
         specs = self._specs.get(zestfile, {})
         if name in specs:
             return specs[name]
@@ -148,9 +142,7 @@ class Invocation:
     def wanted(self) -> list[tuple[str, TaskSpec]]:
         """The requested tasks, each once, with the name as it was typed."""
         found: list[tuple[str, TaskSpec]] = []
-        for (path, name), spec in zip(
-            self.args.tasks, self.specs_for(self.args.tasks), strict=True
-        ):
+        for (path, name), spec in zip(self.args.tasks, self.specs_for(self.args.tasks), strict=True):
             if all(spec != seen for _, seen in found):
                 found.append((f"{path}:{name}" if path is not None else name, spec))
         return found
@@ -173,9 +165,7 @@ class Invocation:
                 for name, decl in loaded.tasks.items():
                     if decl is target:
                         return self._specs[path][name]
-            raise UsageError(
-                f"`needs({target!r})` doesn't name a task of the Zestfiles in this invocation"
-            )
+            raise UsageError(f"`needs({target!r})` doesn't name a task of the Zestfiles in this invocation")
 
         def add(spec: TaskSpec, fixed: dict) -> int:
             keyed = []
@@ -200,14 +190,8 @@ class Invocation:
                 """The runs a link depends on: its target or every branch of a choice, and the tasks `each`
                 takes its values from."""
                 target = link.target
-                targets = (
-                    list(target.branches.values())
-                    if isinstance(target, ChooseDecl)
-                    else [target]
-                )
-                plain = {
-                    k: v for k, v in link.fixed.items() if not isinstance(v, EachDecl)
-                }
+                targets = list(target.branches.values()) if isinstance(target, ChooseDecl) else [target]
+                plain = {k: v for k, v in link.fixed.items() if not isinstance(v, EachDecl)}
                 found = [add(spec_of(t), plain) for t in targets]
                 found += [
                     add(spec_of(v.arg), {})
@@ -250,11 +234,7 @@ class Invocation:
     def all_specs(self) -> dict[str, TaskSpec]:
         """Every loaded task spec, by key. A task's key is the id of the task its Zestfile binds to the spec's
         name, which is the spec's `id` except for an alias made with `bind`."""
-        return {
-            spec.table_key: spec
-            for specs in self._specs.values()
-            for spec in specs.values()
-        }
+        return {spec.table_key: spec for specs in self._specs.values() for spec in specs.values()}
 
     @staticmethod
     def key_of(spec: TaskSpec) -> str:
@@ -278,9 +258,7 @@ class Invocation:
         expander = Expander(specs, dict(self.args.values), self.callbacks)
         graph = expander([self.key_of(spec) for _, spec in wanted])
         used = [specs[run.task] for run in graph.runs.values()]
-        if self.args.passthrough and not any(
-            s.role == ir.ARGS for spec in used for s in spec.params
-        ):
+        if self.args.passthrough and not any(s.role == ir.ARGS for spec in used for s in spec.params):
             raise UsageError(
                 "nothing in this invocation takes arguments after `--`\n"
                 "add a `*args` parameter to a task that should take them"
@@ -288,9 +266,7 @@ class Invocation:
         errors = check(graph, specs)
         if errors:
             raise errors[0]
-        files = {
-            spec.locator.zestfile: self._loaded[spec.locator.zestfile] for spec in used
-        }
+        files = {spec.locator.zestfile: self._loaded[spec.locator.zestfile] for spec in used}
         values.warn_conflicts(files.values(), self.console.warning)
         return expander, graph, wanted
 
@@ -303,27 +279,17 @@ class Invocation:
         directory = self._loaded[spec.locator.zestfile].directory
         task = spec.full_path.rpartition(":")[2]
         template = next(
-            (
-                s.default.text
-                for s in spec.params
-                if s.role == ir.OUT and s.default is not None
-            ),
+            (s.default.text for s in spec.params if s.role == ir.OUT and s.default is not None),
             None,
         )
         if template is None:
             return locations.default_location(directory, task, run.location_hash)
-        return locations.run_location(
-            directory, task, template, dict(run.assignment), run.keyed
-        )
+        return locations.run_location(directory, task, template, dict(run.assignment), run.keyed)
 
     def locations_of(self, graph: Graph, spec: TaskSpec) -> list[str]:
         """The output directories of the requested runs of a task."""
         key = self.key_of(spec)
-        return [
-            self.run_location(graph, r)
-            for r in graph.requested
-            if graph.runs[r].task == key
-        ]
+        return [self.run_location(graph, r) for r in graph.requested if graph.runs[r].task == key]
 
     def plan(self) -> list[tuple[str, str, str, str]]:
         """What a run would do, as (task, number of runs or "?", outcome, reason) for each task."""
@@ -351,14 +317,10 @@ class Invocation:
         for tid, runs in order.items():
             spec = specs[tid]
             pending = _pending_run(graph, runs)
-            facts = decide.Facts(
-                phase=decide.PLAN, kind=spec.kind, flags=spec.flags, pending=pending
-            )
+            facts = decide.Facts(phase=decide.PLAN, kind=spec.kind, flags=spec.flags, pending=pending)
             decision = decide.decide(facts)
             count = "?" if tid in waiting else str(len(runs))
-            rows.append(
-                (spec.name, count, decision.outcome, _reason(decision, graph, specs))
-            )
+            rows.append((spec.name, count, decision.outcome, _reason(decision, graph, specs)))
         return rows
 
     def execute(self) -> int:
@@ -389,9 +351,7 @@ class Invocation:
         """Record that a task failed, so the invocation exits with the failure code."""
         self._failed = True
 
-    def rerun_command(
-        self, typed: str, given: tuple[str, ...] = (), passthrough: bool = False
-    ) -> str:
+    def rerun_command(self, typed: str, given: tuple[str, ...] = (), passthrough: bool = False) -> str:
         """The command that runs the task again: the task as it was typed, the -C directory if given, the
         `key=value` pairs, and the arguments after `--` when `passthrough`."""
         import shlex
@@ -460,9 +420,7 @@ class Invocation:
         args = tuple(pickle.dumps(a) for a in resolved.args)
         return tuple(values), args
 
-    def again_entry(
-        self, name: str, text: str | None, fixed: dict | None, task: str
-    ) -> tuple:
+    def again_entry(self, name: str, text: str | None, fixed: dict | None, task: str) -> tuple:
         """The entry of a value the worker converts again: the text it came from (None for a default or a
         value a link fixed), the directory `zest` ran in and the pickled values the link fixed.
 
@@ -591,9 +549,7 @@ class _Hooks:
         args = ()
         if inv.args.passthrough and any(s.role == ir.ARGS for s in spec.params):
             texts = tuple(inv.args.passthrough)
-            args = tuple(
-                pickle.dumps(a) for a in inv.callbacks.passthrough(run.task, texts)
-            )
+            args = tuple(pickle.dumps(a) for a in inv.callbacks.passthrough(run.task, texts))
         self._prepared[rid] = (tuple(found), args)
         return self._prepared[rid]
 
@@ -605,9 +561,7 @@ class _Hooks:
         from zest.state import layout
 
         inv = self.inv
-        assert (
-            inv.layout is not None and inv.id is not None and inv.callbacks is not None
-        )
+        assert inv.layout is not None and inv.id is not None and inv.callbacks is not None
         rid = run
         run = self.graph.runs[rid]
         spec = self.specs[run.task]
@@ -628,11 +582,7 @@ class _Hooks:
                 inputs[edge.param] = ("many", edge.swept, pairs)
             else:
                 inputs[edge.param] = ("one", results[edge.producers[0]].value)
-        outs = tuple(
-            (s.name, inv.run_location(self.graph, rid))
-            for s in spec.params
-            if s.role == ir.OUT
-        )
+        outs = tuple((s.name, inv.run_location(self.graph, rid)) for s in spec.params if s.role == ir.OUT)
         scratch = tuple(s.name for s in spec.params if s.role == ir.SCRATCH)
         return protocol.WorkItem(
             invocation=inv.id,
@@ -770,17 +720,11 @@ class _Hooks:
                     name in linked
                     and slot is not None
                     and slot.role in (ir.VALUE, ir.INTERACTIVE)
-                    and not values.reads_back_text(
-                        slot, enc, directory, spec.name, inv.cwd
-                    )
+                    and not values.reads_back_text(slot, enc, directory, spec.name, inv.cwd)
                 ):
                     return self._again(self._index()[rid][0])
         taken = self._from_command_line(rid, linked)
-        given = tuple(
-            f"{name}={taken.get(name, enc.text)}"
-            for name, enc in run.own
-            if name in taken or name in linked
-        )
+        given = tuple(f"{name}={taken.get(name, enc.text)}" for name, enc in run.own if name in taken or name in linked)
         return inv.rerun_command(inv.typed_name(spec), given)
 
     def _rerun_requested(self, rid: str) -> str:
@@ -800,14 +744,9 @@ class _Hooks:
 
         def taken(key: str, text: str) -> bool:
             owner, dot, name = key.rpartition(".")
-            return any(
-                found.get(name) == text and (not dot or spec.name == owner)
-                for spec, found in owners
-            )
+            return any(found.get(name) == text and (not dot or spec.name == owner) for spec, found in owners)
 
-        given = tuple(
-            f"{key}={text}" for key, text in self.graph.raw.items() if taken(key, text)
-        )
+        given = tuple(f"{key}={text}" for key, text in self.graph.raw.items() if taken(key, text))
         passthrough = any(s.role == ir.ARGS for spec, _ in owners for s in spec.params)
         run = self.graph.runs[rid]
         typed = self.typed.get(run.task) or inv.typed_name(self.specs[run.task])

@@ -54,9 +54,7 @@ def invocation():
     return Invocation(None, None)
 
 
-def test_runs_sharing_a_value_get_the_same_pickled_bytes_pickled_once(
-    project, monkeypatch
-):
+def test_runs_sharing_a_value_get_the_same_pickled_bytes_pickled_once(project, monkeypatch):
     loaded = load(project, "def a(w: int = 5): pass\ndef b(w: int = 5): pass\n")
     first, second = resolve(loaded, ["a", "b"])
     calls = []
@@ -102,9 +100,7 @@ def test_values_that_encode_equal_but_differ_in_type_are_pickled_apart(project):
 
 
 def test_a_bind_alias_with_the_same_values_is_the_same_run(project):
-    loaded = load(
-        project, "def synth(width: int = 32): pass\nsmall = synth.bind(width=8)\n"
-    )
+    loaded = load(project, "def synth(width: int = 32): pass\nsmall = synth.bind(width=8)\n")
     specs = lower.lower(loaded)
     base, alias = (
         resolve(loaded, ["synth", "small"], [])[0],
@@ -285,9 +281,7 @@ SHARED = """
 """
 
 
-@pytest.mark.parametrize(
-    "args", [["build_rel", "sim"], ["build", "mode=release", "sim"]]
-)
+@pytest.mark.parametrize("args", [["build_rel", "sim"], ["build", "mode=release", "sim"]])
 def test_a_dependency_shared_by_run_identity_runs_once(project, args):
     (project / "Zestfile.py").write_text(textwrap.dedent(SHARED))
     done = zest(project, *args)
@@ -316,9 +310,7 @@ def test_a_parameter_fixed_by_a_link_isnt_offered_for_completion(project, monkey
 def test_help_and_errors_say_a_link_fixed_the_value_not_bind(project):
     (project / "Zestfile.py").write_text(textwrap.dedent(LINKED))
     helped = zest(project, "sim", "--help")
-    mode = next(
-        line for line in helped.stdout.splitlines() if line.lstrip().startswith("mode")
-    )
+    mode = next(line for line in helped.stdout.splitlines() if line.lstrip().startswith("mode"))
     assert "fixed by the task that needs it: x" in mode and "bind" not in mode
     refused = zest(project, "sim", "mode=y")
     assert refused.returncode == 2
@@ -349,11 +341,7 @@ def test_a_link_fixed_value_that_cant_be_pickled_is_a_usage_error(project):
     done = zest(project, "sim")
     assert done.returncode == 2, done.stderr
     assert done.stderr.startswith("error:")
-    assert (
-        "`needs` link" in done.stderr
-        and "`build`" in done.stderr
-        and "`mode`" in done.stderr
-    )
+    assert "`needs` link" in done.stderr and "`build`" in done.stderr and "`mode`" in done.stderr
 
 
 def test_a_failing_task_shows_no_frames_of_zest(project):
@@ -368,9 +356,7 @@ def test_a_failing_task_shows_no_frames_of_zest(project):
 
 
 def test_a_task_called_as_a_function_leaves_no_frame_of_zest_in_the_middle(project):
-    (project / "Zestfile.py").write_text(
-        "def helper():\n    raise ValueError('boom')\n\ndef boom():\n    helper()\n"
-    )
+    (project / "Zestfile.py").write_text("def helper():\n    raise ValueError('boom')\n\ndef boom():\n    helper()\n")
     done = zest(project, "boom")
     assert done.returncode == 1
     files = re.findall(r'File "([^"]+)"', done.stderr)
@@ -403,9 +389,7 @@ def test_a_value_that_cant_be_sent_is_refused_before_any_task_runs(project):
 
 
 def test_the_rerun_hint_includes_the_values_and_arguments_given(project):
-    (project / "Zestfile.py").write_text(
-        "def build(mode: str = 'debug', *args):\n    raise RuntimeError(mode)\n"
-    )
+    (project / "Zestfile.py").write_text("def build(mode: str = 'debug', *args):\n    raise RuntimeError(mode)\n")
     done = zest(project, "build", "mode=release with space", "--", "-x", "a b")
     assert done.returncode == 1
     assert "rerun with: zest build 'mode=release with space' -- -x 'a b'" in done.stderr
@@ -473,9 +457,7 @@ LINKS = """
         ("plain", "rerun with: zest build mode=release\n"),
     ],
 )
-def test_a_linked_value_that_doesnt_read_back_reruns_the_task_that_links_it(
-    project, task, expected
-):
+def test_a_linked_value_that_doesnt_read_back_reruns_the_task_that_links_it(project, task, expected):
     (project / "Zestfile.py").write_text(textwrap.dedent(LINKS))
     done = zest(project, task)
     assert done.returncode == 1, done.stderr

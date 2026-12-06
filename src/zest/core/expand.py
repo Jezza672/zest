@@ -57,9 +57,7 @@ class Callbacks(Protocol):
         """The value of the parameter `name` of `task` from its command-line text."""
         ...
 
-    def each(
-        self, callback: str, assignment: tuple[tuple[str, Encoded], ...]
-    ) -> list[Encoded] | Error:
+    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | Error:
         """The values of an `each` function given the parameters it asks for."""
         ...
 
@@ -123,9 +121,7 @@ class Expander:
                     graph.requested.append(rid)
         return graph
 
-    def deferred(
-        self, graph: Graph, node: DeferredId, values: Mapping[str, Sequence[Encoded]]
-    ) -> GraphDelta:
+    def deferred(self, graph: Graph, node: DeferredId, values: Mapping[str, Sequence[Encoded]]) -> GraphDelta:
         """Expand a deferred node once its producers have finished.
 
         `values` maps each awaited parameter to the values of its producer's result. The graph gains the
@@ -135,10 +131,7 @@ class Expander:
         d = graph.deferred.pop(node)
         self._graph = graph
         first = len(graph.order)
-        lists = [
-            list(values[e.param]) if e.kind == EACH_TASK else pending.known[e.param]
-            for e in pending.each_args
-        ]
+        lists = [list(values[e.param]) if e.kind == EACH_TASK else pending.known[e.param] for e in pending.each_args]
         res = self._expand_link(
             d.param,
             pending.target,
@@ -171,24 +164,16 @@ class Expander:
                 todo.extend(e.target for e in link.each if e.kind == EACH_TASK)
         return seen
 
-    def _linked(
-        self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]
-    ) -> dict[TaskId, set[str]]:
+    def _linked(self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, set[str]]:
         """For each task, the names that every link reaching it fixes. A requested task has none: the command
         line reaches it directly."""
         fixed: dict[TaskId, set[str]] = {}
         for spec in reachable.values():
             for link in spec.links:
-                targets = (
-                    [t for _, t in link.choose.branches]
-                    if link.choose is not None
-                    else [link.target]
-                )
+                targets = [t for _, t in link.choose.branches] if link.choose is not None else [link.target]
                 names = {n for n, _ in link.fixed} | {e.param for e in link.each}
                 for target in targets:
-                    fixed[target] = (
-                        fixed[target] & names if target in fixed else set(names)
-                    )
+                    fixed[target] = fixed[target] & names if target in fixed else set(names)
         for tid in requested:
             fixed[tid] = set()
         return fixed
@@ -202,11 +187,7 @@ class Expander:
             prefix, dot, name = given.rpartition(".")
             if not dot:
                 prefix, name = None, given
-            chosen = {
-                tid: spec
-                for tid, spec in reachable.items()
-                if prefix is None or spec.name == prefix
-            }
+            chosen = {tid: spec for tid, spec in reachable.items() if prefix is None or spec.name == prefix}
             if not chosen:
                 names = sorted({spec.name for spec in reachable.values()})
                 close = difflib.get_close_matches(prefix or "", names, n=3)
@@ -214,39 +195,18 @@ class Expander:
                 raise UsageError(
                     f"nothing in this invocation is called `{prefix}`, so `{given}` has no task to go to.{hint}"
                 )
-            found = [
-                (tid, slot)
-                for tid, spec in chosen.items()
-                for slot in spec.params
-                if slot.name == name
-            ]
-            if any(
-                slot.settable and slot.name not in linked.get(tid, ())
-                for tid, slot in found
-            ):
+            found = [(tid, slot) for tid, spec in chosen.items() for slot in spec.params if slot.name == name]
+            if any(slot.settable and slot.name not in linked.get(tid, ()) for tid, slot in found):
                 continue
             if found:
                 tid, slot = found[0]
-                raise UsageError(
-                    _why_not(slot, chosen[tid].name, slot.name in linked.get(tid, ()))
-                )
-            settable = sorted(
-                {
-                    slot.name
-                    for spec in chosen.values()
-                    for slot in spec.params
-                    if slot.settable
-                }
-            )
+                raise UsageError(_why_not(slot, chosen[tid].name, slot.name in linked.get(tid, ())))
+            settable = sorted({slot.name for spec in chosen.values() for slot in spec.params if slot.settable})
             close = difflib.get_close_matches(name, settable, n=3)
             if close:
-                raise UsageError(
-                    f"nothing in this invocation takes `{given}`. Did you mean `{close[0]}`?"
-                )
+                raise UsageError(f"nothing in this invocation takes `{given}`. Did you mean `{close[0]}`?")
             known = ", ".join(f"`{n}`" for n in settable) or "none"
-            raise UsageError(
-                f"nothing in this invocation takes `{given}`\nthe parameters you can set are: {known}"
-            )
+            raise UsageError(f"nothing in this invocation takes `{given}`\nthe parameters you can set are: {known}")
 
     # runs ------------------------------------------------------------------------------------------------
 
@@ -272,15 +232,10 @@ class Expander:
             raise UsageError(got.message)
         return list(got)
 
-    def _instantiate(
-        self, tid: TaskId, flow: Mapping[str, Encoded], fixed: Mapping[str, Encoded]
-    ) -> Instance:
+    def _instantiate(self, tid: TaskId, flow: Mapping[str, Encoded], fixed: Mapping[str, Encoded]) -> Instance:
         spec = self.specs[tid]
         if tid in self._stack:
-            names = [
-                self.specs[t].name
-                for t in [*self._stack[self._stack.index(tid) :], tid]
-            ]
+            names = [self.specs[t].name for t in [*self._stack[self._stack.index(tid) :], tid]]
             raise UsageError(f"tasks depend on each other: {' -> '.join(names)}")
         self._stack.append(tid)
         try:
@@ -325,13 +280,9 @@ class Expander:
             lists = []
             for slot, given in sweeps:
                 if given is None:
-                    assert slot.sweep is not None, (
-                        "only a parameter with a sweep waits for its values"
-                    )
+                    assert slot.sweep is not None, "only a parameter with a sweep waits for its values"
                     if slot.sweep.kind == EACH_TASK:
-                        raise UsageError(
-                            f"the default of `{slot.name}` can't sweep the result of a task"
-                        )
+                        raise UsageError(f"the default of `{slot.name}` can't sweep the result of a task")
                     given = self._each_values(slot.sweep, vals)
                 lists.append(given)
             swept = tuple(slot.name for slot, _ in sweeps)
@@ -344,9 +295,7 @@ class Expander:
             self._stack.pop()
 
     def _run(self, tid: TaskId, spec: ir.TaskSpec, vals: dict[str, Encoded]) -> RunId:
-        own = tuple(
-            (s.name, vals[s.name], s.keyed) for s in spec.params if s.role in _VALUES
-        )
+        own = tuple((s.name, vals[s.name], s.keyed) for s in spec.params if s.role in _VALUES)
         memo_key = (spec.id, tuple((n, e.tag, e.data) for n, e, _ in own))
         if memo_key in self._memo:
             return self._memo[memo_key]
@@ -357,14 +306,8 @@ class Expander:
         for link in spec.links:
             target, each_args, fixed, known, waiting = self._plan_link(spec, link, vals)
             if waiting:
-                awaiting = tuple(
-                    (e.param, self._producer(e, vals))
-                    for e in each_args
-                    if e.kind == EACH_TASK
-                )
-                pending = _Pending(
-                    target, dict(vals), fixed, each_args, known, awaiting
-                )
+                awaiting = tuple((e.param, self._producer(e, vals)) for e in each_args if e.kind == EACH_TASK)
+                pending = _Pending(target, dict(vals), fixed, each_args, known, awaiting)
                 links.append((link, pending))
                 continue
             lists = [known[e.param] for e in each_args]
@@ -398,14 +341,10 @@ class Expander:
             if isinstance(res, _Pending):
                 node_id = f"{rid}/{index}"
                 self._pending[node_id] = res
-                graph.deferred[node_id] = Deferred(
-                    node_id, rid, link.param, res.target, res.awaiting
-                )
+                graph.deferred[node_id] = Deferred(node_id, rid, link.param, res.target, res.awaiting)
                 placed.append(Edge(rid, link.param, (), (), (), node_id))
             else:
-                placed.append(
-                    Edge(rid, link.param, res.producers, res.swept, res.points, None)
-                )
+                placed.append(Edge(rid, link.param, res.producers, res.swept, res.points, None))
         graph.edges[rid] = placed
         return rid
 
@@ -413,9 +352,7 @@ class Expander:
         inst = self._instantiate(each.target, flow, {})
         if len(inst.points) != 1 or inst.swept:
             name = self.specs[each.target].name
-            raise UsageError(
-                f"`each` can't take its values from `{name}`, because it runs more than once"
-            )
+            raise UsageError(f"`each` can't take its values from `{name}`, because it runs more than once")
         return inst.points[0][1]
 
     def _plan_link(self, spec: ir.TaskSpec, link: ir.Link, vals: Mapping[str, Encoded]):
@@ -424,17 +361,11 @@ class Expander:
             label = vals[link.choose.param].text
             branches = dict(link.choose.branches)
             if label not in branches:
-                raise UsageError(
-                    f"`{link.choose.param}` is `{label}`, but `{spec.name}` offers {', '.join(branches)}"
-                )
+                raise UsageError(f"`{link.choose.param}` is `{label}`, but `{spec.name}` offers {', '.join(branches)}")
             target = branches[label]
         assert target is not None, "a link has a target or a choice"
         fixed = dict(link.fixed)
-        known = {
-            e.param: self._each_values(e, vals)
-            for e in link.each
-            if e.kind != EACH_TASK
-        }
+        known = {e.param: self._each_values(e, vals) for e in link.each if e.kind != EACH_TASK}
         waiting = any(e.kind == EACH_TASK for e in link.each)
         return target, link.each, fixed, known, waiting
 

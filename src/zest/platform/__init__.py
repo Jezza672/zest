@@ -28,6 +28,4 @@ elif sys.platform == "darwin":
 elif sys.platform == "win32":
     from zest.platform import windows as adapter
 else:
-    raise PlatformError(
-        f"zest doesn't support the platform `{sys.platform}`; it runs on Linux, macOS and Windows"
-    )
+    raise PlatformError(f"zest doesn't support the platform `{sys.platform}`; it runs on Linux, macOS and Windows")

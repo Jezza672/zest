@@ -7,10 +7,10 @@ are tested in test_fanout.py, apart from the failure behaviour that involves the
 
 
 class TestNeeds:
-    """"A task depends on another task by giving one of its parameters the default value `needs(...)`.
+    """ "A task depends on another task by giving one of its parameters the default value `needs(...)`.
     That parameter then receives the dependency's return value" (the `generate` / `greet` example)"""
 
-    ZESTFILE = '''
+    ZESTFILE = """
         from pathlib import Path
         from zest import needs, Out
 
@@ -21,7 +21,7 @@ class TestNeeds:
 
         def greet(name_file=needs(generate)):
             print(f"hello, {name_file.read_text()}!")
-    '''
+    """
 
     def test_docs_example(self, project):
         project.zestfile(self.ZESTFILE)
@@ -30,7 +30,7 @@ class TestNeeds:
         assert "hello, John!" in r.out
 
     def test_dependency_runs_first(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -39,13 +39,13 @@ class TestNeeds:
 
             def second(x=needs(first)):
                 record("second")
-        ''')
+        """)
         assert project.zest("second").ok
         names = [e["name"] for e in project.events() if e["name"] in ("first", "second")]
         assert names == ["first", "second"]
 
     def test_parameter_receives_the_return_value(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -54,14 +54,14 @@ class TestNeeds:
 
             def consume(value=needs(produce)):
                 record("consume", value=value)
-        ''')
+        """)
         r = project.zest("consume")
         assert r.ok, r
         assert project.events("consume")[0]["value"] == {"answer": [1, 2, 3]}
 
     def test_dependency_with_no_return_value_gives_none(self, project):
         # ASSUMPTION: a task that returns nothing delivers None.
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -70,12 +70,12 @@ class TestNeeds:
 
             def consume(value=needs(quiet)):
                 record("consume", value=value)
-        ''')
+        """)
         assert project.zest("consume").ok
         assert project.events("consume")[0]["value"] is None
 
     def test_dependency_not_run_if_not_needed(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -87,13 +87,13 @@ class TestNeeds:
 
             def other():
                 record("other")
-        ''')
+        """)
         assert project.zest("other").ok
         assert project.count("other") == 1
         assert project.count("first") == 0 and project.count("second") == 0
 
     def test_transitive_dependencies_run(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -107,17 +107,17 @@ class TestNeeds:
 
             def c(y=needs(b)):
                 record("c", y=y)
-        ''')
+        """)
         assert project.zest("c").ok
         assert project.events("c")[0]["y"] == 2
 
 
 class TestParameterName:
-    """"The parameter can have any name, and `needs` accepts any expression, so tasks from other
+    """ "The parameter can have any name, and `needs` accepts any expression, so tasks from other
     Zestfiles are used the same way: `model=needs(cmodel.build)`." """
 
     def test_any_parameter_name(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -126,13 +126,13 @@ class TestParameterName:
 
             def consume(banana=needs(produce), x_9=needs(produce)):
                 record("consume", banana=banana, x_9=x_9)
-        ''')
+        """)
         assert project.zest("consume").ok
         event = project.events("consume")[0]
         assert event["banana"] == 7 and event["x_9"] == 7
 
     def test_needs_accepts_an_expression(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from types import SimpleNamespace
             from zest import needs
             from zest_testing import record
@@ -144,13 +144,13 @@ class TestParameterName:
 
             def use(model=needs(tools.build)):
                 record("use", model=model)
-        ''')
+        """)
         r = project.zest("use")
         assert r.ok, r
         assert project.events("use")[0]["model"] == "built"
 
     def test_task_from_another_zestfile(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs, include
             from zest_testing import record
 
@@ -158,14 +158,17 @@ class TestParameterName:
 
             def use(model=needs(cmodel.build)):
                 record("use", model=model)
-        ''')
-        project.zestfile('''
+        """)
+        project.zestfile(
+            """
             from zest_testing import record
 
             def build():
                 record("cmodel-build")
                 return "from-cmodel"
-        ''', dir="cmodel")
+        """,
+            dir="cmodel",
+        )
         r = project.zest("use")
         assert r.ok, r
         assert project.events("use")[0]["model"] == "from-cmodel"
@@ -173,10 +176,10 @@ class TestParameterName:
 
 
 class TestFixingParameters:
-    """"`needs` can also fix some of the dependency's parameters for that one link: def
+    """ "`needs` can also fix some of the dependency's parameters for that one link: def
     compare(small=needs(synth, width=8), large=needs(synth, width=64))" """
 
-    ZESTFILE = '''
+    ZESTFILE = """
         from zest import needs
         from zest_testing import record
 
@@ -186,7 +189,7 @@ class TestFixingParameters:
 
         def compare(small=needs(synth, width=8), large=needs(synth, width=64)):
             record("compare", small=small, large=large)
-    '''
+    """
 
     def test_each_link_gets_its_own_values(self, project):
         project.zestfile(self.ZESTFILE)
@@ -202,7 +205,7 @@ class TestFixingParameters:
         assert sorted(e["width"] for e in project.events("synth")) == [8, 64]
 
     def test_fixed_values_apply_to_one_link_only(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -211,16 +214,16 @@ class TestFixingParameters:
 
             def compare(small=needs(synth, width=8), plain=needs(synth)):
                 record("compare", small=small, plain=plain)
-        ''')
+        """)
         assert project.zest("compare").ok
         event = project.events("compare")[0]
         assert event["small"] == 8 and event["plain"] == 32
 
 
 class TestPassThrough:
-    """"Any parameter that isn't fixed like this is passed through from the invocation" """
+    """ "Any parameter that isn't fixed like this is passed through from the invocation" """
 
-    ZESTFILE = '''
+    ZESTFILE = """
         from zest import needs
         from zest_testing import record
 
@@ -230,7 +233,7 @@ class TestPassThrough:
 
         def compare(small=needs(synth, width=8), large=needs(synth, width=64)):
             record("compare", small=small, large=large)
-    '''
+    """
 
     def test_unfixed_parameter_comes_from_the_command_line(self, project):
         project.zestfile(self.ZESTFILE)
@@ -248,7 +251,7 @@ class TestPassThrough:
     def test_parameter_of_the_dependent_passes_through_by_name(self, project):
         """The dependent's own parameter and the dependency's parameter of the same name get the same
         command-line value."""
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -257,17 +260,17 @@ class TestPassThrough:
 
             def check(top: str = "soc", netlist=needs(synth)):
                 record("check", top=top, netlist=netlist)
-        ''')
+        """)
         assert project.zest("check", "top=alu").ok
         event = project.events("check")[0]
         assert event["top"] == "alu" and event["netlist"] == "alu"
 
 
 class TestDecoratorForm:
-    """"If a dependency has to run first but you don't use its return value, use the decorator form:
+    """ "If a dependency has to run first but you don't use its return value, use the decorator form:
     @needs(generate_headers)" """
 
-    ZESTFILE = '''
+    ZESTFILE = """
         from zest import needs
         from zest_testing import record
 
@@ -277,7 +280,7 @@ class TestDecoratorForm:
         @needs(generate_headers)
         def build():
             record("build")
-    '''
+    """
 
     def test_dependency_runs_before_the_task(self, project):
         project.zestfile(self.ZESTFILE)
@@ -292,7 +295,7 @@ class TestDecoratorForm:
         assert project.count("build") == 1
 
     def test_failed_dependency_stops_the_task(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -302,14 +305,14 @@ class TestDecoratorForm:
             @needs(generate_headers)
             def build():
                 record("build")
-        ''')
+        """)
         assert not project.zest("build").ok
         assert project.count("build") == 0
 
     def test_decorator_form_passes_unfixed_parameters_through(self, project):
         # ASSUMPTION: the decorator form takes fixed parameters and passes the rest through, like the
         # parameter form ("Any parameter that isn't fixed like this is passed through").
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -319,18 +322,18 @@ class TestDecoratorForm:
             @needs(gen, width=5)
             def build():
                 record("build")
-        ''')
+        """)
         assert project.zest("build", "top=alu").ok
         event = project.events("gen")[0]
         assert event["top"] == "alu" and event["width"] == 5
 
 
 class TestTasksLinkExplicitly:
-    """"Tasks are only ever linked explicitly, not by name. Parameters are different: they *do* link by
+    """ "Tasks are only ever linked explicitly, not by name. Parameters are different: they *do* link by
     name, because they are command-line names" """
 
     def test_parameter_named_like_a_task_does_not_link(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest_testing import record
 
             def generate():
@@ -339,14 +342,14 @@ class TestTasksLinkExplicitly:
 
             def use(generate="plain default"):
                 record("use", generate=generate)
-        ''')
+        """)
         r = project.zest("use")
         assert r.ok, r
         assert project.count("generate") == 0
         assert project.events("use")[0]["generate"] == "plain default"
 
     def test_task_with_the_same_name_in_another_zestfile_does_not_link(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import include
             from zest_testing import record
 
@@ -354,19 +357,22 @@ class TestTasksLinkExplicitly:
 
             def build():
                 record("top-build")
-        ''')
-        project.zestfile('''
+        """)
+        project.zestfile(
+            """
             from zest_testing import record
 
             def build():
                 record("lib-build")
-        ''', dir="lib")
+        """,
+            dir="lib",
+        )
         assert project.zest("build").ok
         assert project.count("top-build") == 1
         assert project.count("lib-build") == 0
 
     def test_parameters_do_link_by_name(self, project):
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs
             from zest_testing import record
 
@@ -375,13 +381,13 @@ class TestTasksLinkExplicitly:
 
             def top(name: str = "top-default", d=needs(dep)):
                 record("top", name=name)
-        ''')
+        """)
         assert project.zest("top", "name=shared").ok
         assert project.events("dep")[0]["name"] == "shared"
         assert project.events("top")[0]["name"] == "shared"
 
 
-FLOW_ZESTFILE = '''
+FLOW_ZESTFILE = """
     from zest import needs, choose
     from zest_testing import record
 
@@ -395,11 +401,11 @@ FLOW_ZESTFILE = '''
 
     def flow(impl=needs(choose("target", fpga=fpga_flow, asic=asic_flow))):
         record("flow", impl=impl)
-'''
+"""
 
 
 class TestChoose:
-    """"`target` becomes a parameter with the choices `fpga` and `asic`, and `--help` shows both
+    """ "`target` becomes a parameter with the choices `fpga` and `asic`, and `--help` shows both
     branches." (`impl=needs(choose("target", fpga=fpga_flow, asic=asic_flow))`)"""
 
     def test_target_selects_the_first_branch(self, project):
@@ -443,7 +449,7 @@ class TestChoose:
 
 
 class TestChooseDefault:
-    """"The parameter is required unless you give it a default: `choose("target", fpga=fpga_flow,
+    """ "The parameter is required unless you give it a default: `choose("target", fpga=fpga_flow,
     asic=asic_flow, default="fpga")`." """
 
     WITH_DEFAULT = FLOW_ZESTFILE.replace("asic=asic_flow)", 'asic=asic_flow, default="fpga")')
@@ -473,12 +479,12 @@ class TestChooseDefault:
 
 
 class TestDeclaredGraph:
-    """"The number of points in a fan-out can depend on results. Zest works it out before running
+    """ "The number of points in a fan-out can depend on results. Zest works it out before running
     anything when the values come from parameters, sources or cached tasks, and `--plan` shows it, e.g.
     `prove × 3`. When the values come from a task that has to run first, `--plan` shows the count as
     unknown: `prove × ?`." """
 
-    ZESTFILE = '''
+    ZESTFILE = """
         from zest import needs, each, source, Out
         from zest_testing import record
 
@@ -510,7 +516,7 @@ class TestDeclaredGraph:
 
         def from_param(runs=needs(prove, prop=each(lambda n: [f"p{i}" for i in range(n)]))):
             record("from_param")
-    '''
+    """
 
     @staticmethod
     def _prove_line(r) -> str:
@@ -572,11 +578,11 @@ class TestDeclaredGraph:
 
 
 class TestWhenADependencyFails:
-    """"A task that raises an error has no result, so nothing that depends on it runs. Zest reports
+    """ "A task that raises an error has no result, so nothing that depends on it runs. Zest reports
     tasks that couldn't run with the error. With `--keep-going`, independent tasks carry on, including
     the other points of a fan-out." """
 
-    CHAIN = '''
+    CHAIN = """
         from zest import needs, TaskFailed
         from zest_testing import record
 
@@ -592,7 +598,7 @@ class TestWhenADependencyFails:
 
         def independent():
             record("independent")
-    '''
+    """
 
     def test_dependants_do_not_run(self, project):
         project.zestfile(self.CHAIN)
@@ -635,7 +641,7 @@ class TestWhenADependencyFails:
         assert "the-broken-reason" in r.output
         assert project.count("middle") == 0
 
-    FANOUT = '''
+    FANOUT = """
         from zest import needs, each, TaskFailed
         from zest_testing import record
 
@@ -647,7 +653,7 @@ class TestWhenADependencyFails:
 
         def regress(runs=needs(sim, seed=each(range(5)))):
             record("regress")
-    '''
+    """
 
     def test_keep_going_runs_the_other_points_of_a_fan_out(self, project):
         project.zestfile(self.FANOUT)
@@ -667,7 +673,7 @@ class TestWhenADependencyFails:
         """Each point is cached on its own; a task that raised has no result to restore."""
         # ASSUMPTION: points that succeeded are cached even when a sibling failed (they produce no files,
         # so they are marked `@cached`).
-        project.zestfile('''
+        project.zestfile("""
             from zest import needs, each, TaskFailed, cached
             from zest_testing import record
 
@@ -680,7 +686,7 @@ class TestWhenADependencyFails:
 
             def regress(runs=needs(sim, seed=each(range(5)))):
                 record("regress")
-        ''')
+        """)
         assert not project.zest("regress", "--keep-going").ok
         project.clear_events()
         assert not project.zest("regress", "--keep-going").ok

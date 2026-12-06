@@ -13,8 +13,18 @@ from pathlib import Path
 import pytest
 
 FORBIDDEN = {
-    "pickle", "_pickle", "subprocess", "ast", "threading", "pytest", "_pytest", "inspect",
-    "dataclasses", "annotationlib", "concurrent.futures", "multiprocessing",
+    "pickle",
+    "_pickle",
+    "subprocess",
+    "ast",
+    "threading",
+    "pytest",
+    "_pytest",
+    "inspect",
+    "dataclasses",
+    "annotationlib",
+    "concurrent.futures",
+    "multiprocessing",
 }
 FORBIDDEN_PREFIXES = ("zest.exec.", "zest.state.")
 COMMANDS = [
@@ -34,8 +44,8 @@ def zest_command() -> list[str]:
 def imported_modules(args: list[str], cwd: Path) -> set[str]:
     env = {**os.environ, "PYTHONPROFILEIMPORTTIME": "1"}
     cmd = zest_command() + args
-    subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)  # warm the bytecode
-    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)  # warm the bytecode
+    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
     # lines look like: "import time:       123 |        456 |   zest.surfaces.cli"
     return {m.group(1) for m in re.finditer(r"\|\s+(\S+)\s*$", proc.stderr, re.MULTILINE)}
 

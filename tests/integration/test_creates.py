@@ -22,7 +22,7 @@ REGS_ZESTFILE = """
 
 
 class TestCreates:
-    """"Use `@creates` for the few outputs that have to live at a fixed place in the source tree, such
+    """ "Use `@creates` for the few outputs that have to live at a fixed place in the source tree, such
     as generated files that other tools look for. The path can use the task's parameters:
     @creates("src/generated/{block}_regs.svh")" """
 
@@ -38,7 +38,7 @@ class TestCreates:
         assert project.read("src/generated/uart_regs.svh") == "// uart registers from v1"
 
     def test_fixed_place_is_relative_to_the_zestfile(self, project):
-        """"a fixed place in the source tree" - wherever `zest` is run from."""
+        """ "a fixed place in the source tree" - wherever `zest` is run from."""
         self._setup(project)
         project.path("docs").mkdir()
         r = project.zest("regs", "block=uart", cwd="docs")
@@ -47,7 +47,7 @@ class TestCreates:
         assert not project.path("docs/src").exists()
 
     def test_path_uses_the_task_parameters(self, project):
-        """"The path can use the task's parameters" """
+        """ "The path can use the task's parameters" """
         self._setup(project)
         assert project.zest("regs", "block=uart").ok
         assert project.zest("regs", "block=spi").ok
@@ -77,7 +77,7 @@ class TestCreates:
         assert project.read("src/generated/uart_regs.svh") == "// uart registers from v1"
 
     def test_each_parameterisation_cached_separately(self, project):
-        """"The path can use the task's parameters" - so each value has its own file and cache entry."""
+        """ "The path can use the task's parameters" - so each value has its own file and cache entry."""
         self._setup(project)
         assert project.zest("regs", "block=uart").ok
         assert project.zest("regs", "block=spi").ok
@@ -97,17 +97,20 @@ class TestCreates:
         assert project.read("src/generated/uart_regs.svh") == "// uart registers from v2"
 
     def test_file_is_in_place_when_dependants_run(self, project):
-        """"such as generated files that other tools look for" - the file is at its fixed place when a
+        """ "such as generated files that other tools look for" - the file is at its fixed place when a
         dependant runs, whether the task ran or was restored."""
         zestfile = REGS_ZESTFILE.replace("from zest import creates, sh", "from zest import creates, needs, sh")
-        project.zestfile(zestfile + """
+        project.zestfile(
+            zestfile
+            + """
     _HERE = Path(__file__).parent
 
     @needs(regs)
     def compile():
         header = _HERE / "src/generated/uart_regs.svh"
         record("compile", text=header.read_text() if header.exists() else None)
-""")
+"""
+        )
         project.write("spec/regs.yaml", "v1\n")
         assert project.zest("compile", "block=uart").ok
         project.path("src/generated/uart_regs.svh").unlink()
@@ -118,7 +121,7 @@ class TestCreates:
 
 
 def test_unmodified_creates_file_restore_needs_no_force(project):
-    """"Zest only replaces or removes an existing file if it has a copy of the file's current content,
+    """ "Zest only replaces or removes an existing file if it has a copy of the file's current content,
     because Zest wrote it" - a restore over a file Zest wrote is silent."""
     project.zestfile(REGS_ZESTFILE)
     project.write("spec/regs.yaml", "v1\n")

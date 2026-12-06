@@ -154,9 +154,7 @@ class BoolType(Converter):
             return True
         if spelling in _FALSE:
             return False
-        raise ConvertError(
-            f"`{text}` isn't a yes or no. Use true/false, yes/no, on/off or 1/0"
-        )
+        raise ConvertError(f"`{text}` isn't a yes or no. Use true/false, yes/no, on/off or 1/0")
 
 
 class PathType(Converter):
@@ -187,9 +185,7 @@ class LiteralType(Converter):
         for value in self.values:
             if str(value) == text:
                 return value
-        raise ConvertError(
-            f"`{text}` isn't one of {_listed(self.choices())}", self.choices()
-        )
+        raise ConvertError(f"`{text}` isn't one of {_listed(self.choices())}", self.choices())
 
     def shown(self) -> str:
         return "|".join(self.choices())
@@ -272,13 +268,7 @@ class UnionType(Converter):
         raise ConvertError(f"`{text}` doesn't fit any of {self.ref}", self.choices())
 
     def shown(self) -> str:
-        return (
-            "<"
-            + "|".join(
-                [m.ref for m in self.members] + (["none"] if self.nullable else [])
-            )
-            + ">"
-        )
+        return "<" + "|".join([m.ref for m in self.members] + (["none"] if self.nullable else [])) + ">"
 
 
 class UnsupportedType(Converter):
@@ -354,9 +344,7 @@ def converter_for(hint: Any, namespace: dict | None = None) -> Converter:
         return EnumType(hint)
     origin = getattr(hint, "__origin__", None)
     arguments = getattr(hint, "__args__", ())
-    if isinstance(hint, types.UnionType) or (
-        origin is not None and _is_typing(origin, "Union")
-    ):
+    if isinstance(hint, types.UnionType) or (origin is not None and _is_typing(origin, "Union")):
         members = [a for a in arguments if a is not type(None)]
         converters = [converter_for(a, namespace) for a in members]
         return UnionType(converters, len(members) != len(arguments))
@@ -410,9 +398,7 @@ def read_parameters(fn: types.FunctionType) -> list[Parameter]:
         )
     if code.co_flags & _VARARGS:
         name = names[positional + keyword_only]
-        found.append(
-            Parameter(name, "varargs", annotations.get(name, MISSING), MISSING)
-        )
+        found.append(Parameter(name, "varargs", annotations.get(name, MISSING), MISSING))
     return found
 
 
@@ -422,16 +408,10 @@ def annotations_of(fn: types.FunctionType) -> dict:
     except NameError:
         import annotationlib
 
-        return dict(
-            annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF)
-        )
+        return dict(annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF))
 
 
-class Info(
-    namedtuple(
-        "Info", "name role converter default keyed kind template", defaults=(None,)
-    )
-):
+class Info(namedtuple("Info", "name role converter default keyed kind template", defaults=(None,))):
     """What lowering and conversion need to know about one parameter."""
 
     __slots__ = ()
@@ -472,11 +452,7 @@ def classify(fn: types.FunctionType) -> list[Info]:
         elif hint is declarations.Interactive:
             role = ir.INTERACTIVE
             hint = bool
-        converter = (
-            inferred(default)
-            if hint is MISSING or isinstance(hint, declarations._Marker)
-            else None
-        )
+        converter = inferred(default) if hint is MISSING or isinstance(hint, declarations._Marker) else None
         if converter is None:
             converter = converter_for(hint, namespace)
         infos.append(Info(p.name, role, converter, default, keyed, p.kind, template))

@@ -66,7 +66,7 @@ class Capture:
         try:
             sys.stdout.flush()
             sys.stderr.flush()
-        except (OSError, ValueError):
+        except OSError, ValueError:
             pass
         assert self._saved is not None
         os.dup2(self._saved[0], 1)

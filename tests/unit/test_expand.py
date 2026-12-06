@@ -60,10 +60,7 @@ class Ask:
         return encode(int(raw) if raw.isdigit() else raw)
 
     def each(self, callback, assignment):
-        return [
-            encode(v)
-            for v in self.callbacks[callback](**{n: e.text for n, e in assignment})
-        ]
+        return [encode(v) for v in self.callbacks[callback](**{n: e.text for n, e in assignment})]
 
 
 def build(specs, requested, raw=None, ask=None):
@@ -110,9 +107,7 @@ def test_the_same_task_requested_twice_is_one_run():
 
 
 def test_value_order_fixed_beats_flow_beats_command_line_beats_default():
-    synth = spec(
-        "synth", [value("width", 32), value("top", "soc"), value("board", "small")]
-    )
+    synth = spec("synth", [value("width", 32), value("top", "soc"), value("board", "small")])
     outer = spec(
         "outer",
         [value("top", "soc"), value("width", 5), needs_slot("a"), needs_slot("b")],
@@ -121,17 +116,11 @@ def test_value_order_fixed_beats_flow_beats_command_line_beats_default():
     root = spec(
         "root",
         [needs_slot("o")],
-        [
-            Link(
-                "o", outer.id, fixed=(("top", encode("fixedtop")), ("width", encode(5)))
-            )
-        ],
+        [Link("o", outer.id, fixed=(("top", encode("fixedtop")), ("width", encode(5))))],
     )
     raw = {"width": "16", "top": "alu", "board": "large"}
     _, graph, table = build([synth, outer, root], ["root"], raw)
-    runs = [
-        graph.runs[r] for r in graph.order if table[graph.runs[r].task].name == "synth"
-    ]
+    runs = [graph.runs[r] for r in graph.order if table[graph.runs[r].task].name == "synth"]
     got = sorted((texts(r)["width"], texts(r)["top"], texts(r)["board"]) for r in runs)
     # fixed 8 beats the dependant's own width (5); the dependant's top (fixed by its own link) beats the
     # command line; the command line beats the default for board; the dependant's width (5) beats the
@@ -150,15 +139,11 @@ def test_value_order_fixed_beats_flow_beats_command_line_beats_default():
 
 def test_a_value_flows_from_the_dependant_by_name():
     dep = spec("dep", [value("name", "dep-default")])
-    top = spec(
-        "top", [value("name", "top-default"), needs_slot("d")], [Link("d", dep.id)]
-    )
+    top = spec("top", [value("name", "top-default"), needs_slot("d")], [Link("d", dep.id)])
     _, graph, _ = build([dep, top], ["top"], {"name": "shared"})
     assert all(texts(r)["name"] == "shared" for r in graph.runs.values())
     _, graph, _ = build([dep, top], ["top"])
-    assert {texts(r)["name"] for r in graph.runs.values() if r.task == dep.id} == {
-        "top-default"
-    }
+    assert {texts(r)["name"] for r in graph.runs.values() if r.task == dep.id} == {"top-default"}
 
 
 def test_runs_that_differ_only_in_an_unkeyed_value_stay_two_with_one_location():
@@ -221,13 +206,10 @@ def test_several_each_values_give_every_combination_in_declared_order():
     [edge] = graph.edges[graph.requested[0]]
     assert edge.swept == ("config", "seed")
     assert len(edge.producers) == 6
-    assert [[e.text for e in pt] for pt in edge.points] == [
-        [c, str(i)] for c in ("small", "large") for i in range(3)
+    assert [[e.text for e in pt] for pt in edge.points] == [[c, str(i)] for c in ("small", "large") for i in range(3)]
+    assert [(texts(graph.runs[p])["config"], texts(graph.runs[p])["seed"]) for p in edge.producers] == [
+        (c, str(i)) for c in ("small", "large") for i in range(3)
     ]
-    assert [
-        (texts(graph.runs[p])["config"], texts(graph.runs[p])["seed"])
-        for p in edge.producers
-    ] == [(c, str(i)) for c in ("small", "large") for i in range(3)]
 
 
 def test_each_over_a_function_of_parameters_uses_the_dependants_values():
@@ -241,12 +223,8 @@ def test_each_over_a_function_of_parameters_uses_the_dependants_values():
 
 def test_check_rejects_a_link_that_fixes_or_sweeps_a_parameter_the_target_lacks():
     sim = spec("sim", [value("seed", 0)])
-    swept = spec(
-        "swept", [needs_slot("r")], [Link("r", sim.id, each=(each_list("sed", [1]),))]
-    )
-    fixed = spec(
-        "fixed", [needs_slot("r")], [Link("r", sim.id, fixed=(("sed", encode(1)),))]
-    )
+    swept = spec("swept", [needs_slot("r")], [Link("r", sim.id, each=(each_list("sed", [1]),))])
+    fixed = spec("fixed", [needs_slot("r")], [Link("r", sim.id, fixed=(("sed", encode(1)),))])
     for task in (swept, fixed):
         _, graph, table = build([sim, task], [task.name])
         [error] = check(graph, table)
@@ -300,9 +278,7 @@ def test_a_self_sweep_with_a_command_line_value_runs_one_point():
 def test_a_dependant_gets_a_mapping_unless_it_fixes_the_swept_name():
     sim = sim_with_sweep()
     unfixed = spec("unfixed", [needs_slot("r")], [Link("r", sim.id)])
-    fixed = spec(
-        "fixed", [needs_slot("r")], [Link("r", sim.id, fixed=(("seed", encode(3)),))]
-    )
+    fixed = spec("fixed", [needs_slot("r")], [Link("r", sim.id, fixed=(("seed", encode(3)),))])
     own = spec("own", [value("seed", 2), needs_slot("r")], [Link("r", sim.id)])
     expected = {
         "unfixed": ("seed", ["0", "1", "2", "3"]),
@@ -391,22 +367,13 @@ def test_each_over_a_task_is_a_deferred_node_until_its_values_arrive():
     [node] = graph.deferred.values()
     consumer = graph.requested[0]
     assert node.consumer == consumer and node.task == prove.id
-    assert (
-        graph.edges[consumer][0].node == node.id
-        and graph.edges[consumer][0].producers == ()
-    )
+    assert graph.edges[consumer][0].node == node.id and graph.edges[consumer][0].producers == ()
     [(param, producer)] = node.awaiting
     assert param == "prop" and table[graph.runs[producer].task].name == "props"
 
-    delta = expander.deferred(
-        graph, node.id, {"prop": [encode("p1"), encode("p2"), encode("p3")]}
-    )
+    delta = expander.deferred(graph, node.id, {"prop": [encode("p1"), encode("p2"), encode("p3")]})
     assert [texts(r)["prop"] for r in delta.runs] == ["p1", "p2", "p3"]
-    assert (
-        delta.edge.node is None
-        and delta.edge.swept == ("prop",)
-        and len(delta.edge.producers) == 3
-    )
+    assert delta.edge.node is None and delta.edge.swept == ("prop",) and len(delta.edge.producers) == 3
     assert graph.edges[consumer] == [delta.edge] and not graph.deferred
 
 
@@ -417,11 +384,7 @@ def test_a_deferred_node_with_no_values_gives_an_empty_mapping():
     expander, graph, _ = build([props, prove, top], ["top"])
     [node] = graph.deferred.values()
     delta = expander.deferred(graph, node.id, {"prop": []})
-    assert (
-        delta.runs == ()
-        and delta.edge.producers == ()
-        and delta.edge.swept == ("prop",)
-    )
+    assert delta.runs == () and delta.edge.producers == () and delta.edge.swept == ("prop",)
 
 
 def test_deferred_points_share_runs_with_the_rest_of_the_graph():
@@ -458,9 +421,7 @@ def test_decide_says_unknown_for_a_cached_task_with_a_pending_run():
 
 
 def test_decide_runs_always_rerun_and_downstream_of_interactive_with_their_reasons():
-    assert decide(Facts(flags=ir.CACHED | ir.ALWAYS, pending="r1")).reason == (
-        "always",
-    )
+    assert decide(Facts(flags=ir.CACHED | ir.ALWAYS, pending="r1")).reason == ("always",)
     assert decide(Facts(flags=ir.CACHED, rerun=True)).reason == ("rerun",)
     d = decide(Facts(flags=ir.CACHED, downstream_of_interactive=True))
     assert (d.outcome, d.reason) == (RUN, ("downstream-of-interactive",))

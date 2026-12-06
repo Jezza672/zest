@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from zest_testing import record  # noqa: E402
+from zest_testing import record
 
 
 def main(argv: list[str]) -> int:
@@ -62,8 +62,9 @@ def main(argv: list[str]) -> int:
         case "version":
             print(f"fake-tool {os.environ.get('FAKE_TOOL_VERSION', '1.0')}")
         case "tty":
-            print(f"stdin={'tty' if sys.stdin.isatty() else 'notty'} "
-                  f"stdout={'tty' if sys.stdout.isatty() else 'notty'}")
+            print(
+                f"stdin={'tty' if sys.stdin.isatty() else 'notty'} stdout={'tty' if sys.stdout.isatty() else 'notty'}"
+            )
         case "ask":
             print(" ".join(args), flush=True)
             line = sys.stdin.readline().rstrip("\n")

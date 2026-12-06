@@ -7,9 +7,7 @@ is added to the Zestfile's namespace: the decorator reaches Zest through `__impo
 
 import ast
 
-_DECORATOR = ast.parse(
-    "__import__('zest.frontend.declarations', fromlist=['_implicit'])._implicit", mode="eval"
-).body
+_DECORATOR = ast.parse("__import__('zest.frontend.declarations', fromlist=['_implicit'])._implicit", mode="eval").body
 
 
 def _located(node: ast.expr, line: int, col: int) -> ast.expr:

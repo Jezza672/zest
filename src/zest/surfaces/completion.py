@@ -47,8 +47,7 @@ def candidates(words: list[str], cwd: str) -> list[tuple[str, str, str]]:
         return [
             (flag, "flag", "")
             for flag in argmod.FLAGS
-            if flag.startswith(current)
-            and flag.startswith("--") == current.startswith("--")
+            if flag.startswith(current) and flag.startswith("--") == current.startswith("--")
         ]
     inv = _load(before, cwd)
     if inv is None:
@@ -145,11 +144,7 @@ def _values(named: list[_Named], key: str, partial: str) -> list[tuple[str, str,
             if item.name != (name if dot else key):
                 continue
             if item.choices is not None:
-                found += [
-                    (f"{key}={c}", "value", "")
-                    for c in item.choices
-                    if c.startswith(partial)
-                ]
+                found += [(f"{key}={c}", "value", "") for c in item.choices if c.startswith(partial)]
             elif item.is_path:
                 found += [(f"{key}={p}", "value", "") for p in _files(partial)]
     return list(dict.fromkeys(found))
@@ -160,9 +155,7 @@ def _files(partial: str) -> list[str]:
     directory, _, stem = partial.rpartition("/")
     base = directory + "/" if directory or partial.startswith("/") else ""
     try:
-        entries = sorted(
-            os.listdir(directory or ("/" if partial.startswith("/") else "."))
-        )
+        entries = sorted(os.listdir(directory or ("/" if partial.startswith("/") else ".")))
     except OSError:
         return []
     found = []

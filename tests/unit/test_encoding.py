@@ -137,47 +137,37 @@ def test_location_hash_is_12_hex_characters_and_fixed():
 
 
 def test_location_hash_changes_with_a_value():
-    assert locations.location_hash(_values(width=8).items()) != locations.location_hash(
-        _values(width=9).items()
-    )
+    assert locations.location_hash(_values(width=8).items()) != locations.location_hash(_values(width=9).items())
 
 
 def test_location_hash_ignores_unkeyed_values():
     a = _values(width=8, jobs=4)
     b = _values(width=8, jobs=16)
-    assert locations.location_hash(a.items(), ["width"]) == locations.location_hash(
-        b.items(), ["width"]
-    )
+    assert locations.location_hash(a.items(), ["width"]) == locations.location_hash(b.items(), ["width"])
     assert locations.location_hash(a.items()) != locations.location_hash(b.items())
 
 
 def test_a_path_counts_by_its_path():
-    assert locations.location_hash(
-        _values(p=Path("/a")).items()
-    ) != locations.location_hash(_values(p=Path("/b")).items())
+    assert locations.location_hash(_values(p=Path("/a")).items()) != locations.location_hash(
+        _values(p=Path("/b")).items()
+    )
 
 
 def test_default_location_is_absolute_and_has_the_task_name():
-    where = locations.run_location(
-        "/proj/sub", "synth", None, _values(width=8), ["width"]
-    )
+    where = locations.run_location("/proj/sub", "synth", None, _values(width=8), ["width"])
     assert os.path.isabs(where)
     assert where.startswith("/proj/sub/zest-out/synth/")
     assert re.fullmatch(r"[0-9a-f]{12}", where.rsplit("/", 1)[1])
 
 
 def test_output_dir_setting_moves_the_default_location():
-    where = locations.run_location(
-        "/proj", "synth", None, _values(width=8), ["width"], "build/out"
-    )
+    where = locations.run_location("/proj", "synth", None, _values(width=8), ["width"], "build/out")
     assert where.startswith("/proj/build/out/synth/")
 
 
 def test_a_template_names_values_and_covers_the_rest_in_hash():
     values = _values(seed=3, config="a")
-    where = locations.run_location(
-        "/proj", "sim", ".build/sim/seed_{seed}/{hash}/", values, ["seed", "config"]
-    )
+    where = locations.run_location("/proj", "sim", ".build/sim/seed_{seed}/{hash}/", values, ["seed", "config"])
     rest = locations.location_hash([("config", values["config"])], ["config"])
     assert where == f"/proj/.build/sim/seed_3/{rest}"
     other = locations.run_location(

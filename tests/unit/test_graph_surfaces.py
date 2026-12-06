@@ -22,9 +22,7 @@ def spec(name, params=(), links=()):
 
 
 def value(name, default=None):
-    return ParamSlot(
-        name, ir.VALUE, "str", None if default is None else encode(default)
-    )
+    return ParamSlot(name, ir.VALUE, "str", None if default is None else encode(default))
 
 
 def test_plan_shows_counts_and_unknown_counts():
@@ -120,10 +118,7 @@ def test_a_failure_prints_the_chain_and_the_rerun_command():
         ErrorInfo("TaskFailed", "why", "", True),
         "zest broken x=1",
     )
-    assert (
-        err.getvalue()
-        == "final → middle → broken (x=1) failed: why\n  rerun with: zest broken x=1\n"
-    )
+    assert err.getvalue() == "final → middle → broken (x=1) failed: why\n  rerun with: zest broken x=1\n"
 
 
 def test_the_chain_uses_plain_arrows_when_the_terminal_cant_show_them():
@@ -131,9 +126,7 @@ def test_the_chain_uses_plain_arrows_when_the_terminal_cant_show_them():
         encoding = "ascii"
 
     err = Narrow()
-    Console(out=io.StringIO(), err=err).failure(
-        "a → b", ErrorInfo("TaskFailed", "why", "", True), "zest b"
-    )
+    Console(out=io.StringIO(), err=err).failure("a → b", ErrorInfo("TaskFailed", "why", "", True), "zest b")
     assert err.getvalue().startswith("a -> b failed: why")
 
 

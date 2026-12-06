@@ -3,11 +3,11 @@
 import ast
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
 from zest.frontend import importhook, loader, lower, ownership, transform
-from zest.frontend.declarations import TaskDecl
 
 
 @pytest.fixture
@@ -59,7 +59,9 @@ def test_the_transformation_keeps_line_numbers_and_adds_no_names():
 
 
 def test_a_task_is_an_object_from_the_line_after_its_def(project):
-    path = write(project / "Zestfile.py", '''
+    path = write(
+        project / "Zestfile.py",
+        '''
         def build():
             """Build it."""
 
@@ -70,7 +72,8 @@ def test_a_task_is_an_object_from_the_line_after_its_def(project):
             return 7
 
         helper_result = _helper()
-    ''')
+    ''',
+    )
     loaded = loader.load(str(project), path)
     assert loaded.module.build_name == "build"
     assert loaded.module.build_is_task == "TaskDecl"
@@ -79,11 +82,16 @@ def test_a_task_is_an_object_from_the_line_after_its_def(project):
 
 
 def test_only_tasks_the_zestfile_owns_are_listed(project):
-    write(project / "other.py", '''
+    write(
+        project / "other.py",
+        """
         def plain():
             pass
-    ''')
-    path = write(project / "Zestfile.py", '''
+    """,
+    )
+    path = write(
+        project / "Zestfile.py",
+        """
         from other import plain
         from zest import hidden
 
@@ -97,7 +105,8 @@ def test_only_tasks_the_zestfile_owns_are_listed(project):
         @hidden
         def _internal():
             pass
-    ''')
+    """,
+    )
     sys.path.insert(0, str(project))
     try:
         loaded = loader.load(str(project), path)
@@ -109,14 +118,17 @@ def test_only_tasks_the_zestfile_owns_are_listed(project):
 
 
 def test_lowering_gives_stable_ids_and_cleaned_docstrings(project):
-    path = write(project / "Zestfile.py", '''
+    path = write(
+        project / "Zestfile.py",
+        '''
         def build():
             """Build the thing.
 
             More detail
             on two lines.
             """
-    ''')
+    ''',
+    )
     spec = lower.lower(loader.load(str(project), path))["build"]
     assert spec.full_path == f"{path}:build"
     assert spec.locator.module == "zest.zestfiles.__root__"
@@ -138,10 +150,13 @@ def test_module_names_come_from_the_project_relative_path(project):
 
 
 def test_nested_zestfiles_and_directories_without_one_import_by_name(project):
-    write(project / "cores" / "cpu" / "Zestfile.py", '''
+    write(
+        project / "cores" / "cpu" / "Zestfile.py",
+        """
         def build():
             pass
-    ''')
+    """,
+    )
     path = str(project / "cores" / "cpu" / "Zestfile.py")
     loaded = loader.load(str(project), path)
     assert loaded.module_name == "zest.zestfiles.cores.cpu"
@@ -149,25 +164,34 @@ def test_nested_zestfiles_and_directories_without_one_import_by_name(project):
 
 
 def test_a_snapshot_runs_instead_of_the_file_on_disk(project):
-    path = write(project / "Zestfile.py", '''
+    path = write(
+        project / "Zestfile.py",
+        """
         def old():
             pass
-    ''')
-    snapshot = open(path, "rb").read()
+    """,
+    )
+    snapshot = Path(path).read_bytes()
     digest = importhook.ZestfileSource(path, snapshot).digest
-    write(project / "Zestfile.py", '''
+    write(
+        project / "Zestfile.py",
+        """
         def new():
             pass
-    ''')
+    """,
+    )
     loaded = loader.load_snapshot(str(project), path, digest, snapshot)
     assert list(loaded.tasks) == ["old"]
 
 
 def test_cached_bytecode_is_used_and_leaves_no_pycache(project):
-    path = write(project / "Zestfile.py", '''
+    path = write(
+        project / "Zestfile.py",
+        """
         def build():
             pass
-    ''')
+    """,
+    )
     loader.load(str(project), path)
     pyc = list((project / ".zest" / "code" / "pyc").glob("*.pyc"))
     assert len(pyc) == 1
@@ -182,9 +206,12 @@ def test_cached_bytecode_is_used_and_leaves_no_pycache(project):
 def test_an_exception_in_a_zestfile_is_reported_with_its_path(project):
     from zest.core.errors import UsageError
 
-    path = write(project / "Zestfile.py", '''
+    path = write(
+        project / "Zestfile.py",
+        """
         raise RuntimeError("broken")
-    ''')
+    """,
+    )
     with pytest.raises(UsageError, match="broken"):
         loader.load(str(project), path)
 
@@ -192,10 +219,13 @@ def test_an_exception_in_a_zestfile_is_reported_with_its_path(project):
 def test_code_runs_in_the_zestfiles_directory(project, tmp_path):
     import os
 
-    path = write(project / "sub" / "Zestfile.py", '''
+    path = write(
+        project / "sub" / "Zestfile.py",
+        """
         import os
         where = os.getcwd()
-    ''')
+    """,
+    )
     before = os.getcwd()
     loaded = loader.load(str(project), path)
     assert os.path.realpath(loaded.module.where) == os.path.realpath(str(project / "sub"))
@@ -205,7 +235,9 @@ def test_code_runs_in_the_zestfiles_directory(project, tmp_path):
 def test_ownership_is_the_nearest_module_level_frame(project):
     """A plugin function called at a Zestfile's top level makes objects the Zestfile owns; a plugin's own
     top level makes objects nobody owns, even when a Zestfile's import triggered it."""
-    write(project / "plugin.py", '''
+    write(
+        project / "plugin.py",
+        """
         from zest import hidden
 
         def make():
@@ -214,14 +246,18 @@ def test_ownership_is_the_nearest_module_level_frame(project):
             return hidden(fn)
 
         top_level_task = make()
-    ''')
-    path = write(project / "Zestfile.py", '''
+    """,
+    )
+    path = write(
+        project / "Zestfile.py",
+        """
         import plugin
         from plugin import top_level_task
 
         made_here = plugin.make()
         also_here = plugin.make()
-    ''')
+    """,
+    )
     sys.path.insert(0, str(project))
     try:
         loaded = loader.load(str(project), path)

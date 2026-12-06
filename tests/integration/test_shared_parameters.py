@@ -74,7 +74,7 @@ BOARD = """
 
 
 class TestConversion:
-    """"The function takes one argument, which Zest reads from the command line using that argument's
+    """ "The function takes one argument, which Zest reads from the command line using that argument's
     type hint and default. Whatever the function returns is the value that tasks receive." """
 
     def test_task_receives_the_returned_value(self, project):
@@ -93,7 +93,7 @@ class TestConversion:
         assert project.events("board-parameter")[0]["name"] == "small"
 
     def test_argument_is_read_with_its_type(self, project):
-        """"Zest reads [the argument] from the command line using that argument's type hint and default."
+        """ "Zest reads [the argument] from the command line using that argument's type hint and default."
         Here the hint is `int`, so the function receives an int."""
         project.zestfile("""
             from zest import parameter
@@ -146,7 +146,7 @@ class TestConversion:
 
 
 def test_every_task_in_the_zestfile_gets_the_value(project):
-    """"Every task in the same Zestfile that has a parameter called `board` gets this value." """
+    """ "Every task in the same Zestfile that has a parameter called `board` gets this value." """
     project.zestfile(BOARD)
     r = project.zest("place", "route", "board=large")
     assert r.ok, r
@@ -157,7 +157,7 @@ def test_every_task_in_the_zestfile_gets_the_value(project):
 
 
 class TestDocstring:
-    """"The docstring is shown by `zest` and by `--help`." """
+    """ "The docstring is shown by `zest` and by `--help`." """
 
     def test_shown_by_zest(self, project):
         project.zestfile(BOARD)
@@ -173,7 +173,7 @@ class TestDocstring:
 
 
 class TestChoicesFunction:
-    """"Some choices can't be listed in a `Literal` because they depend on the project's
+    """ "Some choices can't be listed in a `Literal` because they depend on the project's
     contents. For those, give `@parameter` a function that lists them" """
 
     ZESTFILE = """
@@ -207,7 +207,7 @@ class TestChoicesFunction:
         assert "alu" not in narrowed
 
     def test_choices_in_help(self, project):
-        """"These choices are used like those of a `Literal`: in ... the listings from `zest` and `--help`.\""""
+        """ "These choices are used like those of a `Literal`: in ... the listings from `zest` and `--help`.\""""
         project.zestfile(self.ZESTFILE)
         r = project.zest("synth", "--help")
         assert r.ok, r
@@ -215,7 +215,7 @@ class TestChoicesFunction:
         assert all(choice in line for choice in ["alu", "soc", "uart"]), r
 
     def test_choices_in_the_task_list(self, project):
-        """"These choices are used like those of a `Literal`: in ... the listings from `zest`\""""
+        """ "These choices are used like those of a `Literal`: in ... the listings from `zest`\""""
         project.zestfile(self.ZESTFILE)
         r = project.zest()
         assert r.ok, r
@@ -238,7 +238,7 @@ class TestChoicesFunction:
     """
 
     def test_many_choices_show_the_first_few_and_a_count(self, project):
-        """"When there are many, listings show the first few and a count.\""""
+        """ "When there are many, listings show the first few and a count.\""""
         project.zestfile(self.MANY)
         for args in ([], ["synth", "--help"]):
             r = project.zest(*args)
@@ -249,7 +249,7 @@ class TestChoicesFunction:
             assert "mod38" not in line, line  # not every choice is listed
 
     def test_every_choice_is_still_accepted_and_completed(self, project):
-        """"When there are many, listings show the first few and a count.\" - the listing is shortened, the choices aren't."""
+        """ "When there are many, listings show the first few and a count.\" - the listing is shortened, the choices aren't."""
         project.zestfile(self.MANY)
         r = project.zest("synth", "top=mod38")
         assert r.ok, r
@@ -265,7 +265,7 @@ class TestChoicesFunction:
 
 
 class TestScope:
-    """"A `@parameter` applies to the tasks of the Zestfile that defines it. The raw value given on
+    """ "A `@parameter` applies to the tasks of the Zestfile that defines it. The raw value given on
     the command line is shared by name across the whole invocation, and each Zestfile's definition
     converts it for that Zestfile's own tasks." """
 
@@ -286,12 +286,15 @@ class TestScope:
 
     def test_an_included_zestfile_uses_its_own_type_hint(self, project):
         project.zestfile(self.ROOT)
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest_testing import record
 
             def show(width: int = 1):
                 record("lib.show", width=width, width_type=type(width).__name__)
-        """, dir="lib")
+        """,
+            dir="lib",
+        )
         r = project.zest("top_task", "width=4")
         assert r.ok, r
         assert project.events("top_task")[0]["width"] == "root-4"
@@ -300,7 +303,8 @@ class TestScope:
 
     def test_an_included_zestfile_uses_its_own_definition(self, project):
         project.zestfile(self.ROOT)
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest import parameter
             from zest_testing import record
 
@@ -311,7 +315,9 @@ class TestScope:
 
             def show(width):
                 record("lib.show", width=width)
-        """, dir="lib")
+        """,
+            dir="lib",
+        )
         r = project.zest("top_task", "width=4")
         assert r.ok, r
         assert project.events("top_task")[0]["width"] == "root-4"
@@ -319,12 +325,15 @@ class TestScope:
 
     def test_the_default_applies_only_to_the_defining_zestfile(self, project):
         project.zestfile(self.ROOT)
-        project.zestfile("""
+        project.zestfile(
+            """
             from zest_testing import record
 
             def show(width: int = 1):
                 record("lib.show", width=width)
-        """, dir="lib")
+        """,
+            dir="lib",
+        )
         r = project.zest("top_task")
         assert r.ok, r
         assert project.events("top_task")[0]["width"] == "root-8"
@@ -332,7 +341,7 @@ class TestScope:
 
 
 class TestConflictingDefinitions:
-    """"Zest warns when two Zestfiles in the same invocation define the same parameter with
+    """ "Zest warns when two Zestfiles in the same invocation define the same parameter with
     different types." """
 
     ROOT = """

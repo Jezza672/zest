@@ -29,9 +29,7 @@ class _Worker:
 class LocalExecutor:
     name = "local"
 
-    def __init__(
-        self, layout: Layout, invocation: str, root: str, python: str | None = None
-    ):
+    def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None):
         self.layout = layout
         self.invocation = invocation
         self.root = root
@@ -78,11 +76,7 @@ class LocalExecutor:
 
     def start(self, item: WorkItem, amounts: dict | None = None) -> Handle:
         worker = next(
-            (
-                w
-                for w in self._workers
-                if w.handle is None and w.proc.returncode is None
-            ),
+            (w for w in self._workers if w.handle is None and w.proc.returncode is None),
             None,
         )
         if worker is None:

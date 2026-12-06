@@ -35,9 +35,7 @@ class NotEncodable(UsageError):
 
 def _frame(tag: str, payload: bytes) -> bytes:
     name = tag.encode()
-    return (
-        len(name).to_bytes(4, "big") + name + len(payload).to_bytes(8, "big") + payload
-    )
+    return len(name).to_bytes(4, "big") + name + len(payload).to_bytes(8, "big") + payload
 
 
 def _make(tag: str, payload: bytes, text: str) -> Encoded:
@@ -62,9 +60,7 @@ def encode(value: object) -> Encoded:
         return _make("none", b"", "none")
     if isinstance(value, enum.Enum):
         cls = type(value)
-        return _make(
-            f"enum:{cls.__module__}.{cls.__qualname__}", value.name.encode(), value.name
-        )
+        return _make(f"enum:{cls.__module__}.{cls.__qualname__}", value.name.encode(), value.name)
     if isinstance(value, bool):
         return _make("bool", b"1" if value else b"0", "true" if value else "false")
     if isinstance(value, int):
@@ -76,9 +72,7 @@ def encode(value: object) -> Encoded:
     if isinstance(value, PurePath):
         text = os.fspath(value)
         if not os.path.isabs(text):
-            raise NotEncodable(
-                f"the path `{text}` isn't absolute, so it can't be part of a cache key"
-            )
+            raise NotEncodable(f"the path `{text}` isn't absolute, so it can't be part of a cache key")
         return _make("path", text.encode("utf-8", "surrogateescape"), text)
     if isinstance(value, (list, tuple)):
         parts = [encode(v) for v in value]
@@ -86,9 +80,7 @@ def encode(value: object) -> Encoded:
         return _make(tag, _items(parts), ",".join(p.text for p in parts))
     if isinstance(value, (set, frozenset)):
         parts = sorted((encode(v) for v in value), key=lambda e: e.data)
-        return _make(
-            "set", _items(parts), "{" + ", ".join(_quote(p) for p in parts) + "}"
-        )
+        return _make("set", _items(parts), "{" + ", ".join(_quote(p) for p in parts) + "}")
     if isinstance(value, dict):
         pairs = sorted(
             ((encode(k), encode(v)) for k, v in value.items()),
