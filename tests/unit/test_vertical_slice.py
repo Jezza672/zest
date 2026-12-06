@@ -60,6 +60,7 @@ def test_output_appears_while_the_task_runs(project):
     """,
     )
     proc = subprocess.Popen([ZEST, "slow"], cwd=project, stdout=subprocess.PIPE, text=True)
+    assert proc.stdout is not None
     started = time.monotonic()
     assert proc.stdout.readline() == "early\n"
     assert time.monotonic() - started < 1.5
@@ -147,6 +148,7 @@ def test_ctrl_c_stops_the_worker_and_exits_130(project):
     """,
     )
     proc = subprocess.Popen([ZEST, "hang"], cwd=project, stdout=subprocess.PIPE, text=True)
+    assert proc.stdout is not None
     assert proc.stdout.readline() == "up\n"
     proc.send_signal(signal.SIGINT)
     proc.wait(timeout=20)

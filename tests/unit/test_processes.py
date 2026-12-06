@@ -37,6 +37,7 @@ def test_stop_tree_sends_nothing_to_a_root_that_is_already_collected(monkeypatch
 def test_stop_tree_stops_a_process_that_ignores_sigterm():
     code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
     proc = procs.popen_in_group([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    assert proc.stdout is not None
     assert proc.stdout.readline().strip() == b"up"
     procs.stop(proc, grace=0.2)
     assert proc.returncode == -signal.SIGKILL
@@ -147,6 +148,7 @@ def _spawn_with_child(body: str) -> tuple[subprocess.Popen, int]:
 
 def test_stop_stops_a_child_left_by_a_worker_that_exited_normally():
     proc, child = _spawn_with_child("")
+    assert proc.stdout is not None
     try:
         proc.wait(timeout=5)
         assert _pid_alive(child)
@@ -160,6 +162,7 @@ def test_stop_stops_a_child_left_by_a_worker_that_exited_normally():
 
 def test_stop_stops_a_child_left_by_a_worker_that_killed_itself():
     proc, child = _spawn_with_child("os.kill(os.getpid(), signal.SIGKILL)\n")
+    assert proc.stdout is not None
     try:
         proc.wait(timeout=5)
         procs.stop(proc, grace=1.0)
@@ -179,6 +182,7 @@ def test_stop_stops_a_child_that_ignores_sigterm_after_the_worker_ended():
         "print(c.pid, flush=True)\n" + body
     )
     proc = procs.popen_in_group([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    assert proc.stdout is not None
     child = int(proc.stdout.readline())
     try:
         proc.wait(timeout=5)
@@ -269,7 +273,7 @@ def test_start_replaces_an_idle_worker_that_died(tmp_path):
     def broken(data):
         raise BrokenPipeError
 
-    dead.stdin.write = broken  # type: ignore[method-assign]
+    dead.stdin.write = broken  # ty: ignore[missing-slot]
     item = WorkItem(
         invocation="inv",
         run="r",
@@ -304,7 +308,7 @@ def test_finish_removes_the_run_state_when_closing_the_executor_fails(tmp_path, 
     run_dir = layout.run_dir("inv")
     os.makedirs(run_dir)
     invocation_ = object.__new__(inv.Invocation)
-    invocation_.executor = Failing()  # type: ignore[assignment]
+    invocation_.executor = Failing()  # ty: ignore[invalid-assignment]
     invocation_.layout = layout
     invocation_.id = "inv"
     invocation_._live = "token"

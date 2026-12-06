@@ -332,7 +332,9 @@ class TestFailureMessage:
             None,
         )
         assert line, output
-        synth_at = re.search(r"\bsynth\b", line).start()
+        found = re.search(r"\bsynth\b", line)
+        assert found, line
+        synth_at = found.start()
         assert line.index("check_timing") < synth_at < line.index("failed"), line
         assert "top=alu" in line and "width=16" in line, line
 
