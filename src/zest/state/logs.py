@@ -1,7 +1,9 @@
-"""The log record format and writing (R11).
+"""The log record format, writing, and the stored form of finished logs (R11, architecture.md §6).
 
 A log is a sequence of framed records, so output that isn't for display (`sh(quiet=True)`) and warnings
-can be told apart from the rest. A record is a 13-byte header (kind, time, length) and the data.
+can be told apart from the rest. A record is a 13-byte header (kind, time, length) and the data. A live log
+is the file a run writes; a finished log is compressed with zstd and kept once in `.zest/logs/`, and the
+run's entry and history record refer to it by id.
 """
 
 import os
@@ -9,6 +11,9 @@ import struct
 import threading
 import time
 from typing import NamedTuple
+
+from zest.state import atomic
+from zest.state.layout import Layout
 
 STDOUT = b"o"
 STDERR = b"e"
@@ -74,3 +79,38 @@ def parse(buffer: bytes) -> tuple[list[LogRecord], int]:
 def read_all(path: str) -> list[LogRecord]:
     with open(path, "rb") as f:
         return parse(f.read())[0]
+
+
+def stored_path(layout: Layout, log_id: str) -> str:
+    """Where the finished log `log_id` is kept."""
+    return layout.sub("logs", log_id)
+
+
+def store(layout: Layout, live_path: str, log_id: str) -> bool:
+    """Compress the live log at `live_path` into `.zest/logs/<log_id>`.
+
+    An empty log is stored too, because a run that printed nothing has a log. Returns False, and stores
+    nothing, when the live log is missing.
+    """
+    from compression import zstd
+
+    try:
+        with open(live_path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return False
+    os.makedirs(layout.sub("logs"), exist_ok=True)
+    atomic.write_atomic(stored_path(layout, log_id), zstd.compress(data))
+    return True
+
+
+def read_stored(layout: Layout, log_id: str) -> list[LogRecord] | None:
+    """The records of the finished log `log_id`, or None when it isn't stored."""
+    from compression import zstd
+
+    try:
+        with open(stored_path(layout, log_id), "rb") as f:
+            data = zstd.decompress(f.read())
+    except FileNotFoundError, zstd.ZstdError:
+        return None
+    return parse(data)[0]

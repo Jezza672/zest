@@ -78,14 +78,31 @@ class FakeExecutor:
 
 
 class Hooks:
-    def __init__(self, graph, table, source_problems=None, added_problem=None):
+    def __init__(self, graph, table, source_problems=None, added_problem=None, cache=None, finish=None):
         self.graph = graph
         self.table = table
         self.failures: list[tuple[str, str]] = []
         self.source_problems = source_problems or {}  # source name -> the message check_source returns
         self.added_problem = added_problem  # what check_added returns
+        self.cache = cache or {}  # task name -> the envelope `cached` returns, or an exception it raises
+        self.finish = finish or {}  # task name -> an exception `finished` raises
+        self.finished_runs: list[str] = []
+        self.given: dict[str, dict] = {}  # run name -> the results `item` was given
+
+    def cached(self, run, results):
+        found = self.cache.get(self.table[self.graph.runs[run].task].name)
+        if isinstance(found, Exception):
+            raise found
+        return None if found is None else found._replace(run=run)
+
+    def finished(self, run, envelope):
+        name = self.table[self.graph.runs[run].task].name
+        self.finished_runs.append(name)
+        if name in self.finish:
+            raise self.finish[name]
 
     def item(self, run, results):
+        self.given[self.table[self.graph.runs[run].task].name] = dict(results)
         return WorkItem(
             "i",
             run,
@@ -377,3 +394,34 @@ def test_a_new_point_whose_dependency_already_failed_is_not_run():
     assert r.summary.status[by_name["prove"]] == scheduler.NOT_RUN
     assert r.summary.status[by_name["top"]] == scheduler.NOT_RUN
     assert r.summary.cause[by_name["top"]] == by_name["lib"]
+
+
+def test_a_run_the_cache_answers_isnt_started_and_its_dependant_gets_its_result():
+    hit = ResultEnvelope("", protocol.OK, value=pickle.dumps("cached value"), restored=True)
+    r = schedule(chain(), ["middle"], {}, cache={"broken": hit})
+    assert r.executor.started == ["middle"]
+    assert statuses(r) == {"broken": [scheduler.DONE], "middle": [scheduler.DONE]}
+    broken = next(k for k, n in r.names.items() if n == "broken")
+    assert r.summary.results[broken].value == pickle.dumps("cached value")
+    assert r.hooks.given["middle"][broken].value == pickle.dumps("cached value")
+    assert r.hooks.finished_runs == ["broken", "middle"]
+
+
+def test_an_error_while_deciding_a_run_fails_that_run_and_keeps_the_others_results():
+    r = schedule(
+        chain(), ["final", "independent"], {}, keep_going=True, cache={"broken": UsageError("the cache is unreadable")}
+    )
+    assert r.hooks.failures == [("broken", "the cache is unreadable")]
+    assert r.executor.started == ["independent"]
+    got = statuses(r)
+    assert got["broken"] == [scheduler.FAILED] and got["independent"] == [scheduler.DONE]
+    assert got["final"] == [scheduler.NOT_RUN]
+
+
+def test_an_error_in_the_finishing_hook_fails_an_ok_run_and_stops_its_dependants():
+    r = schedule(chain(), ["final", "independent"], {}, keep_going=True, finish={"broken": UsageError("changed")})
+    assert r.hooks.failures == [("broken", "changed")]
+    got = statuses(r)
+    assert got["broken"] == [scheduler.FAILED] and got["independent"] == [scheduler.DONE]
+    assert got["middle"] == [scheduler.NOT_RUN]
+    assert r.executor.started == ["broken", "independent"]

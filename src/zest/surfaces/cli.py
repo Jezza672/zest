@@ -8,9 +8,7 @@ import sys
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
     "why",
-    "log",
     "what",
-    "rerun",
     "jobs",
     "on",
     "preset",
@@ -96,6 +94,12 @@ def _answer(inv, args, console, reports) -> int:
         if rows is not None:
             console.text(reports.plan(rows))
         return 1 if inv.failed() else 0
+    if args.flag("log"):
+        if not args.tasks:
+            raise UsageError("`--log` needs a task: `zest <task> --log`")
+        for _, records in fastpath.logs_of(inv):
+            console.show_log(records)
+        return 0
     if args.flag("where") and not args.tasks:
         raise UsageError("`--where` needs a task: `zest <task> --where`")
     if args.flag("where"):

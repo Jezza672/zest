@@ -60,7 +60,17 @@ class WorkItem(NamedTuple):
     `Runtime`). `args` are the pickled pass-through arguments, `outs` the `(name, absolute path)` of each output
     directory and `scratch` the names of the `Scratch` parameters. `creates` are the `(template, absolute path)` of
     each `@creates`. `keyed` is `(location, ((name, tag, text), ...))` for each output location: the values behind
-    its hash. `scratch_dir` is where `Scratch` directories go, None for the temp directory."""
+    its hash. `scratch_dir` is where `Scratch` directories go, None for the temp directory.
+
+    The rest is what the run needs to store its result. `cached` says the run stores an entry when it succeeds, and
+    `replace` that it replaces one that exists (`--rerun`). `key` is the hex of the cache key and `components` its
+    component map as (name, bytes) pairs; both are empty for a run that has no key. `assignment` is the name history
+    keeps the run under, `values_text` its keyed values as (name, text) pairs, and `listings` the digests of the large
+    components. `fingerprint` says the task has a fingerprint function. `watch_files` holds `(path, stat)` of each
+    input file the run was given (the stat is None for one that doesn't exist), `watch_dirs` `(path, listing)` of each directory, with a listing being
+    `((relative name, stat), ...)`, and `watch_locations` `(location, manifest identity)` of each location a direct
+    dependency wrote; `skip` lists the paths left out of those checks, which the run writes itself. `snapshots`
+    are the digests of the Zestfile sources the run executes. `claims` lists what the run holds claims on."""
 
     invocation: str
     run: str
@@ -75,6 +85,20 @@ class WorkItem(NamedTuple):
     creates: tuple = ()
     keyed: tuple = ()
     scratch_dir: str | None = None
+    cached: bool = False
+    replace: bool = False
+    key: str = ""
+    components: tuple = ()
+    assignment: str = ""
+    values_text: tuple = ()
+    listings: tuple = ()
+    fingerprint: bool = False
+    watch_files: tuple = ()
+    watch_dirs: tuple = ()
+    watch_locations: tuple = ()
+    skip: tuple = ()
+    snapshots: tuple = ()
+    claims: tuple = ()
 
 
 class ErrorInfo(NamedTuple):
@@ -86,6 +110,11 @@ class ErrorInfo(NamedTuple):
 
 
 class ResultEnvelope(NamedTuple):
+    """What a run reports. `result_digest` is what its dependants' keys see, `paths` the `Path`s in its return
+    value, `outputs` the file-index records the run made, by path, and `stored` whether its entry was stored
+    (`entry` names it, `size` is what it is charged). `restored` is set on the envelope the invoker makes for a run it
+    found up to date or restored."""
+
     run: str
     status: int
     value: bytes | None = None  # the pickled return value
@@ -93,6 +122,9 @@ class ResultEnvelope(NamedTuple):
     paths: tuple = ()
     outputs: dict | None = None
     stored: bool = False
+    entry: str | None = None
+    size: int = 0
+    restored: bool = False
     error: ErrorInfo | None = None
     warnings: tuple = ()
     started: float = 0.0

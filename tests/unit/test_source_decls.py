@@ -553,6 +553,12 @@ class _Executor:
 
 
 class _Hooks:
+    def cached(self, run, results):
+        return None
+
+    def finished(self, run, envelope):
+        pass
+
     def item(self, run, results):
         return protocol.WorkItem("i", run, protocol.TaskRef("", ir.Locator("", "", ""), ()), "/nonexistent/log")
 

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from zest.core import ir
-from zest.core.ir import ALWAYS, CACHED, HIDDEN
+from zest.core.ir import ALWAYS, CACHED, HIDDEN, TEST
 from zest.frontend import ownership
 
 if TYPE_CHECKING:
@@ -26,7 +26,9 @@ class TaskDecl:
     `fixed` holds the values `bind` gave to an alias, and `base` is the task an alias was made from.
     `module` is the module whose top-level code created it, which is where a worker finds it again when it
     has no owner. `links` holds what the decorator form of `needs` recorded, outermost first. `kind` says whether it is a
-    task or a source, and `local` holds the paths a `@cached(local=...)` keeps out of the shared cache.
+    task or a source, `local` holds the paths a `@cached(local=...)` keeps out of the shared cache, `version`
+    is the `@cached(version=...)` number and `fingerprint` the function `@cached(fingerprint=...)` names.
+    `modifies` holds the patterns of `@modifies`.
     """
 
     def __init__(
@@ -40,7 +42,10 @@ class TaskDecl:
         self.fn = fn
         self.kind = kind
         self.local: tuple = ()
+        self.version: object = None
+        self.fingerprint = None
         self.creates: tuple[str, ...] = ()
+        self.modifies: tuple[str, ...] = ()
         self.name = fn.__name__
         self.flags = flags
         self.fixed: dict = fixed or {}
@@ -71,7 +76,10 @@ class TaskDecl:
             self.kind,
         )
         alias.local = self.local
+        alias.version = self.version
+        alias.fingerprint = self.fingerprint
         alias.creates = self.creates
+        alias.modifies = self.modifies
         alias.links = list(self.links)
         alias.static = self.static
         return alias
@@ -293,13 +301,45 @@ def creates(*paths: str):
     return apply
 
 
-def cached(fn=None, *, local=()):
-    """Mark a task as cached, as `@cached` or `@cached(local=...)`."""
+def modifies(*patterns: str):
+    """Declare the files a task edits in place, as `@modifies("rtl/**/*.sv")`, relative to its Zestfile."""
+    for pattern in patterns:
+        if not isinstance(pattern, str):
+            raise TypeError(f"@modifies takes patterns as strings, not {type(pattern).__name__}")
+
+    def apply(fn):
+        task = _task_of(fn, "modifies")
+        task.modifies = (*task.modifies, *patterns)
+        return task
+
+    return apply
+
+
+def always(fn):
+    """Mark a task as never cached, even if it produces files."""
+    task = _task_of(fn, "always")
+    task.flags |= ALWAYS
+    return task
+
+
+def test(fn):
+    """Mark a task as a test. A test is cached: it is skipped while its inputs haven't changed."""
+    task = _task_of(fn, "test")
+    task.flags |= TEST | CACHED
+    return task
+
+
+def cached(fn=None, *, local=(), version=None, fingerprint=None):
+    """Mark a task as cached, as `@cached`, `@cached(local=...)`, `@cached(version=2)` or
+    `@cached(fingerprint=fn)`. A different `version` makes the task rerun; `fingerprint` is a function from an
+    output file to the bytes that stand for it when results are compared."""
 
     def apply(f):
         task = _task_of(f, "cached")
         task.flags |= CACHED
         task.local = tuple(local)
+        task.version = version
+        task.fingerprint = fingerprint
         return task
 
     return apply if fn is None else apply(fn)

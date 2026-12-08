@@ -1,0 +1,386 @@
+"""Cache entries: the format, storing and publishing, and lookups that read only the header (architecture.md §6, J26).
+
+An entry is `cache/<task>/<key>`, where `<task>` is the digest of the task's full path and `<key>` the hex of
+its cache key. It holds a header, then the pickled return value, the run's key components and the outputs:
+files, symlinks, empty directories and permissions. Small output files are kept inside the entry, so an entry
+is a single file when every output is small. A directory holds the entry file and the large files, kept
+apart so that they can be cloned.
+
+An entry is written under `tmp/` and published whole: a file by a hard link and a directory by a rename.
+Both fail when the name exists, and then the new entry is discarded, so the first one stored wins. Published
+entries aren't rewritten; their modification time is their last use.
+"""
+
+import json
+import os
+import struct
+import time
+import uuid
+from collections.abc import Mapping, Sequence
+from typing import NamedTuple
+
+from zest.platform import adapter
+from zest.state import atomic
+from zest.state.hashing import stat_key
+from zest.state.layout import Layout
+
+MAGIC = b"ZENT"
+VERSION = 1
+PREFIX = struct.Struct(">4sHI")  # magic, format version, length of the header
+LARGE = 1 << 20  # an output file at least this big is kept apart from the entry file
+BLOCK = 4096  # what an entry is charged per started block
+
+FILE = "file"
+LINK = "link"
+DIR = "dir"
+
+Values = tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...]
+"""For each output location, the (name, tag, text) triples behind its hash."""
+
+
+class Header(NamedTuple):
+    """The part of an entry that lookups and planning read: the task and the values it ran with, its result
+    digest, size on disk, how long the run took, when it started, its log, the listings its components refer
+    to, and whether the entry is a directory."""
+
+    task: str
+    key: str
+    values: Values
+    result: bytes
+    size: int
+    duration: float
+    started: float
+    log: str | None
+    listings: tuple[str, ...]
+    directory: bool
+
+
+class OutFile(NamedTuple):
+    """An output: its path relative to its location (`""` for the location itself), its kind, permission
+    bits and size, the digests recorded for it and, for a file, where to read it from now."""
+
+    rel: str
+    kind: str
+    mode: int
+    size: int = 0
+    digest: bytes | None = None
+    fingerprint: bytes | None = None
+    source: str = ""
+    target: str = ""  # what a link holds
+    seen: tuple | None = None  # the `StatKey` the file had when it was hashed
+
+
+class OutLocation(NamedTuple):
+    path: str
+    files: tuple[OutFile, ...]
+
+
+class NewEntry(NamedTuple):
+    """What a run hands over to be stored."""
+
+    task: str
+    task_id: str
+    key: str
+    values: Values
+    result: bytes
+    duration: float
+    started: float
+    log: str | None
+    listings: tuple[str, ...]
+    value: bytes | None
+    paths: tuple[str, ...]
+    components: Mapping[str, bytes]
+    outputs: Sequence[OutLocation]
+
+
+class Stored(NamedTuple):
+    published: bool
+    size: int
+
+
+class Entry(NamedTuple):
+    """An entry read in full. `outputs` holds, for each location, its path and its files; `data` is the
+    inline file data that their `inline` offsets point into."""
+
+    header: Header
+    value: bytes | None
+    paths: tuple[str, ...]
+    components: dict[str, bytes]
+    outputs: tuple[tuple[str, tuple[StoredFile, ...]], ...]
+    path: str
+    data: bytes
+
+
+class StoredFile(NamedTuple):
+    rel: str
+    kind: str
+    mode: int
+    size: int
+    digest: bytes | None
+    fingerprint: bytes | None
+    target: str
+    inline: tuple[int, int] | None  # offset and length in the entry's data
+    large: int | None  # number of the file in `large/`
+
+
+class SourceChanged(OSError):
+    """An output file changed between being hashed and being stored. `path` is the file."""
+
+    def __init__(self, path: str):
+        super().__init__(f"`{path}` changed after it was hashed")
+        self.path = path
+
+
+class EntryGone(Exception):
+    """An entry disappeared while it was being read, because another invocation evicted it."""
+
+
+def entry_id(task_id: str, key: str) -> str:
+    """The name a manifest or a history record uses for an entry."""
+    return f"{task_id}/{key}"
+
+
+def entry_path(layout: Layout, task_id: str, key: str) -> str:
+    return layout.sub("cache", task_id, key)
+
+
+def _round(size: int) -> int:
+    return -(-size // BLOCK) * BLOCK
+
+
+def _hex(value: bytes | None) -> str | None:
+    return None if value is None else value.hex()
+
+
+def _unhex(value: str | None) -> bytes | None:
+    return None if value is None else bytes.fromhex(value)
+
+
+# storing ---------------------------------------------------------------------------------------------------
+
+
+def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
+    """Write the entry under `tmp/` and publish it at `cache/<task>/<key>`.
+
+    Where the name exists, the new entry is discarded and `published` is False, unless `replace`: then the
+    existing entry is replaced. A file is replaced by a rename; a directory, or an entry that changes between a
+    file and a directory, is moved to `trash/` first.
+
+    Raises:
+        SourceChanged: an output file isn't the one that was hashed.
+        OSError: the entry can't be written, or an output file can't be read.
+    """
+    inline = bytearray()
+    larges: list[str] = []
+    out_index = []
+    for location in new.outputs:
+        files = []
+        for f in location.files:
+            where: list | None = None
+            if f.kind == FILE and f.size >= LARGE:
+                where = ["l", len(larges)]
+                larges.append(f.source)
+            elif f.kind == FILE:
+                with open(f.source, "rb") as src:
+                    _check_seen(f, os.fstat(src.fileno()))
+                    data = src.read()
+                where = ["i", len(inline), len(data)]
+                inline += data
+            files.append([f.rel, f.kind, f.mode, f.size, _hex(f.digest), _hex(f.fingerprint), f.target, where])
+        out_index.append({"path": location.path, "files": files})
+    meta = json.dumps(
+        {
+            "paths": list(new.paths),
+            "components": {n: v.hex() for n, v in new.components.items()},
+            "outputs": out_index,
+        }
+    ).encode()
+    value = new.value if new.value is not None else b""
+    sections = {
+        "value": [0, len(value)],
+        "meta": [len(value), len(meta)],
+        "data": [len(value) + len(meta), len(inline)],
+    }
+    body = value + meta + bytes(inline)
+    directory = bool(larges)
+    header = {
+        "task": new.task,
+        "key": new.key,
+        "values": [[loc, [list(v) for v in vals]] for loc, vals in new.values],
+        "result": new.result.hex(),
+        "duration": new.duration,
+        "started": new.started,
+        "log": new.log,
+        "listings": list(new.listings),
+        "directory": directory,
+        "has_value": new.value is not None,
+        "sections": sections,
+        "size": 0,
+    }
+    large_size = sum(_round(os.stat(p).st_size) for p in larges)
+    while True:
+        header_bytes = json.dumps(header).encode()
+        blob = PREFIX.pack(MAGIC, VERSION, len(header_bytes)) + header_bytes + body
+        size = _round(len(blob)) + large_size
+        if size == header["size"]:
+            break
+        header["size"] = size
+
+    final = entry_path(layout, new.task_id, new.key)
+    os.makedirs(os.path.dirname(final), exist_ok=True)
+    os.makedirs(layout.tmp, exist_ok=True)
+    scratch = os.path.join(layout.tmp, f"entry-{uuid.uuid4().hex}")
+    try:
+        if directory:
+            os.makedirs(os.path.join(scratch, "large"))
+            _write_file(os.path.join(scratch, "entry"), blob)
+            for n, source in enumerate(larges):
+                adapter.clone_file(source, os.path.join(scratch, "large", str(n)))
+            for f in (f for location in new.outputs for f in location.files):
+                if f.kind == FILE and f.size >= LARGE:
+                    _check_seen(f, os.stat(f.source))
+            published = _publish(layout, scratch, final, True, replace)
+        else:
+            _write_file(scratch, blob)
+            published = _publish(layout, scratch, final, False, replace)
+    finally:
+        _discard(scratch)
+    return Stored(published, header["size"])
+
+
+def _check_seen(f: OutFile, info: os.stat_result) -> None:
+    if f.seen is not None and stat_key(info) != tuple(f.seen):
+        raise SourceChanged(f.source)
+
+
+def _write_file(path: str, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+    finally:
+        os.close(fd)
+
+
+def _publish(layout: Layout, scratch: str, final: str, directory: bool, replace: bool) -> bool:
+    exists = os.path.lexists(final)
+    if exists and not replace:
+        return False
+    if exists:
+        if not directory and os.path.isfile(final):
+            os.replace(scratch, final)
+            return True
+        atomic.move_to_trash(layout.trash, final)
+    if directory:
+        return atomic.publish_dir(scratch, final)
+    return atomic.publish_link(scratch, final)
+
+
+def _discard(path: str) -> None:
+    import shutil
+
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+# reading ---------------------------------------------------------------------------------------------------
+
+
+def _open(path: str):
+    """The entry file at `path`, which is the entry itself or `entry` inside a directory entry."""
+    try:
+        return open(path, "rb")
+    except IsADirectoryError:
+        return open(os.path.join(path, "entry"), "rb")
+
+
+def _read_header(f) -> tuple[Header, dict]:
+    prefix = f.read(PREFIX.size)
+    if len(prefix) < PREFIX.size:
+        raise ValueError("short entry")
+    magic, version, length = PREFIX.unpack(prefix)
+    if magic != MAGIC or version != VERSION:
+        raise ValueError("not an entry of this format")
+    raw = json.loads(f.read(length))
+    header = Header(
+        raw["task"],
+        raw["key"],
+        tuple((loc, tuple(tuple(v) for v in vals)) for loc, vals in raw["values"]),
+        bytes.fromhex(raw["result"]),
+        raw["size"],
+        raw["duration"],
+        raw["started"],
+        raw["log"],
+        tuple(raw["listings"]),
+        raw["directory"],
+    )
+    return header, raw
+
+
+def read_header(layout: Layout, task_id: str, key: str) -> Header | None:
+    """The header of the entry for `key`, or None when there is none or it can't be read. Only the header is
+    read, so the cost doesn't grow with the size of the outputs."""
+    try:
+        with _open(entry_path(layout, task_id, key)) as f:
+            return _read_header(f)[0]
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+
+
+def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entry | None:
+    """The whole entry for `key`, or None when there is none or it can't be read. Without `with_data` the
+    inline file data isn't read, which is enough for a run that is up to date."""
+    path = entry_path(layout, task_id, key)
+    try:
+        with _open(path) as f:
+            header, raw = _read_header(f)
+            sections = raw["sections"]
+            base = f.tell()
+            f.seek(base + sections["value"][0])
+            value = f.read(sections["value"][1]) if raw["has_value"] else None
+            f.seek(base + sections["meta"][0])
+            meta = json.loads(f.read(sections["meta"][1]))
+            f.seek(base + sections["data"][0])
+            data = f.read(sections["data"][1]) if with_data else b""
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+    outputs = []
+    for loc in meta["outputs"]:
+        files = []
+        for rel, kind, mode, size, digest, fp, target, where in loc["files"]:
+            inline = (where[1], where[2]) if where and where[0] == "i" else None
+            large = where[1] if where and where[0] == "l" else None
+            files.append(StoredFile(rel, kind, mode, size, _unhex(digest), _unhex(fp), target, inline, large))
+        outputs.append((loc["path"], tuple(files)))
+    components = {n: bytes.fromhex(v) for n, v in meta["components"].items()}
+    return Entry(header, value, tuple(meta["paths"]), components, tuple(outputs), path, data)
+
+
+def large_path(entry: Entry, number: int) -> str:
+    """Where large file `number` of a directory entry is kept."""
+    return os.path.join(entry.path, "large", str(number))
+
+
+def unchanged(entry: Entry) -> bool:
+    """Whether the entry at `entry.path` still has the header `entry` was read with, so that files taken from
+    its `large/` directory belong to the entry that was read and not to one that replaced it."""
+    try:
+        with _open(entry.path) as f:
+            return _read_header(f)[0] == entry.header
+    except OSError, ValueError, KeyError, TypeError:
+        return False
+
+
+def touch(layout: Layout, task_id: str, key: str) -> None:
+    """Record a use of the entry: its modification time is its last use."""
+    now = time.time()
+    try:
+        os.utime(entry_path(layout, task_id, key), (now, now))
+    except OSError:
+        pass

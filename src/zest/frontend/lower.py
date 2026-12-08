@@ -193,18 +193,34 @@ def _spec(
         full_path=full_path,
         locator=ir.Locator(loaded.path, loaded.module_name, locator, directory),
         kind=task.kind,
-        flags=task.flags,
+        flags=_flags(task, params),
         name=name,
         doc=clean_doc(task.fn.__doc__),
         params=params,
         links=links,
-        outputs=ir.Outputs(template=_template(params), creates=task.creates),
+        outputs=ir.Outputs(
+            template=_template(params),
+            creates=task.creates,
+            modifies=task.modifies,
+            fingerprint=getattr(task.fingerprint, "__name__", None) if task.fingerprint is not None else None,
+        ),
+        version=None if task.version is None else str(task.version),
         key=key,
         named=named and not name.startswith("_"),
     )
     if task.kind == ir.SOURCE:
         _check_source(spec, task)
     return spec
+
+
+def _flags(task: decl.TaskDecl, params: tuple[ir.ParamSlot, ...]) -> int:
+    """The task's flags with `CACHED` added for a task that produces files: one that takes `out`, or uses
+    `@creates` or `@modifies`, unless it is `@always`."""
+    flags = task.flags
+    produces = any(p.role == ir.OUT for p in params) or task.creates or task.modifies
+    if task.kind == ir.TASK and not flags & ir.ALWAYS and produces:
+        flags |= ir.CACHED
+    return flags
 
 
 def _template(params: tuple[ir.ParamSlot, ...]) -> str | None:

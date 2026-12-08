@@ -1,0 +1,371 @@
+"""Entry format, storing, lookups, restores and the decision table (architecture.md §5, §6, J26)."""
+
+import os
+import shutil
+import stat
+
+import pytest
+
+from zest.core import decide
+from zest.state import entries, facts, logs, restore
+from zest.state.layout import create_root
+
+
+@pytest.fixture
+def layout(tmp_path):
+    return create_root(str(tmp_path / "project"))
+
+
+def new_entry(layout, outputs=(), value=b"v", key="ab" * 32, **kw) -> entries.NewEntry:
+    return entries.NewEntry(
+        task="t",
+        task_id="tid",
+        key=key,
+        values=(),
+        result=b"r" * 32,
+        duration=1.5,
+        started=100.0,
+        log="inv-1",
+        listings=(),
+        value=value,
+        paths=("/p",),
+        components={"code": b"c", "task": b"t"},
+        outputs=outputs,
+        **kw,
+    )
+
+
+def read_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def source(tmp_path, name: str, data: bytes) -> str:
+    path = tmp_path / name
+    path.write_bytes(data)
+    return str(path)
+
+
+def out_file(tmp_path, rel, data, mode=0o644) -> entries.OutFile:
+    return entries.OutFile(
+        rel, entries.FILE, mode, len(data), b"d" * 32, None, source(tmp_path, "src-" + rel.replace("/", "_"), data)
+    )
+
+
+# entry format -----------------------------------------------------------------------------------------------
+
+
+def test_a_small_entry_is_a_single_file_and_reads_back(layout, tmp_path):
+    out = entries.OutLocation(str(tmp_path / "out"), (out_file(tmp_path, "a.txt", b"hello"),))
+    stored = entries.store(layout, new_entry(layout, [out]))
+    assert stored.published
+    assert os.path.isfile(entries.entry_path(layout, "tid", "ab" * 32))
+    entry = entries.read(layout, "tid", "ab" * 32)
+    assert entry is not None
+    assert entry.value == b"v"
+    assert entry.paths == ("/p",)
+    assert entry.components == {"code": b"c", "task": b"t"}
+    ((location, files),) = entry.outputs
+    assert location == str(tmp_path / "out")
+    assert files[0].rel == "a.txt"
+    assert files[0].inline is not None
+    start, length = files[0].inline
+    assert entry.data[start : start + length] == b"hello"
+
+
+def test_an_entry_with_a_large_file_is_a_directory(layout, tmp_path):
+    data = b"x" * entries.LARGE
+    out = entries.OutLocation(str(tmp_path / "out"), (out_file(tmp_path, "big.bin", data),))
+    entries.store(layout, new_entry(layout, [out]))
+    path = entries.entry_path(layout, "tid", "ab" * 32)
+    assert os.path.isdir(path)
+    entry = entries.read(layout, "tid", "ab" * 32)
+    assert entry is not None and entry.header.directory
+    number = entry.outputs[0][1][0].large
+    assert number is not None
+    with open(entries.large_path(entry, number), "rb") as f:
+        assert f.read() == data
+
+
+def test_the_header_holds_what_lookups_need(layout):
+    entries.store(layout, new_entry(layout))
+    header = entries.read_header(layout, "tid", "ab" * 32)
+    assert header is not None
+    assert (header.task, header.key, header.result) == ("t", "ab" * 32, b"r" * 32)
+    assert (header.duration, header.started, header.log) == (1.5, 100.0, "inv-1")
+    assert header.size > 0
+
+
+def test_a_lookup_for_a_missing_entry_is_none(layout):
+    assert entries.read_header(layout, "tid", "00" * 32) is None
+    assert entries.read(layout, "tid", "00" * 32) is None
+
+
+def test_a_lookup_reads_only_the_header(layout, tmp_path):
+    data = os.urandom(200_000)
+    out = entries.OutLocation(str(tmp_path / "out"), (out_file(tmp_path, "a.bin", data),))
+    entries.store(layout, new_entry(layout, [out]))
+    path = entries.entry_path(layout, "tid", "ab" * 32)
+    with open(path, "rb") as f:
+        _, _, length = entries.PREFIX.unpack(f.read(entries.PREFIX.size))
+    os.truncate(path, entries.PREFIX.size + length)
+    header = entries.read_header(layout, "tid", "ab" * 32)
+    assert header is not None and header.key == "ab" * 32
+    assert entries.read(layout, "tid", "ab" * 32) is None
+
+
+def test_the_size_of_an_entry_covers_the_blocks_it_occupies(layout, tmp_path):
+    out = entries.OutLocation(str(tmp_path / "out"), (out_file(tmp_path, "a.bin", os.urandom(5000)),))
+    entries.store(layout, new_entry(layout, [out]))
+    header = entries.read_header(layout, "tid", "ab" * 32)
+    assert header is not None
+    assert header.size >= os.stat(entries.entry_path(layout, "tid", "ab" * 32)).st_blocks * 512
+
+
+def test_a_file_that_changed_after_it_was_hashed_isnt_stored(layout, tmp_path):
+    for size in (10, entries.LARGE):
+        data = b"x" * size
+        path = source(tmp_path, f"f{size}", data)
+        seen = os.stat(path)
+        file = entries.OutFile("", entries.FILE, 0o644, size, b"d" * 32, None, path, "", None)
+        file = file._replace(seen=(seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns, seen.st_ino, seen.st_dev))
+        out = entries.OutLocation(str(tmp_path / "o"), (file,))
+        assert entries.store(layout, new_entry(layout, [out], key=f"{size:064x}")).published
+        with open(path, "ab") as f:
+            f.write(b"more")
+        with pytest.raises(entries.SourceChanged):
+            entries.store(layout, new_entry(layout, [out], key=f"{size + 1:064x}"))
+        assert os.listdir(layout.tmp) == []
+
+
+def test_a_damaged_entry_is_a_miss(layout):
+    entries.store(layout, new_entry(layout))
+    with open(entries.entry_path(layout, "tid", "ab" * 32), "wb") as f:
+        f.write(b"junk")
+    assert entries.read_header(layout, "tid", "ab" * 32) is None
+    assert entries.read(layout, "tid", "ab" * 32) is None
+
+
+def test_the_first_entry_stored_for_a_key_wins(layout):
+    assert entries.store(layout, new_entry(layout, value=b"first")).published
+    assert not entries.store(layout, new_entry(layout, value=b"second")).published
+    entry = entries.read(layout, "tid", "ab" * 32)
+    assert entry is not None and entry.value == b"first"
+
+
+def test_a_replacing_store_overwrites_the_entry(layout):
+    entries.store(layout, new_entry(layout, value=b"first"))
+    assert entries.store(layout, new_entry(layout, value=b"second"), replace=True).published
+    entry = entries.read(layout, "tid", "ab" * 32)
+    assert entry is not None and entry.value == b"second"
+
+
+def test_a_replacing_store_can_change_between_a_file_and_a_directory(layout, tmp_path):
+    entries.store(layout, new_entry(layout))
+    big = out_file(tmp_path, "big", b"y" * entries.LARGE)
+    entries.store(layout, new_entry(layout, [entries.OutLocation(str(tmp_path / "o"), (big,))]), replace=True)
+    assert os.path.isdir(entries.entry_path(layout, "tid", "ab" * 32))
+    entries.store(layout, new_entry(layout), replace=True)
+    assert os.path.isfile(entries.entry_path(layout, "tid", "ab" * 32))
+
+
+def test_publishing_leaves_nothing_in_tmp(layout, tmp_path):
+    entries.store(layout, new_entry(layout))
+    entries.store(layout, new_entry(layout))
+    assert os.listdir(layout.tmp) == []
+
+
+def test_a_value_of_none_reads_back_as_none(layout):
+    entries.store(layout, new_entry(layout, value=None))
+    entry = entries.read(layout, "tid", "ab" * 32)
+    assert entry is not None and entry.value is None
+
+
+def test_touching_an_entry_sets_its_modification_time(layout):
+    entries.store(layout, new_entry(layout))
+    path = entries.entry_path(layout, "tid", "ab" * 32)
+    os.utime(path, (1000, 1000))
+    entries.touch(layout, "tid", "ab" * 32)
+    assert os.stat(path).st_mtime > 1_000_000
+
+
+# restores ---------------------------------------------------------------------------------------------------
+
+
+def stored_entry(layout, tmp_path, files):
+    location = str(tmp_path / "out")
+    entries.store(layout, new_entry(layout, [entries.OutLocation(location, tuple(files))]))
+    entry = entries.read(layout, "tid", "ab" * 32)
+    assert entry is not None
+    return location, entry
+
+
+def test_a_restore_keeps_permissions_symlinks_and_empty_directories(layout, tmp_path):
+    files = [
+        entries.OutFile("", entries.DIR, 0o755),
+        out_file(tmp_path, "run.sh", b"#!/bin/sh\n", 0o755),
+        out_file(tmp_path, "sub/data.txt", b"data", 0o600),
+        entries.OutFile("sub", entries.DIR, 0o755),
+        entries.OutFile("empty", entries.DIR, 0o700),
+        entries.OutFile("link", entries.LINK, 0o777, target="run.sh"),
+    ]
+    location, entry = stored_entry(layout, tmp_path, files)
+    restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
+    assert stat.S_IMODE(os.stat(f"{location}/run.sh").st_mode) == 0o755
+    assert stat.S_IMODE(os.stat(f"{location}/sub/data.txt").st_mode) == 0o600
+    assert read_bytes(f"{location}/sub/data.txt") == b"data"
+    assert os.path.isdir(f"{location}/empty") and os.listdir(f"{location}/empty") == []
+    assert stat.S_IMODE(os.stat(f"{location}/empty").st_mode) == 0o700
+    assert os.readlink(f"{location}/link") == "run.sh"
+
+
+def test_a_restore_of_a_large_file_reproduces_it(layout, tmp_path):
+    data = os.urandom(entries.LARGE + 5)
+    location, entry = stored_entry(
+        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big.bin", data)]
+    )
+    restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
+    assert read_bytes(f"{location}/big.bin") == data
+
+
+def test_a_restored_large_file_is_a_copy_that_never_shares_the_cached_file(layout, tmp_path):
+    data = os.urandom(entries.LARGE + 5)
+    location, entry = stored_entry(
+        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big.bin", data)]
+    )
+    number = entry.outputs[0][1][1].large
+    assert number is not None
+    cached = entries.large_path(entry, number)
+    restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
+    assert os.stat(f"{location}/big.bin").st_ino != os.stat(cached).st_ino
+    with open(f"{location}/big.bin", "ab") as f:
+        f.write(b"appended")
+    assert read_bytes(cached) == data
+
+
+def test_a_restore_of_an_entry_replaced_meanwhile_raises_entry_gone(layout, tmp_path):
+    _location, entry = stored_entry(
+        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big", b"z" * entries.LARGE)]
+    )
+    other = out_file(tmp_path, "big", b"y" * entries.LARGE)
+    replacement = new_entry(layout, [entries.OutLocation(str(tmp_path / "out"), (other,))], value=b"other")
+    entries.store(layout, replacement._replace(started=999.0), replace=True)
+    with pytest.raises(entries.EntryGone):
+        restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
+
+
+def test_a_restore_moves_a_foreign_file_out_of_the_way(layout, tmp_path):
+    location, entry = stored_entry(
+        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "a.txt", b"new")]
+    )
+    os.makedirs(location)
+    with open(f"{location}/mine.txt", "w") as f:
+        f.write("keep me")
+    moved = restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
+    assert not os.path.exists(f"{location}/mine.txt")
+    assert len(moved) == 1
+    assert moved[0].moved_to.startswith(layout.sub("rescued") + os.sep)
+    assert read_bytes(moved[0].moved_to) == b"keep me"
+    assert read_bytes(f"{location}/a.txt") == b"new"
+
+
+def test_a_restore_of_a_vanished_entry_raises_entry_gone(layout, tmp_path):
+    _location, entry = stored_entry(
+        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big", b"z" * entries.LARGE)]
+    )
+    shutil.rmtree(entry.path)
+    with pytest.raises(entries.EntryGone):
+        restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
+
+
+# stored logs ------------------------------------------------------------------------------------------------
+
+
+def test_a_stored_log_reads_back_and_is_compressed(layout, tmp_path):
+    live = str(tmp_path / "live")
+    writer = logs.LogWriter(live)
+    writer.write(logs.STDOUT, b"hello " * 1000)
+    writer.write(logs.WARNING, b"careful")
+    writer.close()
+    assert logs.store(layout, live, "inv-1")
+    assert os.path.getsize(logs.stored_path(layout, "inv-1")) < os.path.getsize(live)
+    records = logs.read_stored(layout, "inv-1")
+    assert records is not None
+    assert [r.kind for r in records] == [logs.STDOUT, logs.WARNING]
+    assert records[1].data == b"careful"
+
+
+def test_a_missing_log_isnt_stored(layout, tmp_path):
+    assert not logs.store(layout, str(tmp_path / "nothing"), "x")
+    assert logs.read_stored(layout, "x") is None
+
+
+def test_an_empty_log_is_stored_and_reads_back_empty(layout, tmp_path):
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    assert logs.store(layout, str(empty), "x")
+    assert logs.read_stored(layout, "x") == []
+
+
+# the decision table -----------------------------------------------------------------------------------------
+
+CACHED = decide.CACHED
+HOLD, MISS = decide.HOLDS, decide.MISSING
+
+
+def outcome(**kw) -> str:
+    base = {"flags": CACHED, "key": b"k", "entry": object(), "locations": (HOLD,)}
+    base.update(kw)
+    return decide.decide(decide.Facts(**base)).outcome
+
+
+def test_a_source_is_evaluated():
+    assert decide.decide(decide.Facts(kind=decide.SOURCE)).outcome == decide.EVALUATE
+
+
+def test_a_cached_task_with_an_entry_and_its_outputs_in_place_is_up_to_date():
+    assert outcome() == decide.UP_TO_DATE
+
+
+def test_a_cached_task_with_an_entry_and_outputs_not_in_place_is_restored():
+    for state in (decide.MISSING, decide.OTHER, decide.BEING_WRITTEN):
+        assert outcome(locations=(HOLD, state)) == decide.RESTORE
+
+
+def test_a_hash_clash_at_lookup_is_a_miss(layout):
+    values = (("out", (("w", "int", "8"),)),)
+    entries.store(layout, new_entry(layout)._replace(values=values))
+    key = "ab" * 32
+    assert facts.lookup(layout, "tid", "t", key, values) is not None
+    assert facts.lookup(layout, "tid", "t", key, (("out", (("w", "int", "9"),)),)) is None
+    assert facts.lookup(layout, "tid", "other", key, values) is None
+
+
+def test_a_cached_task_with_no_entry_runs():
+    assert outcome(entry=None) == decide.RUN
+    assert decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=None)).reason == ("no-entry",)
+
+
+def test_a_task_with_nothing_to_place_and_an_entry_is_up_to_date():
+    assert outcome(locations=()) == decide.UP_TO_DATE
+
+
+def test_a_task_with_no_key_runs_even_with_an_entry():
+    assert outcome(key=None) == decide.RUN
+
+
+def test_rerun_always_and_uncached_tasks_run_even_with_an_entry():
+    rerun = decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=object(), rerun=True))
+    assert (rerun.outcome, rerun.reason) == (decide.RUN, ("rerun",))
+    assert outcome(flags=CACHED | decide.ALWAYS) == decide.RUN
+    assert outcome(flags=0) == decide.RUN
+
+
+def test_a_task_with_pending_inputs_is_unknown():
+    result = decide.decide(decide.Facts(flags=CACHED, pending="r1"))
+    assert (result.outcome, result.reason) == (decide.UNKNOWN, ("pending", "r1"))
+
+
+def test_a_modifies_task_runs():
+    result = decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=object(), modifies=1))
+    assert (result.outcome, result.reason) == (decide.RUN, ("modifies",))

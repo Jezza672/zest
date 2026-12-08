@@ -1,7 +1,7 @@
 """The job runtime, shared by `_worker` and `_job` (architecture.md §7).
 
-A work item runs by setting the working directory, capturing output into the log, calling the task and
-reporting the result.
+A work item runs by setting the working directory, capturing output into the log, calling the task, hashing
+what it wrote, checking that what it read stayed the same, storing its entry and reporting the result.
 """
 
 import os
@@ -9,13 +9,17 @@ import pickle
 import shutil
 import tempfile
 import time
+from collections.abc import Collection
+from typing import NamedTuple
 
+from zest.core import ir, keys
 from zest.exec import capture
 from zest.exec.protocol import FAILED, OK, ErrorInfo, ResultEnvelope, WorkItem
-from zest.frontend import loader, points
+from zest.frontend import loader, points, walk
 from zest.frontend.declarations import TaskFailed
+from zest.state import entries, hashing, history, logs, manifests, restore
 from zest.state import layout as state_layout
-from zest.state import manifests, restore
+from zest.state.fileindex import FileIndex
 
 _Before = tuple[dict[str, manifests.FileStat], manifests.Manifest | None]
 """What a `@creates` location held before a task: its files and its manifest."""
@@ -27,7 +31,15 @@ class Runtime:
     def __init__(self, root: str):
         self.root = root
         self.layout = state_layout.Layout(root)
+        self.index = FileIndex(self.layout)
         self._loaded: dict[str, loader.LoadedZestfile] = {}
+
+    def close(self) -> None:
+        """Write what the file index learned, merging it with what other processes wrote."""
+        try:
+            self.index.save()
+        except OSError:
+            pass
 
     def _locate(self, item: WorkItem):
         locator = item.task.locator
@@ -47,8 +59,11 @@ class Runtime:
             raise LookupError(f"{locator.module} has no task `{locator.name}`")
         return loaded, decl
 
+    def _task_decl(self, item: WorkItem):
+        return self._locate(item)[1]
+
     def _task(self, item: WorkItem):
-        return self._locate(item)[1].fn
+        return self._task_decl(item).fn
 
     def _call(self, item: WorkItem, scratch: dict[str, str]):
         """Call the task with the values the invoker converted and the results of its dependencies.
@@ -109,7 +124,7 @@ class Runtime:
         for location in outs:
             moved = restore.empty(self.layout, location, old[location])
             if moved:
-                capture.warn(_rescue_warning(item.task.locator.name, location, moved))
+                capture.warn(restore.rescue_warning(item.task.locator.name, location, moved))
         return before
 
     def _missing_creates(self, item: WorkItem) -> ErrorInfo | None:
@@ -125,8 +140,9 @@ class Runtime:
                 )
         return None
 
-    def _end(self, item: WorkItem, before: dict[str, _Before], failed: bool) -> None:
-        """Step 5: replace the manifests of the item's output locations with ones that list what is there.
+    def _end(self, item: WorkItem, before: dict[str, _Before], failed: bool, entry: str | None) -> None:
+        """Step 5: replace the manifests of the item's output locations with ones that list what is there and
+        name `entry`, the entry the run stored, if any.
 
         When the task failed, a `@creates` location lists only what is new or different since step 1, and what
         the old manifest accounts for, because the task may not have written anything there and the other files
@@ -134,10 +150,12 @@ class Runtime:
         outs, creates = self._locations(item)
         values = dict(item.keyed)
         for location in outs:
-            manifests.finish(self.layout, location, item.run, values.get(location, ()))
+            manifests.finish(self.layout, location, item.run, values.get(location, ()), entry=entry)
         for location in creates:
             held, old = before[location] if failed else (None, None)
-            manifests.finish(self.layout, location, item.run, values.get(location, ()), before=held, old=old)
+            manifests.finish(
+                self.layout, location, item.run, values.get(location, ()), entry=entry, before=held, old=old
+            )
 
     def _scratch(self, item: WorkItem) -> dict[str, str]:
         """Step 1: a fresh, empty directory for each `Scratch` parameter, in `scratch-dir` or the temp directory."""
@@ -149,6 +167,88 @@ class Runtime:
             found[name] = tempfile.mkdtemp(prefix="zest-scratch-", dir=parent)
         return found
 
+    def _hash_outputs(self, item: WorkItem, decl) -> _Outputs:
+        """Step 4: the digest of everything the run wrote, and what an entry needs to hold it.
+
+        Each output file is hashed through the file index, and a task with a fingerprint function has it called
+        once for each file, which records the fingerprint digest next to the raw one.
+        """
+        from pathlib import Path
+
+        outs, creates = self._locations(item)
+        fingerprint = getattr(decl, "fingerprint", None) if item.fingerprint else None
+        h = []
+        locations = []
+        paths: list[str] = []
+        for number, location in enumerate((*outs, *creates)):
+            stats = manifests.scan(location)
+            files = []
+            for rel in sorted(stats):
+                info = stats[rel]
+                path = location if not rel else os.path.join(location, rel)
+                digest = None
+                fp = None
+                seen = None
+                if info.kind == manifests.FILE:
+                    seen = hashing.stat_key(os.stat(path))
+                    raw = self.index.raw_digest(path, seen)
+                    digest = raw
+                    if fingerprint is not None:
+                        fp = hashing.digest_bytes(_fingerprint_bytes(fingerprint(Path(path))))
+                        self.index.record(path, seen, raw, fp)
+                    paths.append(path)
+                kind = {manifests.FILE: entries.FILE, manifests.LINK: entries.LINK, manifests.DIR: entries.DIR}[
+                    info.kind
+                ]
+                files.append(
+                    entries.OutFile(
+                        rel,
+                        kind,
+                        info.mode,
+                        info.size,
+                        digest,
+                        fp,
+                        path if kind == entries.FILE else "",
+                        info.target,
+                        seen,
+                    )
+                )
+                h.append(
+                    hashing.frame(
+                        str(number).encode(), rel.encode(), kind.encode(), fp or digest or info.target.encode()
+                    )
+                )
+            locations.append(entries.OutLocation(location, tuple(files)))
+        return _Outputs(keys.combine(h), tuple(locations), self.index.export(paths))
+
+    def _changed(self, item: WorkItem) -> list[str]:
+        """What the run read that changed while it ran (J23): input files whose stat differs from when they were
+        hashed, directories that list other files, and the output locations of its direct dependencies whose
+        manifest or files changed. What the run writes itself is left out."""
+        skip = set(item.skip)
+        found: list[str] = []
+        for path, then in item.watch_files:
+            if _inside(path, skip):
+                continue
+            try:
+                now = hashing.stat_key(os.stat(path))
+            except OSError:
+                now = None
+            if now != (tuple(then) if then is not None else None):
+                found.append(path)
+        for path, listing in item.watch_dirs:
+            try:
+                now = tuple((f.rel, f.stat) for f in hashing.walk_tree(path, skip))
+            except OSError:
+                now = None
+            if now != tuple((rel, tuple(st)) for rel, st in listing):
+                found.append(path)
+        for location, identity in item.watch_locations:
+            manifest = manifests.read(self.layout, location)
+            if manifest is None or manifest.identity != identity or manifests.scan(location) != manifest.files:
+                found.append(location)
+        return found
+
     def run(self, item: WorkItem) -> ResultEnvelope:
         started = time.time()
         t0 = time.perf_counter()
@@ -156,15 +256,19 @@ class Runtime:
         saved_cwd = os.getcwd()
         value = None
         error: ErrorInfo | None = None
-        warnings: tuple = ()
+        warnings: list[str] = []
         found: list[str] = []
         began: dict[str, _Before] | None = None
         scratch: dict[str, str] = {}
+        digest: bytes | None = None
+        outputs: _Outputs | None = None
+        changed: list[str] = []
         try:
             with capture.Capture(item.log) as cap:
                 try:
                     os.chdir(item.task.locator.directory or os.path.dirname(item.task.locator.zestfile))
                     base = os.getcwd()
+                    decl = self._task_decl(item)
                     began = self._begin(item)
                     scratch = self._scratch(item)
                     result = self._call(item, scratch)
@@ -181,22 +285,50 @@ class Runtime:
                         )
                     if error is None:
                         error = self._missing_creates(item)
+                    if error is None:
+                        outputs = self._hash_outputs(item, decl)
+                        digest = keys.result_digest(_value_digest(result, base, value, item), outputs.digest)
+                        if item.cached:
+                            changed = self._changed(item)
+                            if changed:
+                                capture.warn(_changed_warning(item.task.locator.name, changed))
                 except TaskFailed as e:
                     error = ErrorInfo("TaskFailed", str(e), "", True)
                 except BaseException as e:  # noqa: BLE001 -- a task may fail with anything
                     error = ErrorInfo(type(e).__name__, str(e), _traceback(e), False)
-                if began is not None:
-                    try:
-                        self._end(item, began, error is not None)
-                    except OSError as e:
-                        if error is None:
-                            error = ErrorInfo("StateError", f"can't record the outputs of the run: {e}", "", True)
-                warnings = tuple(cap.warnings)
+                warnings.extend(cap.warnings)
         finally:
             _restore(saved_env, saved_cwd)
             if error is None:
                 for directory in scratch.values():
                     shutil.rmtree(directory, ignore_errors=True)
+        duration = time.perf_counter() - t0
+        stored: entries.Stored | None = None
+        entry_name = None
+        log = _store_log(self.layout, item) if item.assignment else None
+        if error is None and item.cached and item.key and not changed and digest is not None and outputs is not None:
+            try:
+                stored = self._store(item, digest, value, found, outputs, log, started, duration)
+            except entries.SourceChanged as e:
+                warnings.append(_late(item, _wrote_warning(item.task.locator.name, e.path)))
+                if item.assignment:
+                    log = _store_log(self.layout, item)
+            except OSError as e:
+                warnings.append(
+                    _late(item, f"`{item.task.locator.name}`'s result couldn't be stored: {e.strerror or e}")
+                )
+                if item.assignment:
+                    log = _store_log(self.layout, item)  # the stored log holds the warning too
+            if stored is not None and stored.published:
+                entry_name = entries.entry_id(ir.task_id(item.task.full_path), item.key)
+        if began is not None:
+            try:
+                self._end(item, began, error is not None, entry_name)
+            except OSError as e:
+                if error is None:
+                    error = ErrorInfo("StateError", f"can't record the outputs of the run: {e}", "", True)
+        if item.assignment:
+            self._record(item, error is None, started, duration, log, entry_name)
         if error is not None and scratch:
             kept = tuple(f"the `Scratch` directory `{name}` was kept at {path}" for name, path in scratch.items())
             error = error._replace(notes=(*error.notes, *kept))
@@ -205,28 +337,130 @@ class Runtime:
             run=item.run,
             status=status,
             value=value,
+            result_digest=digest,
             paths=tuple(dict.fromkeys(found)),
+            outputs=outputs.records if outputs is not None else None,
+            stored=stored is not None and stored.published,
+            entry=entry_name,
+            size=stored.size if stored is not None and stored.published else 0,
             error=error,
-            warnings=warnings,
+            warnings=tuple(warnings),
             started=started,
-            duration=time.perf_counter() - t0,
+            duration=duration,
         )
 
+    def _store(self, item, digest, value, found, outputs, log, started, duration) -> entries.Stored:
+        new = entries.NewEntry(
+            item.task.full_path,
+            ir.task_id(item.task.full_path),
+            item.key,
+            item.keyed,
+            digest,
+            duration,
+            started,
+            log,
+            tuple(item.listings),
+            value,
+            tuple(dict.fromkeys(found)),
+            dict(item.components),
+            outputs.locations,
+        )
+        return entries.store(self.layout, new, replace=item.replace)
 
-def _rescue_warning(task: str, location: str, moved: list[restore.Rescued]) -> str:
-    """The warning for files that emptying `location` moved out of the way."""
-    shown = ", ".join(f"`{os.path.relpath(m.original, location)}`" for m in moved[:3])
-    if len(moved) > 3:
-        shown += f" and {len(moved) - 3} more"
-    destination = os.path.dirname(moved[0].moved_to) if len(moved) == 1 else _common(moved)
+    def _record(self, item: WorkItem, ok: bool, started: float, duration: float, log: str | None, entry: str | None):
+        """Step 5: the run record that history keeps for the run's parameter assignment."""
+        try:
+            history.write(
+                self.layout,
+                history.RunRecord(
+                    item.task.full_path,
+                    ir.task_id(item.task.full_path),
+                    item.assignment,
+                    tuple(item.values_text),
+                    history.OK if ok else history.FAILED,
+                    started,
+                    duration,
+                    item.key or None,
+                    {n: v.hex() for n, v in item.components} if item.components else None,
+                    log,
+                    entry,
+                    tuple(item.listings),
+                    tuple(item.snapshots),
+                ),
+            )
+        except OSError:
+            pass
+
+
+class _Outputs(NamedTuple):
+    """What a run wrote: the digest of its output files, where to read them for an entry, and the file-index
+    records made while hashing them."""
+
+    digest: bytes
+    locations: tuple[entries.OutLocation, ...]
+    records: dict
+
+
+def _fingerprint_bytes(value: object) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, str):
+        return value.encode()
+    raise TypeError(f"a fingerprint function returns bytes, not {type(value).__name__}")
+
+
+def _value_digest(result: object, base: str, pickled: bytes | None, item: WorkItem) -> bytes:
+    """The digest of a return value by the canonical walk (J21). A value nested too deeply for the walk is
+    known by the digest of its pickle, with a warning."""
+    try:
+        return walk.walk(result, base).digest
+    except RecursionError:
+        capture.warn(
+            f"the return value of `{item.task.locator.name}` is nested too deeply to compare by its content, "
+            "so it is compared by its pickle, which can differ between runs that return equal values"
+        )
+        return hashing.digest_bytes(pickled or b"")
+
+
+def _inside(path: str, paths: Collection[str]) -> bool:
+    """Whether `path` is one of `paths` or below one."""
+    return any(path == p or path.startswith(p + os.sep) for p in paths)
+
+
+def _changed_warning(task: str, changed: list[str]) -> str:
+    shown = ", ".join(f"`{p}`" for p in changed[:3])
+    if len(changed) > 3:
+        shown += f" and {len(changed) - 3} more"
     return (
-        f"`{task}` emptied `{location}`, which held {len(moved)} file{'s' if len(moved) != 1 else ''} that Zest "
-        f"didn't write ({shown}). They were moved to `{destination}` and are deleted after a week"
+        f"`{task}` read {shown}, which changed while it ran, so its result isn't stored. "
+        "Run it again once nothing is editing its inputs"
     )
 
 
-def _common(moved: list[restore.Rescued]) -> str:
-    return os.path.commonpath([os.path.dirname(m.moved_to) for m in moved])
+def _wrote_warning(task: str, path: str) -> str:
+    return (
+        f"`{task}` wrote `{path}`, which changed while it ran, so its result isn't stored. "
+        "Run it again once nothing else is writing its outputs"
+    )
+
+
+def _late(item: WorkItem, text: str) -> str:
+    """Add a warning to the run's live log after capture has ended, and return it."""
+    writer = logs.LogWriter(item.log)
+    try:
+        writer.write(logs.WARNING, text.encode())
+    finally:
+        writer.close()
+    return text
+
+
+def _store_log(layout, item: WorkItem) -> str | None:
+    """Keep the finished log of the run, once, under an id that the entry and the history record share."""
+    log_id = f"{item.invocation}-{item.run}"
+    try:
+        return log_id if logs.store(layout, item.log, log_id) else None
+    except OSError:
+        return None
 
 
 def dump_result(result: object, base: str, found: list[str] | None = None) -> bytes:

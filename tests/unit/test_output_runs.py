@@ -211,7 +211,7 @@ def test_a_second_run_empties_out_deletes_its_own_files_and_rescues_foreign_ones
     assert first.returncode == 0, first.stderr
     (out,) = (project / "zest-out" / "build").iterdir()
     (out / "foreign.txt").write_text("not zest's")
-    second = zest(project, "build")
+    second = zest(project, "build", "--rerun")
     assert second.returncode == 0, second.stderr
     assert "saw []" in second.stdout
     rescued = [p for p in (project / ".zest" / "rescued").rglob("*") if p.is_file()]

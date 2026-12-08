@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     while True:
         frame = protocol.read_frame(reader)
         if frame is None:
+            rt.close()
             return 0
         envelope = rt.run(pickle.loads(frame))
         data = protocol.encode_frame(pickle.dumps(envelope))

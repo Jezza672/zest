@@ -119,7 +119,13 @@ def store_snapshot(layout: Layout, digest: str, source: bytes) -> None:
     """Keep the exact source of a Zestfile, so workers run what the invoker ran (J5)."""
     path = layout.snapshot(digest)
     if os.path.exists(path):
-        return
+        try:
+            now = time.time()
+            os.utime(path, (now, now))  # a use, so the tidy-up leaves it alone
+        except FileNotFoundError:
+            pass
+        else:
+            return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     atomic.create_exclusive(path, source)
 

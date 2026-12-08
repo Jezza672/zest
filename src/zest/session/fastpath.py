@@ -3,9 +3,22 @@
 from zest.core.ir import TaskSpec
 
 
-def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str]]:
-    """(name, one-line description) for each task, in the order the Zestfile defines them."""
-    return [(name, spec.summary) for name, spec in specs.items() if show_all or not spec.hidden]
+def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str, bool]]:
+    """(name, one-line description, cached) for each task, in the order the Zestfile defines them. A task is
+    marked cached from its declarations: it produces files or is `@cached` or `@test`, and isn't `@always` or `@interactive`."""
+    from zest.core import ir
+
+    return [
+        (
+            name,
+            spec.summary,
+            bool(spec.flags & ir.CACHED)
+            and not spec.flags & (ir.ALWAYS | ir.INTERACTIVE_FLAG)
+            and spec.kind == ir.TASK,
+        )
+        for name, spec in specs.items()
+        if show_all or not spec.hidden
+    ]
 
 
 def shared_parameters(inv) -> list[tuple[str, str, str, str]]:
@@ -64,3 +77,43 @@ def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp
         below = [resolved[i].request.spec.name for i in plan.closure(direct)[1:]]
         needs.append((resolved[direct].request.spec.name, below))
     return TaskHelp(spec.name, spec.doc, rows, outputs, values.args_names(root), needs)
+
+
+def logs_of(inv) -> list[tuple[str, list]]:
+    """The log of each requested run, as (the run as shown, its records).
+
+    A run's log is the one of the entry that its output location holds, found through the location's
+    manifest, and otherwise the log of the latest run of its parameter assignment, from history.
+
+    Raises:
+        UsageError: a requested run has no stored log.
+    """
+    from zest.core import ir, keys
+    from zest.core.errors import UsageError
+    from zest.state import entries, history, layout, logs, manifests
+
+    state = layout.Layout(inv.root)
+    _, graph, _ = inv.expand_graph("sweeps")
+    specs = inv.all_specs()
+    found = []
+    for rid in graph.requested:
+        run = graph.runs[rid]
+        spec = specs[run.task]
+        log_id = None
+        if spec.kind != ir.SOURCE:
+            for write in inv.run_paths(graph, [rid], False)[0].writes:
+                manifest = manifests.read(state, write.path)
+                if manifest is not None and manifest.entry:
+                    task_id, _, key = manifest.entry.partition("/")
+                    header = entries.read_header(state, task_id, key)
+                    log_id = header.log if header is not None else None
+                    if log_id is not None:
+                        break
+            if log_id is None:
+                record = history.read(state, spec.id, keys.assignment_digest(run.assignment, run.keyed))
+                log_id = record.log if record is not None else None
+        records = logs.read_stored(state, log_id) if log_id is not None else None
+        if records is None:
+            raise UsageError(f"`{spec.name}` has no recorded log\nrun it with `zest {spec.name}`, which records one")
+        found.append((spec.name, records))
+    return found

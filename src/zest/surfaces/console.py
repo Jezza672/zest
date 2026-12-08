@@ -25,6 +25,18 @@ class Console:
         elif record.kind == logs.STDERR:
             self._write(self.err, record.data)
 
+    def show_log(self, records) -> None:
+        """Show a stored log in full: output marked quiet is included."""
+        from zest.state import logs
+
+        for record in records:
+            if record.kind == logs.WARNING:
+                self.warning(record.data.decode(errors="replace"))
+            elif record.kind in (logs.STDOUT, logs.QUIET_STDOUT):
+                self._write(self.out, record.data)
+            else:
+                self._write(self.err, record.data)
+
     def _write(self, stream, data: bytes) -> None:
         buffer = getattr(stream, "buffer", None)
         if buffer is not None:
@@ -70,6 +82,11 @@ class Console:
         self.err.write(f"  rerun with: {rerun}\n")
         self.err.flush()
 
+    def restored(self, label: str, started: float, saved: float) -> None:
+        """A run was restored, or was already up to date: `synth (top=soc)  restored — ran 3 days ago, saved 2h04m`."""
+        self.out.write(f"{label}  restored \u2014 ran {_ago(started)}, saved {_duration(saved)}\n")
+        self.out.flush()
+
     def not_run(self, chain: str) -> None:
         """A requested task couldn't run because something it depends on failed."""
         self.out.flush()
@@ -79,3 +96,25 @@ class Console:
     def text(self, text: str) -> None:
         self.out.write(text)
         self.out.flush()
+
+
+def _duration(seconds: float) -> str:
+    """A length of time as `0s`, `45s`, `3m12s` or `2h04m`."""
+    total = max(0, round(seconds))
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m{total % 60:02d}s"
+    return f"{total // 3600}h{(total % 3600) // 60:02d}m"
+
+
+def _ago(started: float) -> str:
+    """When a run started, as `5 seconds ago`, `5 minutes ago`, `2 hours ago` or `3 days ago`."""
+    import time
+
+    seconds = max(0, round(time.time() - started))
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        if seconds >= size or size == 1:
+            count = seconds // size
+            return f"{count} {unit}{'s' if count != 1 else ''} ago"
+    raise AssertionError("unreachable")

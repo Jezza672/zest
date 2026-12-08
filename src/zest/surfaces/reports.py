@@ -28,19 +28,26 @@ def _rows(rows: list[tuple[str, str, str, str]]) -> list[str]:
     return lines
 
 
+CACHED_MARK = "\u25cf"
+
+
 def task_list(
-    rows: list[tuple[str, str]],
+    rows: list[tuple],
     parameters: list[tuple[str, str, str, str]] | None = None,
 ) -> str:
-    """The task list: `rows` are (name, one-line description). `parameters` are the shared parameters as
+    """The task list: `rows` are (name, one-line description) or (name, description, cached). A cached task
+    carries a mark, which a legend on the heading line explains. `parameters` are the shared parameters as
     (name, type or choices, description, default), shown in a section of their own."""
     if not rows:
         text = "Tasks\n  (none)\n"
     else:
-        width = max(len(name) for name, _ in rows)
-        lines = ["Tasks"]
-        for name, summary in rows:
-            lines.append(f"  {name.ljust(width)}  {summary}".rstrip())
+        width = max(len(row[0]) for row in rows)
+        marked = any(len(row) > 2 and row[2] for row in rows)
+        lines = [f"Tasks{' ' * (width + 2)}{CACHED_MARK} = cached" if marked else "Tasks"]
+        for row in rows:
+            name, summary = row[0], row[1]
+            mark = (CACHED_MARK if len(row) > 2 and row[2] else " ") + "  " if marked else ""
+            lines.append(f"  {name.ljust(width)}  {mark}{summary}".rstrip())
         text = "\n".join(lines) + "\n"
     if parameters:
         text += "\nParameters\n" + "\n".join(_rows(parameters)) + "\n"

@@ -93,7 +93,8 @@ def process_start_time(pid: int) -> int:
 
 
 def clone_file(src: str, dst: str) -> None:
-    """Copy-on-write clone with FICLONE, or a plain copy when the filesystem can't."""
+    """Copy-on-write clone with FICLONE, or a plain copy when the filesystem can't clone: overlayfs and tmpfs
+    refuse the ioctl, and so does a clone between two filesystems."""
     import fcntl
     import shutil
 

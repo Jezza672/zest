@@ -11,7 +11,6 @@ from collections import namedtuple
 from collections.abc import Collection, Mapping, Sequence
 from typing import Protocol
 
-from zest.core import decide
 from zest.core.encoding import Encoded
 from zest.core.errors import UsageError
 from zest.core.expand import Deferred, Expander, Graph
@@ -54,6 +53,15 @@ class Hooks(Protocol):
 
     def check_source(self, run: RunId, envelope: ResultEnvelope) -> str | None:
         """The error for a source that finished, checked against every write in the graph, or None."""
+        ...
+
+    def cached(self, run: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | None:
+        """Decide a run whose dependencies have finished. Returns the result of a run that was found up to date
+        or was restored, and None when it has to run."""
+        ...
+
+    def finished(self, run: RunId, envelope: ResultEnvelope) -> None:
+        """A run ended, by running or by being restored."""
         ...
 
     def record(self, record) -> None:
@@ -250,13 +258,14 @@ class Scheduler:
     # runs ------------------------------------------------------------------------------------------------
 
     def _start(self, rid: RunId) -> None:
-        run = self.graph.runs[rid]
-        spec = self.specs[run.task]
-        facts = decide.Facts(phase=decide.EXECUTE, kind=spec.kind, flags=spec.flags, pending=None)
-        outcome = decide.decide(facts).outcome
-        assert outcome in (decide.RUN, decide.EVALUATE), (
-            "a run that is decided just before it starts has no pending input"
-        )
+        try:
+            hit = self.hooks.cached(rid, self._results)
+        except (UsageError, OSError) as e:
+            self._complete(rid, _failed_envelope(rid, "CacheFailed", e))
+            return
+        if hit is not None:
+            self._complete(rid, hit)
+            return
         item = self.hooks.item(rid, self._results)
         handle = self.executor.start(item, {})
         self._status[rid] = RUNNING
@@ -278,6 +287,15 @@ class Scheduler:
             if problem is not None:
                 error = ErrorInfo("CheckFailed", problem, "", True)
                 envelope = envelope._replace(status=protocol.FAILED, error=error)
+        self._complete(rid, envelope)
+
+    def _complete(self, rid: RunId, envelope: ResultEnvelope) -> None:
+        """A run has its result, from a worker or from the cache."""
+        try:
+            self.hooks.finished(rid, envelope)
+        except (UsageError, OSError) as e:
+            if envelope.status == protocol.OK:
+                envelope = _failed_envelope(rid, "FinishFailed", e)
         self._results[rid] = envelope
         if envelope.status == protocol.OK:
             self._status[rid] = DONE
@@ -291,6 +309,11 @@ class Scheduler:
             self._failed = True
             self.hooks.failed(rid, envelope.error or ErrorInfo("Failed", "the task failed", "", True))
             self._stop_dependants(rid, rid)
+
+
+def _failed_envelope(rid: RunId, kind: str, error: Exception) -> ResultEnvelope:
+    """The result of a run that couldn't be decided, restored or finished because of `error`."""
+    return ResultEnvelope(run=rid, status=protocol.FAILED, error=ErrorInfo(kind, str(error), "", True))
 
 
 def died_message(status: int | None, detail: str = "") -> str:

@@ -60,7 +60,7 @@ def candidates(words: list[str], cwd: str) -> list[tuple[str, str, str]]:
 
     found = [
         (name, "task", summary)
-        for name, summary in fastpath.task_list(inv.default_specs(), False)
+        for name, summary, _ in fastpath.task_list(inv.default_specs(), False)
         if name.startswith(current)
     ]
     for name, shown in _parameters(named):

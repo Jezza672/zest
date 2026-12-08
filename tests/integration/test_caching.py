@@ -6,7 +6,10 @@ Each test or class docstring quotes the sentence(s) of the guide that it checks.
 records nothing.
 """
 
+import json
+import os
 import re
+import shutil
 
 import pytest
 
@@ -144,7 +147,7 @@ class TestCodeChanges:
 
     def test_editing_an_unrelated_helper_does_not_rerun(self, project):
         """ "the Zestfile helpers it calls" - only the ones it calls."""
-        source = self.HELPER + "\n    def _unrelated():\n        return 1\n"
+        source = self.HELPER + "\n        def _unrelated():\n            return 1\n"
         self._first(project, source)
         _zf(project, _swap(source, "return 1", "return 2"))
         assert project.zest("build").ok
@@ -616,7 +619,7 @@ class TestFingerprint:
 
     def test_without_a_fingerprint_a_timestamp_reruns_dependants(self, project):
         """The same task without `fingerprint=` - the contrast that shows why it is needed."""
-        source = _swap(self.SOURCE, "@cached(fingerprint=_strip_timestamps)\n", "")
+        source = _swap(self.SOURCE, "        @cached(fingerprint=_strip_timestamps)\n", "")
         _zf(project, source)
         assert project.zest("use").ok
         assert project.zest("use", "--rerun=gen").ok
@@ -784,7 +787,7 @@ class TestCachedWithoutOutputs:
 
     def test_without_cached_the_same_task_runs_every_time(self, project):
         """The contrast: this is what `@cached` changes."""
-        _zf(project, _swap(self.SOURCE, "@cached\n", ""))
+        _zf(project, _swap(self.SOURCE, "        @cached\n", ""))
         project.write("src.txt", "a\n")
         assert project.zest("lint").ok
         assert project.zest("lint").ok
@@ -1181,3 +1184,407 @@ class TestNondeterministicTasks:
         assert self._token(project.zest("show", "seed=1")) == a
         assert self._token(project.zest("show", "seed=2")) == b
         assert project.count("roll") == 2
+
+
+# What the key is made of -------------------------------------------------------------------------------
+
+
+class TestPassThroughArguments:
+    """ "Pass-through arguments (`*args`) are among the keyed values, in order: they reach the tool's
+    command line, so they change what it does." (the arguments after `--` are part of what a task
+    receives, so they count as its parameter values)."""
+
+    SOURCE = """
+        from pathlib import Path
+        from zest import Out
+        from zest_testing import record
+
+        def sim(*args: str, out: Out) -> Path:
+            record("sim", args=list(args))
+            path = out / "result.txt"
+            path.write_text(" ".join(args))
+            return path
+    """
+
+    def test_other_arguments_rerun_and_the_same_ones_again_do_not(self, project):
+        _zf(project, self.SOURCE)
+        assert project.zest("sim", "--", "a").ok
+        assert project.zest("sim", "--", "b").ok
+        assert project.count("sim") == 2
+        r = project.zest("sim", "--", "a")
+        assert r.ok, r
+        assert project.count("sim") == 2
+        assert (project.out_dir("sim") / "result.txt").read_text() == "a"
+
+
+class TestCodeOfHelpersAndParameters:
+    """ "- **Its code.** This is the function's body ... and the Zestfile helpers it calls." A fingerprint
+    function and a `@parameter` function are code the task's result depends on."""
+
+    def test_editing_a_fingerprint_function_reruns_its_producer(self, project):
+        _zf(project, TestFingerprint.SOURCE)
+        assert project.zest("gen").ok
+        assert project.count("gen") == 1
+        _zf(project, _swap(TestFingerprint.SOURCE, 'startswith(b"stamp")', 'startswith(b"stam")'))
+        r = project.zest("gen")
+        assert r.ok, r
+        assert project.count("gen") == 2
+
+    def test_editing_a_parameter_function_reruns_the_task(self, project):
+        source = """
+            from pathlib import Path
+            from zest import Out, parameter
+            from zest_testing import record
+
+            @parameter
+            def board(name: str = "small") -> str:
+                'Target board.'
+                return name.upper()
+
+            def place(board: str, *, out: Out) -> Path:
+                record("place", board=board)
+                path = out / "placed.txt"
+                path.write_text(board)
+                return path
+        """
+        _zf(project, source)
+        assert project.zest("place").ok
+        assert project.zest("place").ok
+        assert project.count("place") == 1
+        # the edit keeps the converted value, so only the function's code can make the task run again
+        _zf(project, _swap(source, "return name.upper()", "return str.upper(name)"))
+        r = project.zest("place")
+        assert r.ok, r
+        assert project.count("place") == 2
+        assert [e["board"] for e in project.events("place")] == ["SMALL", "SMALL"]
+
+    def test_editing_a_parameter_function_reruns_a_task_whose_body_doesnt_name_it(self, project):
+        source = """
+            from pathlib import Path
+            from zest import Out, parameter
+            from zest_testing import record
+
+            @parameter
+            def board(name: str = "small") -> str:
+                'Target board.'
+                return name.upper()
+
+            def place(board: str, *, out: Out) -> Path:
+                record("place")
+                path = out / "placed.txt"
+                path.write_text("placed")
+                return path
+        """
+        _zf(project, source)
+        assert project.zest("place").ok
+        assert project.count("place") == 1
+        _zf(project, _swap(source, "return name.upper()", "return str.upper(name)"))
+        r = project.zest("place")
+        assert r.ok, r
+        assert project.count("place") == 2
+
+
+class TestDirectoryPaths:
+    """ "A `Path` that names a directory stands for every file below it, at any depth: names that start
+    with `.` too, ... and the outputs other tasks write there. Only Zest's own `.zest/` directory and the
+    task's own outputs are left out." """
+
+    SOURCE = """
+        from pathlib import Path
+        from zest import creates
+        from zest_testing import record
+
+        @creates("src/made.txt")
+        def lint(root: Path = Path("src")):
+            record("lint")
+            (root / "made.txt").write_text("made")
+
+        @creates("src/other.txt")
+        def other():
+            record("other")
+            Path("src/other.txt").write_text("other")
+    """
+
+    def _first(self, project):
+        _zf(project, self.SOURCE)
+        project.path("src").mkdir()
+        project.path("src/a.txt").write_text("a")
+        assert project.zest("lint").ok
+        assert project.count("lint") == 1
+
+    def test_a_dot_file_added_below_the_directory_reruns(self, project):
+        self._first(project)
+        project.path("src/.hidden").write_text("h")
+        r = project.zest("lint")
+        assert r.ok, r
+        assert project.count("lint") == 2
+
+    def test_another_tasks_output_below_the_directory_reruns(self, project):
+        self._first(project)
+        assert project.zest("other").ok
+        r = project.zest("lint")
+        assert r.ok, r
+        assert project.count("lint") == 2
+
+    def test_the_tasks_own_creates_file_below_the_directory_does_not_rerun(self, project):
+        self._first(project)
+        assert project.path("src/made.txt").exists()
+        r = project.zest("lint")
+        assert r.ok, r
+        assert project.count("lint") == 1
+
+
+class TestChangesWhileATaskRuns:
+    """ "A cached task reruns only when one of these changes", so a result is stored only under the key of
+    the inputs it saw: a task that read an input which changed while it ran isn't stored, and runs again.
+    Warnings go to stderr, start with `warning:`, and don't change the exit status."""
+
+    # ASSUMPTION: the guide doesn't state this rule or its warning; it follows from storing a result only under
+    # the key of the inputs it saw. We assume the warning names what changed, says "changed while", and
+    # leaves the exit status at 0.
+
+    def _assert_not_stored(self, project, task, thing):
+        first = project.zest(task)
+        assert first.ok, first
+        assert "warning:" in first.err and thing in first.err and "changed while" in first.err, first
+        assert project.count(task) == 1
+        second = project.zest(task)
+        assert second.ok, second
+        assert project.count(task) == 2
+
+    def test_a_file_that_changes_while_the_task_runs(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out
+            from zest_testing import record
+
+            def build(src: Path = Path("src.txt"), *, out: Out) -> Path:
+                record("build")
+                text = src.read_text()
+                src.write_text(text + "+")
+                (out / "result.txt").write_text(text)
+                return out / "result.txt"
+            """,
+        )
+        project.path("src.txt").write_text("one")
+        self._assert_not_stored(project, "build", "src.txt")
+
+    def test_a_file_added_below_a_directory_while_the_task_runs(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out
+            from zest_testing import record
+
+            def build(root: Path = Path("src"), *, out: Out) -> Path:
+                record("build")
+                names = sorted(p.name for p in root.iterdir())
+                (root / f"late-{len(names)}.txt").write_text("late")
+                (out / "result.txt").write_text(" ".join(names))
+                return out / "result.txt"
+            """,
+        )
+        project.path("src").mkdir()
+        project.path("src/a.txt").write_text("a")
+        first = project.zest("build")
+        assert first.ok, first
+        assert "warning:" in first.err and "changed while" in first.err, first
+        assert "/src`, which changed while" in first.err, first
+        assert project.count("build") == 1
+        assert project.zest("build").ok
+        assert project.count("build") == 2
+
+    def test_a_file_that_didnt_exist_when_hashed_and_is_created_while_the_task_runs(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out
+            from zest_testing import record
+
+            def build(src: Path = Path("late.txt"), *, out: Out) -> Path:
+                record("build")
+                existed = src.exists()
+                src.write_text("now")
+                (out / "result.txt").write_text(str(existed))
+                return out / "result.txt"
+            """,
+        )
+        self._assert_not_stored(project, "build", "late.txt")
+
+    def test_a_dependencys_output_that_changes_while_the_task_runs(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out, needs
+            from zest_testing import record
+
+            def gen(*, out: Out) -> Path:
+                record("gen")
+                (out / "g.txt").write_text("g")
+                return out / "g.txt"
+
+            def use(g: Path = needs(gen), *, out: Out) -> Path:
+                record("use")
+                (g.parent / "extra.txt").write_text("edited meanwhile")
+                (out / "result.txt").write_text(g.read_text())
+                return out / "result.txt"
+            """,
+        )
+        first = project.zest("use")
+        assert first.ok, first
+        assert "warning:" in first.err and "changed while" in first.err, first
+        assert project.zest("use").ok
+        assert project.count("use") == 2
+
+
+class TestEntryUse:
+    """ "Cache hits" - an entry that a run restores or finds up to date counts as used, so that the cache's
+    eviction by last use keeps it."""
+
+    SOURCE = """
+        from pathlib import Path
+        from zest import Out
+        from zest_testing import record
+
+        def gen(*, out: Out) -> Path:
+            record("gen")
+            (out / "g.txt").write_text("g")
+            return out / "g.txt"
+
+        def use(g: Path = needs(gen), *, out: Out) -> Path:
+            record("use")
+            (out / "u.txt").write_text(g.read_text())
+            return out / "u.txt"
+    """.replace("from zest import Out", "from zest import Out, needs")
+
+    def _entries(self, project):
+        return [p for p in (project.root / ".zest" / "cache").glob("*/*") if p.exists()]
+
+    def _age(self, project):
+        found = self._entries(project)
+        assert found
+        for path in found:
+            os.utime(path, (1000, 1000))
+        return found
+
+    def test_an_entry_found_up_to_date_is_marked_used(self, project):
+        _zf(project, self.SOURCE)
+        assert project.zest("gen").ok
+        found = self._age(project)
+        r = project.zest("gen")
+        assert r.ok, r
+        assert project.count("gen") == 1
+        assert all(os.stat(p).st_mtime > 1_000_000 for p in found)
+
+    def test_an_entry_that_is_restored_is_marked_used_and_recorded_in_the_usage(self, project):
+        _zf(project, self.SOURCE)
+        assert project.zest("gen").ok
+        found = self._age(project)
+        shutil.rmtree(project.out_dir("gen"))
+        usage = project.root / ".zest" / "usage"
+        before = set(usage.iterdir()) if usage.exists() else set()
+        r = project.zest("gen")
+        assert r.ok, r
+        assert "restored" in r.output and project.count("gen") == 1
+        assert all(os.stat(p).st_mtime > 1_000_000 for p in found)
+        (record,) = set(usage.iterdir()) - before
+        used = json.loads(record.read_text())["used"]
+        assert [name for name, _ in used] == [f"{found[0].parent.name}/{found[0].name}"]
+
+
+class TestEveryRunInTheGraphIsRunOrRestored:
+    """After an invocation every output location in its graph matches the current inputs, including those of
+    runs upstream of a cached result."""
+
+    def test_an_upstream_output_that_was_deleted_is_back_without_a_rerun(self, project):
+        _zf(project, TestEntryUse.SOURCE)
+        assert project.zest("use").ok
+        shutil.rmtree(project.out_dir("gen"))
+        r = project.zest("use")
+        assert r.ok, r
+        assert (project.out_dir("gen") / "g.txt").read_text() == "g"
+        assert project.count("gen") == 1
+        assert project.count("use") == 1
+
+
+class TestKeyedValuesWithoutAnEncoding:
+    """ "A `str` is just a string" and the key is made of canonical values: a cached task whose keyed
+    parameter holds an object that has no canonical encoding is refused before anything runs, instead of
+    being restored from an entry made with another object."""
+
+    # ASSUMPTION: the guide doesn't say what happens to a keyed value with no canonical encoding. We assume a
+    # cached task is refused before anything runs, with a message naming the parameter and `Unkeyed`.
+
+    SOURCE = """
+        from pathlib import Path
+        from zest import Out
+        from zest_testing import record
+
+        class Opaque:
+            pass
+
+        def build(opts: object = Opaque(), *, out: Out) -> Path:
+            record("build")
+            (out / "r.txt").write_text("r")
+            return out / "r.txt"
+    """
+
+    def test_a_cached_task_with_an_unencodable_default_is_refused(self, project):
+        _zf(project, self.SOURCE)
+        r = project.zest("build")
+        assert not r.ok, r
+        assert "build" in r.output and "opts" in r.output and "Unkeyed" in r.output, r
+        assert project.count("build") == 0
+
+
+class TestAnEmptyLog:
+    """ "`zest synth top=soc width=32 --log` shows the full log of the original run." A run that printed
+    nothing has a log, and it is empty."""
+
+    # ASSUMPTION: the guide doesn't say what `--log` shows for a run that printed nothing. We assume it
+    # succeeds and prints nothing.
+
+    def test_the_log_of_a_silent_run_is_empty(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out
+
+            def quiet(*, out: Out) -> Path:
+                (out / "q.txt").write_text("q")
+                return out / "q.txt"
+            """,
+        )
+        assert project.zest("quiet").ok
+        r = project.zest("quiet", "--log")
+        assert r.ok, r
+        assert r.out.strip() == ""
+        assert "no recorded log" not in r.output
+
+
+class TestFailedRunsAreRemembered:
+    """ "`--log`" shows the log of the latest run of a parameter assignment, which for a failed run is the
+    run that failed, since history keeps failed runs too."""
+
+    def test_log_shows_the_failed_run(self, project):
+        _zf(
+            project,
+            """
+            from zest import TaskFailed, cached
+
+            @cached
+            def bad():
+                print("FAILING-TASK-OUTPUT")
+                raise TaskFailed("no good")
+            """,
+        )
+        assert not project.zest("bad").ok
+        r = project.zest("bad", "--log")
+        assert r.ok, r
+        assert "FAILING-TASK-OUTPUT" in r.output

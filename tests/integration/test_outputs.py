@@ -527,6 +527,18 @@ class TestTemplates:
         assert out.parent == project.path(".build/sim/seed_3").resolve()
         assert re.fullmatch(r"[0-9a-f]{12}", out.name), out.name
 
+    def test_changing_the_template_reruns_the_task(self, project):
+        """ "Outputs can contain absolute paths" (Cache location): a result made at another place isn't
+        restored, so a task whose template changed runs again, though its code and values didn't."""
+        project.zestfile(self.ZESTFILE)
+        assert project.zest("sim", "seed=3").ok
+        assert project.count("sim") == 1
+        project.zestfile(self.ZESTFILE.replace(".build/sim", ".build/other"))
+        r = project.zest("sim", "seed=3")
+        assert r.ok, r
+        assert project.count("sim") == 2
+        assert project.events("sim")[-1]["out"].count(".build/other") == 1
+
     def test_template_is_relative_to_the_zestfile(self, project):
         project.zestfile(self.ZESTFILE, dir="hw")
         project.path("hw/sub").mkdir()

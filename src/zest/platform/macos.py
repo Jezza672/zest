@@ -1,6 +1,7 @@
 """The macOS adapter. Processes are stopped by process group and by the process tree `ps` reports. macOS has
 no subreaper, so a task's processes that detach from the worker's group can outlive the run (J7).
-Cloning files, reading the boot time and opening pseudo-terminals raise PlatformError."""
+Files are cloned with `clonefile` and copied where the filesystem can't clone. Reading the boot time and opening
+pseudo-terminals raise PlatformError."""
 
 import os
 import subprocess
@@ -74,7 +75,21 @@ def process_start_time(pid: int) -> int:
 
 
 def clone_file(src: str, dst: str) -> None:
-    raise unsupported("macOS", "cloning a file")
+    """Copy-on-write clone with `clonefile`, or a plain copy when the filesystem can't clone."""
+    import ctypes
+    import shutil
+
+    try:
+        os.unlink(dst)
+    except FileNotFoundError:
+        pass
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
+            return
+    except OSError, AttributeError:
+        pass
+    shutil.copyfile(src, dst)
 
 
 def open_pty() -> tuple[int, int]:
