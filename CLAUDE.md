@@ -9,6 +9,7 @@ This applies to every kind of documentation in the repository: Markdown files, c
 
 # Design documents
 
-Only the user guide, [docs/Zestfiles.md](docs/Zestfiles.md), is in the repository. The requirements, architecture, decisions, details and implementation notes are pages of the GitHub wiki. The work to do is in the GitHub issues and milestones, and in the project that tracks them.
+User facing documentation is in docs, with the userguide at [docs/Zestfiles.md](docs/Zestfiles.md).
+Requirements, architecture, decisions, details and implementation notes are pages of the GitHub wiki. The work to do is in the GitHub issues and milestones, and in the project that tracks them.
 
 @CLAUDE.local.md
