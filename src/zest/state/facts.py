@@ -5,7 +5,7 @@ a location's manifest; it opens nothing else.
 """
 
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from zest.state import entries, manifests
 from zest.state.layout import Layout
@@ -34,7 +34,11 @@ def location_state(layout: Layout, location: str, entry: str | None, check_files
     With `check_files`, every file is compared with the manifest by its stat, and an extra file makes the
     location `OTHER`. Without it the manifest alone decides.
     """
-    manifest = manifests.read(layout, location)
+    return state_against(location, manifests.read(layout, location), entry, check_files)
+
+
+def state_against(location: str, manifest: manifests.Manifest | None, entry: str | None, check_files: bool) -> str:
+    """`location_state` for a location whose manifest has been read already: `manifest`, None when it has none."""
     if manifest is None:
         return OTHER if os.path.lexists(location) else MISSING
     if manifest.state == manifests.BEING_WRITTEN:
@@ -46,6 +50,19 @@ def location_state(layout: Layout, location: str, entry: str | None, check_files
     return HOLDS
 
 
-def location_states(layout: Layout, locations: Sequence[str], entry: str | None, check_files: bool) -> tuple[str, ...]:
-    """`location_state` for each of `locations`."""
-    return tuple(location_state(layout, loc, entry, check_files) for loc in locations)
+def location_states(
+    layout: Layout,
+    locations: Sequence[str],
+    entry: str | None,
+    check_files: bool,
+    read: Mapping[str, manifests.Manifest | None] | None = None,
+) -> tuple[str, ...]:
+    """`location_state` for each of `locations`. A location in `read` isn't read again: the mapping holds its
+    manifest, None when it has none."""
+    known = read or {}
+    return tuple(
+        state_against(loc, known[loc], entry, check_files)
+        if loc in known
+        else location_state(layout, loc, entry, check_files)
+        for loc in locations
+    )

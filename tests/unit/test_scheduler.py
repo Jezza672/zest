@@ -77,6 +77,10 @@ class FakeExecutor:
         pass
 
 
+def _for_run(envelope, run):
+    return None if envelope is None else envelope._replace(run=run)
+
+
 class Hooks:
     def __init__(self, graph, table, source_problems=None, added_problem=None, cache=None, finish=None):
         self.graph = graph
@@ -93,6 +97,8 @@ class Hooks:
         found = self.cache.get(self.table[self.graph.runs[run].task].name)
         if isinstance(found, Exception):
             raise found
+        if callable(found):
+            return lambda: _for_run(found(), run)
         return None if found is None else found._replace(run=run)
 
     def finished(self, run, envelope):
@@ -425,3 +431,67 @@ def test_an_error_in_the_finishing_hook_fails_an_ok_run_and_stops_its_dependants
     assert got["broken"] == [scheduler.FAILED] and got["independent"] == [scheduler.DONE]
     assert got["middle"] == [scheduler.NOT_RUN]
     assert r.executor.started == ["broken", "independent"]
+
+
+def test_a_restoration_runs_on_another_thread_and_its_result_stands_for_the_run():
+    import threading
+
+    threads = []
+
+    def restoring():
+        threads.append(threading.current_thread())
+        return ResultEnvelope("", protocol.OK, value=pickle.dumps("restored value"), restored=True)
+
+    r = schedule(chain(), ["middle"], {}, cache={"broken": restoring})
+    assert threads and threads[0] is not threading.current_thread()
+    assert r.executor.started == ["middle"]
+    assert statuses(r) == {"broken": [scheduler.DONE], "middle": [scheduler.DONE]}
+    broken = next(k for k, n in r.names.items() if n == "broken")
+    assert r.summary.results[broken].value == pickle.dumps("restored value")
+    assert r.hooks.finished_runs == ["broken", "middle"]
+
+
+def test_a_restoration_that_finds_nothing_to_restore_lets_the_run_run():
+    r = schedule(chain(), ["middle"], {}, cache={"broken": lambda: None})
+    assert r.executor.started == ["broken", "middle"]
+    assert set(r.summary.status.values()) == {scheduler.DONE}
+    assert r.hooks.finished_runs == ["broken", "middle"]
+
+
+def test_a_restoration_that_fails_fails_the_run_and_stops_its_dependants():
+    def blocked():
+        raise UsageError("a file is in the way")
+
+    r = schedule(chain(), ["middle"], {}, cache={"broken": blocked})
+    assert r.hooks.failures == [("broken", "a file is in the way")]
+    assert r.executor.started == []
+    assert statuses(r) == {"broken": [scheduler.FAILED], "middle": [scheduler.NOT_RUN]}
+
+
+def test_restorations_dont_take_a_run_slot():
+    import threading
+
+    gate = threading.Event()
+    made = []
+    opened = []
+
+    def slow():
+        made.append("started")
+        opened.append(gate.wait(3))
+        return ResultEnvelope("", protocol.OK, value=pickle.dumps(1), restored=True)
+
+    class Release(FakeExecutor):
+        def start(self, item, amounts):
+            gate.set()
+            return super().start(item, amounts)
+
+    table = {s.id: s for s in chain()}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id("broken"), ir.task_id("independent")])
+    executor = Release(graph, table, {})
+    hooks = Hooks(graph, table, cache={"broken": slow})
+    summary = scheduler.Scheduler(graph, table, expander, executor, hooks, max_running=1).run()
+    assert made == ["started"]
+    assert opened == [True], "the other run started while the restoration was still waiting"
+    assert executor.started == ["independent"]
+    assert set(summary.status.values()) == {scheduler.DONE}

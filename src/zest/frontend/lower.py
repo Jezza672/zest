@@ -202,6 +202,7 @@ def _spec(
             template=_template(params),
             creates=task.creates,
             modifies=task.modifies,
+            local=tuple(str(p) for p in task.local),
             fingerprint=getattr(task.fingerprint, "__name__", None) if task.fingerprint is not None else None,
         ),
         version=None if task.version is None else str(task.version),

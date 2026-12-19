@@ -504,6 +504,45 @@ TEMPLATE_SHARED = """
 """
 
 
+class TestHashClash:
+    """Two sets of values that share one output location are reported, with a warning that names the location
+    (wiki Architecture §6)."""
+
+    ZESTFILE = """
+        from pathlib import Path
+        from zest import Out
+        from zest_testing import record
+
+        def sim(a: str, b: str, *, out: Out = ".build/sim/{a}{b}/") -> Path:
+            record("sim", a=a, b=b)
+            (out / "result.txt").write_text(a + b)
+            return out / "result.txt"
+    """
+
+    def test_other_values_at_the_same_location_warn_once(self, project):
+        project.zestfile(self.ZESTFILE)
+        assert project.zest("sim", "a=1", "b=23").ok
+        r = project.zest("sim", "a=12", "b=3")
+        assert r.ok, r
+        warnings = [line for line in r.output.splitlines() if line.startswith("warning:")]
+        assert len(warnings) == 1, r
+        assert "hash clash" in warnings[0] and ".build/sim/123" in warnings[0]
+
+    def test_the_same_values_again_don_t_warn(self, project):
+        project.zestfile(self.ZESTFILE)
+        assert project.zest("sim", "a=1", "b=23").ok
+        r = project.zest("sim", "a=1", "b=23")
+        assert r.ok, r
+        assert "warning:" not in r.output
+
+    def test_values_the_template_doesnt_depend_on_are_not_a_clash(self, project):
+        project.zestfile(TEMPLATE_SHARED)
+        assert project.zest("sim", "seed=1", "config=a").ok
+        r = project.zest("sim", "seed=1", "config=b")
+        assert r.ok, r
+        assert "hash clash" not in r.output
+
+
 class TestTemplates:
     """ "A task can choose its own directory with a template. The template is relative to the Zestfile,
     and can use any parameter value the task receives: `out: Out = ".build/sim/seed_{seed}/{hash}/"`." """
@@ -1047,8 +1086,8 @@ class TestRestoreNeverOverwritesYourWork:
         assert project.count("gen") == 2
 
     def test_force_overwrites_an_edited_output_file(self, project):
-        """ "pass `--force`" - and from Command line: "Lets restoring from the cache replace or remove
-        files that Zest has no copy of." """
+        """ "pass `--force`" - and from Command line: "Goes ahead where Zest would otherwise stop:
+        restoring from the cache may replace or remove files that Zest has no copy of, ..." """
         result = self._out_v1_v2(project)
         result.write_text("my hand edit\n")
         project.write("spec.txt", "v1\n")
@@ -1174,6 +1213,74 @@ class TestRestoreNeverOverwritesYourWork:
         r = project.zest("use")
         assert not r.ok, r
         assert project.count("use") == 0
+
+    def test_an_extra_file_in_an_output_directory_means_the_run_isnt_up_to_date(self, project):
+        """The inputs are unchanged, but the directory holds a file Zest didn't write, so the run is restored
+        and the restore rule applies."""
+        project.zestfile(self.OUT_ZESTFILE)
+        project.write("spec.txt", "v1\n")
+        assert project.zest("gen").ok
+        out = project.out_dir("gen")
+        (out / "mine.txt").write_text("my notes\n")
+        r = project.zest("gen")
+        assert not r.ok, r
+        assert "mine.txt" in r.output and _asks_to_delete_or_force(r), r
+        assert (out / "mine.txt").read_text() == "my notes\n"
+        assert project.count("gen") == 1
+
+    def test_the_first_unknown_files_are_named_and_the_rest_counted(self, project):
+        project.zestfile(self.OUT_ZESTFILE)
+        project.write("spec.txt", "v1\n")
+        assert project.zest("gen").ok
+        out = project.out_dir("gen")
+        for n in range(1, 6):
+            (out / f"mine{n}.txt").write_text("my notes\n")
+        r = project.zest("gen")
+        assert not r.ok, r
+        assert "mine1.txt" in r.output and "mine3.txt" in r.output
+        assert "mine4.txt" not in r.output
+        assert "and 2 more" in r.output
+
+    def test_paths_are_shown_relative_to_where_zest_was_started(self, project):
+        project.zestfile(self.OUT_ZESTFILE)
+        project.write("spec.txt", "v1\n")
+        assert project.zest("gen").ok
+        out = project.out_dir("gen")
+        (out / "mine.txt").write_text("my notes\n")
+        project.path("sub").mkdir()
+        r = project.zest("-C", "sub", "gen")
+        assert not r.ok, r
+        assert os.path.relpath(out / "mine.txt", project.path("sub")) in r.output
+        assert str(out / "mine.txt") not in r.output
+
+    def test_an_unknown_file_among_several_locations_stops_the_restore_before_any_is_changed(self, project):
+        """The restore changes nothing when a file of the second location is the one in the way."""
+        project.zestfile("""
+            from pathlib import Path
+            from zest import Out, creates
+            from zest_testing import record
+
+            _HERE = Path(__file__).parent
+
+            @creates("made.txt")
+            def both(spec: Path = Path("spec.txt"), *, out: Out) -> Path:
+                record("both", spec=spec.read_text())
+                (out / "result.txt").write_text(spec.read_text())
+                (_HERE / "made.txt").write_text(spec.read_text())
+                return out / "result.txt"
+        """)
+        for text in ("A\n", "B\n"):
+            project.write("spec.txt", text)
+            assert project.zest("both").ok
+        project.write("spec.txt", "A\n")
+        result = project.out_dir("both") / "result.txt"
+        project.write("made.txt", "my edit\n")
+        r = project.zest("both")
+        assert not r.ok, r
+        assert "made.txt" in r.output
+        assert project.read("made.txt") == "my edit\n"
+        assert result.read_text() == "B\n"
+        assert project.count("both") == 2
 
 
 class TestReturnValuesPicklable:

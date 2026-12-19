@@ -153,6 +153,18 @@ def finish(
     return _write(layout, location, Manifest(uuid.uuid4().hex, WRITTEN, run, entry, values, files))
 
 
+def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...]) -> bool:
+    """Whether `manifest` was written for other values than `values`, the (name, tag, text) triples behind the
+    same location, so that two sets of values share the location's hash.
+
+    Values are compared by name, tag and text, so `"1"` and `1` differ, and in any order. A location with no
+    manifest, or one that records no values, doesn't clash.
+    """
+    if manifest is None or not manifest.values:
+        return False
+    return set(manifest.values) != set(values)
+
+
 def accounts_for(manifest: Manifest | None, rel: str, now: FileStat) -> bool:
     """Whether `manifest` shows that Zest wrote the path `rel` below its location and that it is unchanged: the
     manifest is complete and holds the same kind, size, time, permissions and link text."""

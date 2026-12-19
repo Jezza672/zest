@@ -254,19 +254,18 @@ def test_a_restore_of_an_entry_replaced_meanwhile_raises_entry_gone(layout, tmp_
         restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
 
 
-def test_a_restore_moves_a_foreign_file_out_of_the_way(layout, tmp_path):
+def test_a_restore_stops_at_a_foreign_file_and_leaves_it(layout, tmp_path):
     location, entry = stored_entry(
         layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "a.txt", b"new")]
     )
     os.makedirs(location)
     with open(f"{location}/mine.txt", "w") as f:
         f.write("keep me")
-    moved = restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
-    assert not os.path.exists(f"{location}/mine.txt")
-    assert len(moved) == 1
-    assert moved[0].moved_to.startswith(layout.sub("rescued") + os.sep)
-    assert read_bytes(moved[0].moved_to) == b"keep me"
-    assert read_bytes(f"{location}/a.txt") == b"new"
+    with pytest.raises(restore.RestoreBlocked) as stop:
+        restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
+    assert stop.value.paths == [f"{location}/mine.txt"]
+    assert read_bytes(f"{location}/mine.txt") == b"keep me"
+    assert not os.path.exists(f"{location}/a.txt")
 
 
 def test_a_restore_of_a_vanished_entry_raises_entry_gone(layout, tmp_path):
