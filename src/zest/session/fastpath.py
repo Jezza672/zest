@@ -1,4 +1,4 @@
-"""The commands that stop after loading: the task list and `--help` (architecture.md §8)."""
+"""The commands that stop after loading: the task list and `--help` (wiki Architecture §8)."""
 
 from zest.core.ir import TaskSpec
 

@@ -1,4 +1,4 @@
-"""Output locations computed from parameter values alone (architecture.md §4, J13).
+"""Output locations computed from parameter values alone (wiki Architecture §4, J13).
 
 Everything here is pure: plain names, encodings and strings in, strings out. Nothing reads files or runs
 sources, so `--help` and `--where` can answer before anything has run.

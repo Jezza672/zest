@@ -18,7 +18,7 @@ def fan_in(project, call):
 
 
 class TestFailuresAtEvaluation:
-    # ASSUMPTION: the error wordings and the exit 1 without a traceback are those in details.md, Sources.
+    # ASSUMPTION: the error wordings and the exit 1 without a traceback are those in the wiki Details page, Sources.
 
     def test_a_missing_name_fails_with_a_close_suggestion_and_no_traceback(self, project):
         project.write("config.toml")

@@ -1,4 +1,4 @@
-"""The file index: a memo from a file's stat to its content digest (architecture.md §6, J33, J24).
+"""The file index: a memo from a file's stat to its content digest (wiki Architecture §6, J33, J24).
 
 Like git's index, it maps a path's size, modification and change times, inode and device to the sha256 of
 its content, and a file whose stat matches isn't read again. A file that was modified within the timestamp

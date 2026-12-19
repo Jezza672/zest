@@ -1,4 +1,4 @@
-"""A trie of absolute paths, for finding writes that collide and reads that touch a write (architecture.md §4)."""
+"""A trie of absolute paths, for finding writes that collide and reads that touch a write (wiki Architecture §4)."""
 
 import os
 

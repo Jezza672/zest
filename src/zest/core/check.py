@@ -1,4 +1,4 @@
-"""Checks before anything runs (architecture.md §4): structural errors, runs that write the same place, and runs
+"""Checks before anything runs (wiki Architecture §4): structural errors, runs that write the same place, and runs
 that read what another run writes without being ordered after it."""
 
 import os

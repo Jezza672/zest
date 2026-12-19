@@ -1,4 +1,4 @@
-"""Token classification (architecture.md §1, Lifecycle step 1)."""
+"""Token classification (wiki Architecture §1, Lifecycle step 1)."""
 
 import pytest
 

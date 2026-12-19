@@ -1,4 +1,4 @@
-"""The decision function (architecture.md §5): what happens to a run, from facts about it.
+"""The decision function (wiki Architecture §5): what happens to a run, from facts about it.
 
 The outcomes are evaluate, up to date, restore, run and unknown. The facts a decision needs from the state
 (the entry for the run's key and the state of each output location) arrive as plain data, so the function

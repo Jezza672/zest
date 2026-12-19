@@ -1,4 +1,4 @@
-"""Capturing a run's output into its log (architecture.md §7 step 2, J39).
+"""Capturing a run's output into its log (wiki Architecture §7 step 2, J39).
 
 File descriptors 1 and 2 are pointed at pipes for the length of an item. A thread frames what arrives into
 the log, so output from `print`, `sh` and any child process is captured as it happens. `sh(quiet=True)`

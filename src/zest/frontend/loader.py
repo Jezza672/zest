@@ -1,4 +1,4 @@
-"""Executing Zestfiles and collecting what they declare (architecture.md §2)."""
+"""Executing Zestfiles and collecting what they declare (wiki Architecture §2)."""
 
 import importlib
 import os

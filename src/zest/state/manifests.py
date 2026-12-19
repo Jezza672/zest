@@ -1,4 +1,4 @@
-"""One manifest per output location (architecture.md §6, J25): the run that wrote it, a fresh identity and the
+"""One manifest per output location (wiki Architecture §6, J25): the run that wrote it, a fresh identity and the
 stat of each file Zest put there.
 
 A writer replaces the manifest with a "being written" one before it writes, and with the real one when it has

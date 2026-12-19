@@ -1,4 +1,4 @@
-"""The plain-data description of tasks that the frontend hands to the core (architecture.md §2, §9).
+"""The plain-data description of tasks that the frontend hands to the core (wiki Architecture §2, §9).
 
 Nothing here refers to a Python object from a Zestfile. A task spec holds a name, flags and a locator,
 and the fields for parameters, links and outputs.

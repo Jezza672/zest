@@ -1,4 +1,4 @@
-"""`zest __complete WORD...`: tab-completion candidates, one per line (architecture.md §8, J43).
+"""`zest __complete WORD...`: tab-completion candidates, one per line (wiki Architecture §8, J43).
 
 The words are the command line after `zest`, the last one being the word under the cursor. A candidate is
 a whole word that starts with the one being completed, optionally followed by a tab and a description.

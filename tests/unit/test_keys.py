@@ -1,4 +1,4 @@
-"""Component maps, key digests and their differences (architecture.md §5, J19)."""
+"""Component maps, key digests and their differences (wiki Architecture §5, J19)."""
 
 from zest.core import keys
 from zest.core.encoding import encode

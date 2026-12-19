@@ -1,4 +1,4 @@
-"""Cache entries: the format, storing and publishing, and lookups that read only the header (architecture.md §6, J26).
+"""Cache entries: the format, storing and publishing, and lookups that read only the header (wiki Architecture §6, J26).
 
 An entry is `cache/<task>/<key>`, where `<task>` is the digest of the task's full path and `<key>` the hex of
 its cache key. It holds a header, then the pickled return value, the run's key components and the outputs:

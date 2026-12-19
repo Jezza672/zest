@@ -1,4 +1,4 @@
-"""Planning: the facts about a run, gathered from the state, and the cache key built from them (architecture.md §5).
+"""Planning: the facts about a run, gathered from the state, and the cache key built from them (wiki Architecture §5).
 
 The planner computes a run's component map just before the run would start, which is when the inputs have to
 be hashed: another run in the invocation may have changed them before. Hashing goes through the file index, so

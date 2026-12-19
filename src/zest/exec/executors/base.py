@@ -1,4 +1,4 @@
-"""The internal executor interface (architecture.md §7)."""
+"""The internal executor interface (wiki Architecture §7)."""
 
 from typing import NamedTuple, Protocol
 

@@ -1,8 +1,8 @@
 """Calling code from a Zestfile on the invoker's behalf: choice functions, `@parameter` functions, and what
 the core asks the frontend for while it expands a graph: converting a command-line value, calling
-`each(lambda ...)` and reading the values out of a task's result (architecture.md §1, Layers).
+`each(lambda ...)` and reading the values out of a task's result (wiki Architecture §1, Layers).
 
-Each call runs with the Zestfile's own directory as the working directory (architecture.md §2). Errors
+Each call runs with the Zestfile's own directory as the working directory (wiki Architecture §2). Errors
 the Zestfile's code raises become `UsageError`s that carry the message.
 """
 

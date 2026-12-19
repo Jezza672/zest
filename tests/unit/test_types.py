@@ -1,4 +1,4 @@
-"""Reading parameters and converting command-line text (architecture.md §3)."""
+"""Reading parameters and converting command-line text (wiki Architecture §3)."""
 
 import enum
 import subprocess

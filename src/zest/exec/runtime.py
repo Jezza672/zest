@@ -1,4 +1,4 @@
-"""The job runtime, shared by `_worker` and `_job` (architecture.md §7).
+"""The job runtime, shared by `_worker` and `_job` (wiki Architecture §7).
 
 A work item runs by setting the working directory, capturing output into the log, calling the task, hashing
 what it wrote, checking that what it read stayed the same, storing its entry and reporting the result.

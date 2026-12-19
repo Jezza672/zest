@@ -1,4 +1,4 @@
-"""Paths under `.zest/`, and creating it (architecture.md §6)."""
+"""Paths under `.zest/`, and creating it (wiki Architecture §6)."""
 
 import os
 import time

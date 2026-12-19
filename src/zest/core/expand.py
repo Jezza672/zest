@@ -1,4 +1,4 @@
-"""Expansion: from requested tasks to a graph of runs (architecture.md §4).
+"""Expansion: from requested tasks to a graph of runs (wiki Architecture §4).
 
 Starting from the requested tasks, expansion follows links and creates runs. The core sees only task
 specs, encoded values and ids; the one way out is `Callbacks`, which converts a raw command-line value and

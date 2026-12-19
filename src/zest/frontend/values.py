@@ -1,4 +1,4 @@
-"""Resolving the values of a task's parameters before anything runs (architecture.md §3).
+"""Resolving the values of a task's parameters before anything runs (wiki Architecture §3).
 
 For each requested task this finds, for every parameter, the first of: the value `bind` fixed, a prefixed
 command-line value for the task, an unprefixed command-line value, then the default in the code. Text is

@@ -1,4 +1,4 @@
-"""Finding the Zestfile and the project root (architecture.md §2)."""
+"""Finding the Zestfile and the project root (wiki Architecture §2)."""
 
 import pytest
 

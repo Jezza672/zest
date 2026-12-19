@@ -1,4 +1,4 @@
-"""The code digest of a task (architecture.md §2, §5, J22).
+"""The code digest of a task (wiki Architecture §2, §5, J22).
 
 One pass over a Zestfile's syntax tree finds, for each function and class, a digest of its body without
 comments, docstrings, formatting or positions, the names it refers to, and the f-strings with values that it

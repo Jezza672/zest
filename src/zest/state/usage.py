@@ -1,4 +1,4 @@
-"""Usage records (architecture.md §6): one immutable record per invocation, naming the entries it used, the time
+"""Usage records (wiki Architecture §6): one immutable record per invocation, naming the entries it used, the time
 each saved and the bytes it stored. The tidy-up folds them into per-task totals; nothing here keeps counters."""
 
 import json

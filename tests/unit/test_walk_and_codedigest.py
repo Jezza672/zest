@@ -1,4 +1,4 @@
-"""The canonical walk of return values and the code digest of tasks (architecture.md §5, J21, J22)."""
+"""The canonical walk of return values and the code digest of tasks (wiki Architecture §5, J21, J22)."""
 
 import dataclasses
 import pathlib

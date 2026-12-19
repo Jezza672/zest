@@ -1,4 +1,4 @@
-"""The one writer: a run's output, warnings, and failures (architecture.md §7, Output and cancellation)."""
+"""The one writer: a run's output, warnings, and failures (wiki Architecture §7, Output and cancellation)."""
 
 import sys
 

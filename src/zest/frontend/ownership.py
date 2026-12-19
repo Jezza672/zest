@@ -1,4 +1,4 @@
-"""Who owns a declaration object (J8, architecture.md §2).
+"""Who owns a declaration object (J8, wiki Architecture §2).
 
 The owner is the Zestfile whose module body is the nearest module-level frame on the stack when the object
 is created. An object made at a plugin module's top level has no owner, even when a Zestfile's import

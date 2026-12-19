@@ -1,4 +1,4 @@
-"""Putting a location in the state a run needs (architecture.md §6, J32, J36).
+"""Putting a location in the state a run needs (wiki Architecture §6, J32, J36).
 
 Emptying `out` moves what Zest didn't write to `.zest/rescued/`; it deletes only files the manifest shows Zest
 wrote and that are unchanged. Restoring an entry writes its files into a location emptied the same way, so

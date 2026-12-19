@@ -1,4 +1,4 @@
-"""sha256 of files and trees, and the stat records that tell whether a file changed (architecture.md §5, §6).
+"""sha256 of files and trees, and the stat records that tell whether a file changed (wiki Architecture §5, §6).
 
 A file is read in chunks large enough to release the GIL. A directory is hashed as the sorted list of every
 file below it, with each file's relative name and content digest: names that start with `.` are included, a

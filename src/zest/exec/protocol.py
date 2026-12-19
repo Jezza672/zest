@@ -1,4 +1,4 @@
-"""Work items, result envelopes, the plain header and pipe framing (architecture.md §7)."""
+"""Work items, result envelopes, the plain header and pipe framing (wiki Architecture §7)."""
 
 import os
 import struct

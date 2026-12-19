@@ -1,4 +1,4 @@
-"""The canonical walk of a return value (architecture.md §5, J21).
+"""The canonical walk of a return value (wiki Architecture §5, J21).
 
 The digest of a value doesn't depend on the process that made it: containers are visited in order, sets and
 dicts in an order independent of hashing, dataclasses by their fields and other objects through the pickle

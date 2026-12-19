@@ -1,4 +1,4 @@
-"""The path trie, the checks of writes and reads, template rendering and path extraction (architecture.md §4)."""
+"""The path trie, the checks of writes and reads, template rendering and path extraction (wiki Architecture §4)."""
 
 from pathlib import Path
 

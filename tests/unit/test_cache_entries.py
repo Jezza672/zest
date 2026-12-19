@@ -1,4 +1,4 @@
-"""Entry format, storing, lookups, restores and the decision table (architecture.md §5, §6, J26)."""
+"""Entry format, storing, lookups, restores and the decision table (wiki Architecture §5, §6, J26)."""
 
 import os
 import shutil

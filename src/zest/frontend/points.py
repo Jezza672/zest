@@ -1,4 +1,4 @@
-"""The keys and mapping of a fan-out (architecture.md §4, Expansion).
+"""The keys and mapping of a fan-out (wiki Architecture §4, Expansion).
 
 A key is a named tuple whose fields are the swept parameters. Its class is made from the field names and
 served from this module by `__getattr__`, so a key pickles like any other value and unpickles in a worker or

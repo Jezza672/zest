@@ -1,4 +1,4 @@
-"""The files a static source names (architecture.md §2, docs/Zestfiles.md `# Sources`).
+"""The files a static source names (wiki Architecture §2, docs/Zestfiles.md `# Sources`).
 
 A pattern is a `str` or a `Path`. A `Path` is always one file name. A `str` without `*` or `?` is a file
 name too; otherwise it is a glob, whose wildcards are `*` (any characters in one name), `?` (one character)

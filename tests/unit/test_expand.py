@@ -1,4 +1,4 @@
-"""Expansion over plain specs (architecture.md §4): value flow, shared runs, fan-outs, choices, deferred nodes."""
+"""Expansion over plain specs (wiki Architecture §4): value flow, shared runs, fan-outs, choices, deferred nodes."""
 
 import pytest
 

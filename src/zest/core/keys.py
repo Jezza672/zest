@@ -1,4 +1,4 @@
-"""Cache keys as named component maps (architecture.md §5, J19).
+"""Cache keys as named component maps (wiki Architecture §5, J19).
 
 A cache key is the digest of a map from component names to bytes. The map is kept in the run's record, so
 `--why` compares the current map with the map of the last run and names what differs. Plain bytes and strings

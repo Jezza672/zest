@@ -1,4 +1,4 @@
-"""The scheduler: an event loop on the invoker's main thread (architecture.md §7).
+"""The scheduler: an event loop on the invoker's main thread (wiki Architecture §7).
 
 Its events are a run becoming ready, a run finishing, and a deferred fan-out expanding. A run is ready when
 the runs it depends on have finished. Just before a run starts, the decision function is called. A run

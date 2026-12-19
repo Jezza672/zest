@@ -1,4 +1,4 @@
-"""Dependencies point down only (architecture.md §1)."""
+"""Dependencies point down only (wiki Architecture §1)."""
 
 import ast
 from pathlib import Path

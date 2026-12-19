@@ -385,7 +385,7 @@ class TestATaskSweepingItsOwnParameterOverASource:
         assert project.count("sim") == 3 and project.count("after") == 1
 
     def test_a_source_that_needs_a_task_is_refused_with_a_way_out(self, project):
-        # ASSUMPTION: details.md, Sources: the error has exit 2 and says to use `each(...)` on a `needs` link.
+        # ASSUMPTION: wiki Details page, Sources: the error has exit 2 and says to use `each(...)` on a `needs` link.
         project.zestfile("""
             from zest import each, needs, source
 
@@ -402,7 +402,7 @@ class TestATaskSweepingItsOwnParameterOverASource:
 
 
 class TestPlanWhenASourceFails:
-    # ASSUMPTION: details.md, Sources: with `--keep-going`, `--plan` shows `failed` for the source and `not run`
+    # ASSUMPTION: wiki Details page, Sources: with `--keep-going`, `--plan` shows `failed` for the source and `not run`
     # with the reason `source <name> failed` for what waits for it.
 
     ZESTFILE = """
@@ -436,7 +436,7 @@ class TestPlanWhenASourceFails:
 
 
 class TestPlanWithAFailedSweepSource:
-    # ASSUMPTION: details.md, Sources: the `--keep-going` plan wording `source <name> failed`.
+    # ASSUMPTION: wiki Details page, Sources: the `--keep-going` plan wording `source <name> failed`.
 
     ZESTFILE = """
         from zest import each, source
@@ -493,7 +493,7 @@ class TestNamingASource:
         assert r.out.splitlines() == [str(project.path("a.txt")), "b", "3"]
 
     def test_anything_else_is_printed_as_text(self, project):
-        # ASSUMPTION: details.md, Sources: a result that isn't a list or tuple is printed as its text, so a dict
+        # ASSUMPTION: wiki Details page, Sources: a result that isn't a list or tuple is printed as its text, so a dict
         # appears as its repr.
         project.zestfile(self.ZESTFILE)
         r = project.zest("single")

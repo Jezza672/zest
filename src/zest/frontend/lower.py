@@ -1,4 +1,4 @@
-"""Lowering declarations to task specs (architecture.md §2)."""
+"""Lowering declarations to task specs (wiki Architecture §2)."""
 
 import os
 import sys
@@ -52,7 +52,7 @@ class _Extra:
 
 class _Targets:
     """The tasks a Zestfile's links name. A task bound to a public name is that task. Any other gets a spec of
-    its own, made after the ones whose links reach it, and an identity (architecture.md §2):
+    its own, made after the ones whose links reach it, and an identity (wiki Architecture §2):
 
     - owned by the Zestfile and bound to a name in it: `<Zestfile>:<name>`;
     - owned by no Zestfile and bound to a name in its module: `<module file>:<name>`, the same for every

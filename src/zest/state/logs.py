@@ -1,4 +1,4 @@
-"""The log record format, writing, and the stored form of finished logs (R11, architecture.md §6).
+"""The log record format, writing, and the stored form of finished logs (R11, wiki Architecture §6).
 
 A log is a sequence of framed records, so output that isn't for display (`sh(quiet=True)`) and warnings
 can be told apart from the rest. A record is a 13-byte header (kind, time, length) and the data. A live log

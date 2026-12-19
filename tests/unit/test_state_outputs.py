@@ -1,4 +1,4 @@
-"""Manifests and emptying `out` with rescue (architecture.md §6, J36)."""
+"""Manifests and emptying `out` with rescue (wiki Architecture §6, J36)."""
 
 import os
 import sys

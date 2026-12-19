@@ -1,4 +1,4 @@
-"""Run records, history and listings (architecture.md §6, J34).
+"""Run records, history and listings (wiki Architecture §6, J34).
 
 Each run, cached or not and failed or not, makes a run record: its key components, outcome, start time and
 duration, and the log it wrote. History keeps one small file per parameter assignment, `history/<task>/<assignment>`,

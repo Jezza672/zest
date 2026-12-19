@@ -1,4 +1,4 @@
-"""One invocation: lifecycle steps 2 to 9, wiring the layers below together (architecture.md §1)."""
+"""One invocation: lifecycle steps 2 to 9, wiring the layers below together (wiki Architecture §1)."""
 
 import os
 from collections import namedtuple
@@ -1206,7 +1206,7 @@ class _Hooks:
         return outs, creates, keyed
 
     def _warn_fstrings(self, spec: TaskSpec) -> None:
-        """Warn once for each task that runs code passing an f-string with values to `sh` (architecture.md §2)."""
+        """Warn once for each task that runs code passing an f-string with values to `sh` (wiki Architecture §2)."""
         if spec.id in self._warned or self.planner is None:
             return
         self._warned.add(spec.id)
@@ -1218,7 +1218,7 @@ class _Hooks:
             )
 
     def cached(self, run, results):
-        """Decide the run just before it would start (architecture.md §5). Returns the envelope of a run that is
+        """Decide the run just before it would start (wiki Architecture §5). Returns the envelope of a run that is
         up to date or was restored, which also prints the "restored" line, or None when the run has to run."""
         from zest.core import decide
         from zest.exec import protocol

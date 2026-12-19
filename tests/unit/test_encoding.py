@@ -1,4 +1,4 @@
-"""Canonical encoding of values and output locations (architecture.md §3, §4)."""
+"""Canonical encoding of values and output locations (wiki Architecture §3, §4)."""
 
 import enum
 import os

@@ -40,7 +40,7 @@ class LocalExecutor:
         self._spawned = 0
 
     def prestart(self) -> None:
-        """Start the first worker, so its start-up overlaps loading (architecture.md §1)."""
+        """Start the first worker, so its start-up overlaps loading (wiki Architecture §1)."""
         if not self._workers:
             self._spawn()
 

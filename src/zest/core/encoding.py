@@ -1,4 +1,4 @@
-"""Canonical encoding of parameter values (architecture.md §3).
+"""Canonical encoding of parameter values (wiki Architecture §3).
 
 The core receives every value as an `Encoded`: a tag, canonical bytes and a display text. Equal values give
 equal bytes, in any process and under any `PYTHONHASHSEED`, and values of different types give different

@@ -1,4 +1,4 @@
-"""File and tree hashing, and the file index (architecture.md §5, §6, J33)."""
+"""File and tree hashing, and the file index (wiki Architecture §5, §6, J33)."""
 
 import hashlib
 import os

@@ -1,4 +1,4 @@
-"""Resolving parameter values for requested tasks (architecture.md §3)."""
+"""Resolving parameter values for requested tasks (wiki Architecture §3)."""
 
 import sys
 import textwrap
