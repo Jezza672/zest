@@ -11,4 +11,8 @@ wheels/
 
 # Personal editor and assistant settings
 .claude/settings.json
+CLAUDE.local.md
 .vscode/settings.json
+
+# Local clone of the wiki (scripts/fetch-wiki.sh)
+.wiki/
