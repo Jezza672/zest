@@ -70,7 +70,8 @@ class WorkItem(NamedTuple):
     input file the run was given (the stat is None for one that doesn't exist), `watch_dirs` `(path, listing)` of each directory, with a listing being
     `((relative name, stat), ...)`, and `watch_locations` `(location, manifest identity)` of each location a direct
     dependency wrote; `skip` lists the paths left out of those checks, which the run writes itself. `snapshots`
-    are the digests of the Zestfile sources the run executes. `claims` lists what the run holds claims on."""
+    are the digests of the Zestfile sources the run executes. `claims` lists what the run holds claims on, and `local` the
+    `@cached(local=...)` patterns of files in its output directories that the entry records by digest and doesn't store."""
 
     invocation: str
     run: str
@@ -99,6 +100,7 @@ class WorkItem(NamedTuple):
     skip: tuple = ()
     snapshots: tuple = ()
     claims: tuple = ()
+    local: tuple = ()
 
 
 class ErrorInfo(NamedTuple):

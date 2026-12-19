@@ -1011,6 +1011,18 @@ def _values_behind(run, template: str | None) -> tuple[tuple[str, str, str], ...
     return tuple((n, e.tag, e.text) for n, e in run.assignment if n in names)
 
 
+def _blocked_message(task: str, paths: list[str], start: str) -> str:
+    """The error for a restore that would replace or remove files Zest has no copy of."""
+    shown = ", ".join(f"`{_relative(p, start)}`" for p in paths[:3])
+    if len(paths) > 3:
+        shown += f" and {len(paths) - 3} more"
+    them = "them" if len(paths) > 1 else "it"
+    return (
+        f"`{task}` can't be restored from the cache without replacing or removing {shown}, which Zest has no "
+        f"copy of\ndelete {them}, or run the task again with `--force` to replace or remove {them}"
+    )
+
+
 def _relative(path: str, start: str) -> str:
     """`path` relative to `start`, or `path` itself when there is no relative form (another drive)."""
     try:
@@ -1053,6 +1065,7 @@ class _Hooks:
         self.check_failures: list[str] = []  # the access check's messages for the sources that step 6 evaluated
         self._planner: Planner | None = None
         self._prep: dict[str, Prepared] = {}  # key and what was learned making it, for the runs about to start
+        self._clashed: set[str] = set()
         self._warned: set[str] = set()  # tasks whose f-string warnings were shown
         self._assumed: dict[str, bytes | None] = {}  # runs whose cached result a fan-out was expanded from
 
@@ -1180,6 +1193,7 @@ class _Hooks:
             keyed=keyed,
             scratch_dir=os.path.abspath(os.environ["ZEST_SCRATCH_DIR"]) if os.environ.get("ZEST_SCRATCH_DIR") else None,
             fingerprint=bool(spec.outputs.fingerprint),
+            local=tuple(spec.outputs.local),
             snapshots=(loaded.digest,),
             **extra,
         )
@@ -1205,6 +1219,22 @@ class _Hooks:
         )
         return outs, creates, keyed
 
+    def _warn_clashes(self, spec: TaskSpec, keyed: tuple, read: dict) -> None:
+        """Warn once for each output location whose manifest, in `read` by location, was written for other values
+        than this run's: two sets of values share one location's hash (wiki Architecture §6)."""
+        from zest.state import manifests
+
+        inv = self.inv
+        for location, behind in keyed:
+            if location in self._clashed or not manifests.clashes(read.get(location), behind):
+                continue
+            self._clashed.add(location)
+            inv.console.warning(
+                f"`{spec.name}` uses `{_relative(location, inv.cwd)}`, which was last written for different "
+                "values, so two sets of values share one location (a hash clash)\n"
+                "name the values that tell the runs apart in the output directory template"
+            )
+
     def _warn_fstrings(self, spec: TaskSpec) -> None:
         """Warn once for each task that runs code passing an f-string with values to `sh` (wiki Architecture §2)."""
         if spec.id in self._warned or self.planner is None:
@@ -1219,10 +1249,10 @@ class _Hooks:
 
     def cached(self, run, results):
         """Decide the run just before it would start (wiki Architecture §5). Returns the envelope of a run that is
-        up to date or was restored, which also prints the "restored" line, or None when the run has to run."""
+        up to date, a function that restores the run's outputs and then returns its envelope (None when the entry
+        can't be used), or None when the run has to run. `finished` prints the "restored" line."""
         from zest.core import decide
-        from zest.exec import protocol
-        from zest.state import entries, restore
+        from zest.state import entries, manifests, restore
 
         inv = self.inv
         if self.planner is None:
@@ -1239,9 +1269,11 @@ class _Hooks:
         outs, creates, keyed = self._outputs(rid) if prep is not None else ((), (), ())
         if prep is not None:
             self._prep[rid] = prep
+            locations = [p for _, p in outs] + [p for _, p in creates]
+            read = {location: manifests.read(inv.layout, location) for location in locations}
+            self._warn_clashes(spec, keyed, read)
             if not rerun:
-                locations = [p for _, p in outs] + [p for _, p in creates]
-                header, states = self.planner.entry_facts(spec, prep.key, locations, keyed)
+                header, states = self.planner.entry_facts(spec, prep.key, locations, keyed, read=read)
         facts = decide.Facts(
             phase=decide.EXECUTE,
             kind=spec.kind,
@@ -1257,28 +1289,47 @@ class _Hooks:
             return None
         key = prep.key.hex()
         name = entries.entry_id(spec.id, key)
-        entry = entries.read(inv.layout, spec.id, key, with_data=decision.outcome == decide.RESTORE)
+        entry = entries.read(inv.layout, spec.id, key, with_data=False)
         if entry is None:
             return None
-        if decision.outcome == decide.RESTORE:
+        if decision.outcome == decide.UP_TO_DATE:
+            entries.touch(inv.layout, spec.id, key)
+            self._prep.pop(rid, None)
+            return self._cached_envelope(rid, header, entry, name)
+
+        def restoring():
+            """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
+            the `local=` copies it needs aren't there."""
+            assert inv.layout is not None
+            stored = entries.read(inv.layout, spec.id, key, with_data=True)
+            if stored is None:
+                return None
+            if not restore.local_intact(stored, inv.index):
+                return None
             try:
-                moved = restore.restore(inv.layout, entry, rid, name, dict(keyed), inv.index)
+                restore.restore(
+                    inv.layout, stored, rid, name, dict(keyed), inv.index, force=bool(inv.args.flag("force"))
+                )
             except entries.EntryGone:
                 return None
+            except restore.RestoreBlocked as e:
+                raise UsageError(_blocked_message(spec.name, e.paths, inv.cwd)) from e
             except OSError as e:
                 raise UsageError(
                     f"`{spec.name}` couldn't be restored from the cache: "
                     f"{f'{e.strerror}: {e.filename}' if e.strerror and e.filename else e}\n"
                     "free the file it names, or run the task again with `--rerun`"
                 ) from e
-            for location, _ in entry.outputs:
-                held = [m for m in moved if m.original == location or m.original.startswith(location + os.sep)]
-                if held:
-                    inv.console.warning(restore.rescue_warning(spec.name, location, held))
-        entries.touch(inv.layout, spec.id, key)
-        inv.used.append((name, header.duration))
-        inv.console.restored(_run_label(spec.name, run.own), header.started, header.duration)
-        self._prep.pop(rid, None)
+            entries.touch(inv.layout, spec.id, key)
+            self._prep.pop(rid, None)
+            return self._cached_envelope(rid, header, stored, name)
+
+        return restoring
+
+    def _cached_envelope(self, rid: str, header, entry, name: str):
+        """The envelope of a run whose outputs came from the entry `name`, which is up to date or was restored."""
+        from zest.exec import protocol
+
         return protocol.ResultEnvelope(
             run=rid,
             status=protocol.OK,
@@ -1288,6 +1339,7 @@ class _Hooks:
             restored=True,
             entry=name,
             started=header.started,
+            duration=header.duration,
         )
 
     def known_result(self, run, results):
@@ -1350,6 +1402,10 @@ class _Hooks:
         inv = self.inv
         if inv.index is not None and envelope.outputs:
             inv.index.merge(envelope.outputs)
+        if envelope.restored and envelope.status == protocol.OK and envelope.entry:
+            made = self.graph.runs[run]
+            inv.used.append((envelope.entry, envelope.duration))
+            inv.console.restored(_run_label(self.specs[made.task].name, made.own), envelope.started, envelope.duration)
         if envelope.stored and envelope.entry:
             inv.stored.append((envelope.entry, envelope.size))
         if self.planner is not None:

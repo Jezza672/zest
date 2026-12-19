@@ -36,7 +36,9 @@ Facts.__doc__ = """What decide knows about a run.
 `pending` is the id of a run that hasn't finished and that the run's cache key depends on, or None when every
 input is known. `key` is the cache key, None when it hasn't been computed. `entry` is something other than None
 when an entry for the key exists, was read and belongs to this task and these values. `locations` holds the
-state of each output location against that entry (HOLDS, BEING_WRITTEN, OTHER or MISSING). `modifies` is
+state of each output location against that entry (HOLDS, BEING_WRITTEN, OTHER or MISSING), read from the
+location's manifest alone when planning and checked file by file when executing. A location that is being
+written never holds the entry. `modifies` is
 something other than None for a run that declares `@modifies` outputs."""
 
 Decision = namedtuple("Decision", "outcome reason")

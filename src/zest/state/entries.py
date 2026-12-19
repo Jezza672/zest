@@ -11,6 +11,7 @@ Both fail when the name exists, and then the new entry is discarded, so the firs
 entries aren't rewritten; their modification time is their last use.
 """
 
+import fnmatch
 import json
 import os
 import struct
@@ -68,6 +69,7 @@ class OutFile(NamedTuple):
     source: str = ""
     target: str = ""  # what a link holds
     seen: tuple | None = None  # the `StatKey` the file had when it was hashed
+    local: bool = False  # kept in the output location only: its digest is stored, not its content
 
 
 class OutLocation(NamedTuple):
@@ -121,6 +123,7 @@ class StoredFile(NamedTuple):
     target: str
     inline: tuple[int, int] | None  # offset and length in the entry's data
     large: int | None  # number of the file in `large/`
+    local: bool = False  # kept in the output location only; `digest` says what it has to hold
 
 
 class SourceChanged(OSError):
@@ -177,7 +180,9 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
         files = []
         for f in location.files:
             where: list | None = None
-            if f.kind == FILE and f.size >= LARGE:
+            if f.kind == FILE and f.local:
+                where = ["x"]
+            elif f.kind == FILE and f.size >= LARGE:
                 where = ["l", len(larges)]
                 larges.append(f.source)
             elif f.kind == FILE:
@@ -356,10 +361,44 @@ def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entr
         for rel, kind, mode, size, digest, fp, target, where in loc["files"]:
             inline = (where[1], where[2]) if where and where[0] == "i" else None
             large = where[1] if where and where[0] == "l" else None
-            files.append(StoredFile(rel, kind, mode, size, _unhex(digest), _unhex(fp), target, inline, large))
+            local = bool(where) and where[0] == "x"
+            files.append(StoredFile(rel, kind, mode, size, _unhex(digest), _unhex(fp), target, inline, large, local))
         outputs.append((loc["path"], tuple(files)))
     components = {n: bytes.fromhex(v) for n, v in meta["components"].items()}
     return Entry(header, value, tuple(meta["paths"]), components, tuple(outputs), path, data)
+
+
+def is_local(rel: str, patterns: Sequence[str]) -> bool:
+    """Whether the file at `rel`, relative to an output directory, matches one of the `@cached(local=...)`
+    `patterns`.
+
+    A pattern is a `/`-separated list of components. In a component `*` matches any run of characters except
+    `/`, `?` one character and `[...]` a set; a component `**` matches any number of directories, including
+    none. A pattern ending in `**` matches every file below its directory.
+    """
+    parts = rel.split("/")
+    return any(_match_parts(pattern.strip("/").split("/"), parts) for pattern in patterns)
+
+
+def _match_parts(pattern: list[str], parts: list[str]) -> bool:
+    if not pattern:
+        return not parts
+    head = pattern[0]
+    if head == "**":
+        if len(pattern) == 1:
+            return bool(parts)
+        return any(_match_parts(pattern[1:], parts[i:]) for i in range(len(parts) + 1))
+    return bool(parts) and fnmatch.fnmatchcase(parts[0], head) and _match_parts(pattern[1:], parts[1:])
+
+
+def local_files(entry: Entry) -> list[tuple[str, StoredFile]]:
+    """The files of `entry` that are kept in their output location only, as (absolute path, file)."""
+    found = []
+    for location, files in entry.outputs:
+        for f in files:
+            if f.local:
+                found.append((os.path.join(location, f.rel) if f.rel else location, f))
+    return found
 
 
 def large_path(entry: Entry, number: int) -> str:

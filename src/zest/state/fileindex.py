@@ -8,10 +8,12 @@ task with a fingerprint function the record also holds the fingerprint digest, w
 raw one.
 
 The index is only a memo, so concurrent writers merge by write-and-rename and a lost update costs a rehash.
+Threads of one process share an index; a lock guards its tables, and it isn't held while a file is read.
 """
 
 import os
 import pickle
+import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
@@ -58,6 +60,7 @@ class FileIndex:
         self._records: dict[str, Record] = {}
         self._dirty: set[str] = set()
         self._loaded = False
+        self._lock = threading.RLock()
         self._clock = clock
         self._probe_at = 0.0
         self._probe_ns = 0
@@ -82,24 +85,27 @@ class FileIndex:
 
     def load(self) -> None:
         """Read the index from disk, once. Records made in this process before then are kept."""
-        if self._loaded:
-            return
-        self._loaded = True
-        disk = self._read_disk()
-        disk.update(self._records)
-        self._records = disk
+        with self._lock:
+            if self._loaded:
+                return
+            disk = self._read_disk()
+            disk.update(self._records)
+            self._records = disk
+            self._loaded = True
 
     def save(self) -> None:
         """Merge what this process recorded into the file on disk, by write-and-rename."""
-        if not self._dirty:
-            return
-        merged = self._read_disk()
-        for path in self._dirty:
-            merged[path] = self._records[path]
-        raw = {"format": FORMAT, "files": {p: tuple(r) for p, r in merged.items()}}
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        atomic.write_atomic(self.path, pickle.dumps(raw, protocol=pickle.HIGHEST_PROTOCOL))
-        self._dirty.clear()
+        with self._lock:
+            if not self._dirty:
+                return
+            dirty = set(self._dirty)
+            merged = self._read_disk()
+            for path in dirty:
+                merged[path] = self._records[path]
+            raw = {"format": FORMAT, "files": {p: tuple(r) for p, r in merged.items()}}
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            atomic.write_atomic(self.path, pickle.dumps(raw, protocol=pickle.HIGHEST_PROTOCOL))
+            self._dirty -= dirty
 
     # timestamps ------------------------------------------------------------------------------------------
 
@@ -135,7 +141,8 @@ class FileIndex:
     def lookup(self, path: str, info: StatKey) -> Record | None:
         """The record for `path` if it describes a file with stat `info`."""
         self.load()
-        record = self._records.get(path)
+        with self._lock:
+            record = self._records.get(path)
         if record is not None and trusted(record, info):
             return record
         return None
@@ -156,10 +163,12 @@ class FileIndex:
         record = self.lookup(path, key)
         if record is not None:
             return record.digest, record.fingerprint
-        old = self._records.get(path)
-        stamp = self._stamp(key)
+        with self._lock:
+            old = self._records.get(path)
+            stamp = self._stamp(key)
         digest = hashing.digest_file(path)
-        self.hashed += 1
+        with self._lock:
+            self.hashed += 1
         # A record that fails only on time keeps its fingerprint when the content is what it was.
         kept = old.fingerprint if old is not None and old.stat == key and old.digest == digest else None
         self.record(path, key, digest, kept, stamp)
@@ -169,15 +178,18 @@ class FileIndex:
         self, path: str, info: StatKey, digest: bytes, fingerprint: bytes | None = None, stamp: int | None = None
     ) -> None:
         """Remember the digests of a file whose stat is `info`."""
-        self._records[path] = Record(info, self._stamp(info) if stamp is None else stamp, digest, fingerprint)
-        self._dirty.add(path)
+        with self._lock:
+            self._records[path] = Record(info, self._stamp(info) if stamp is None else stamp, digest, fingerprint)
+            self._dirty.add(path)
 
     def merge(self, records: Mapping[str, tuple]) -> None:
         """Take the records another process made, as `(stat, stamp, digest, fingerprint)` by path."""
-        for path, raw in records.items():
-            self._records[path] = Record(*raw)
-            self._dirty.add(path)
+        with self._lock:
+            for path, raw in records.items():
+                self._records[path] = Record(*raw)
+                self._dirty.add(path)
 
     def export(self, paths: list[str]) -> dict[str, tuple]:
         """The records this process holds for `paths`, to send to another process."""
-        return {p: tuple(self._records[p]) for p in paths if p in self._records}
+        with self._lock:
+            return {p: tuple(self._records[p]) for p in paths if p in self._records}

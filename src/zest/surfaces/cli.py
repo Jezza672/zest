@@ -12,7 +12,6 @@ _LATER = (
     "jobs",
     "on",
     "preset",
-    "force",
     "cache",
     "clear",
     "completions",

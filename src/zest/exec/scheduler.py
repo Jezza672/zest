@@ -8,7 +8,8 @@ failure, and runs already started finish.
 
 import heapq
 from collections import namedtuple
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import Protocol
 
 from zest.core.encoding import Encoded
@@ -30,6 +31,12 @@ Summary = namedtuple("Summary", "status results cause")
 Summary.__doc__ = """What happened to every run. `status` maps a run id to PENDING (never started), DONE, FAILED or
 NOT_RUN; `results` holds the envelope of each run that finished; `cause` maps a NOT_RUN run to the run whose
 failure stopped it."""
+
+RESTORE_THREADS = 4  # restores wait on the filesystem, so they run on threads of their own and need no run slot
+
+# Work that puts a run's outputs in place and returns its envelope, or None when the entry can't be used after
+# all and the run has to run. It may raise `UsageError` or `OSError`, which fail the run.
+Restoration = Callable[[], ResultEnvelope | None]
 
 
 class Hooks(Protocol):
@@ -55,9 +62,10 @@ class Hooks(Protocol):
         """The error for a source that finished, checked against every write in the graph, or None."""
         ...
 
-    def cached(self, run: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | None:
-        """Decide a run whose dependencies have finished. Returns the result of a run that was found up to date
-        or was restored, and None when it has to run."""
+    def cached(self, run: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | Restoration | None:
+        """Decide a run whose dependencies have finished, on the scheduler's thread. Returns the result of a run
+        that was found up to date, a `Restoration` for a run whose outputs have to be put back (the scheduler
+        calls it on a thread of its own), and None when it has to run."""
         ...
 
     def finished(self, run: RunId, envelope: ResultEnvelope) -> None:
@@ -113,6 +121,9 @@ class Scheduler:
         self._ready: list[tuple[int, RunId]] = []
         self._queued: set[RunId] = set()
         self._running: dict[object, tuple[RunId, Follower, WorkItem]] = {}
+        self._restoring: dict[Future, RunId] = {}
+        self._missed: set[RunId] = set()  # runs whose restoration found nothing to restore
+        self._pool: ThreadPoolExecutor | None = None
         self._failed = False
 
     def run(self) -> Summary:
@@ -124,17 +135,26 @@ class Scheduler:
                     rid = heapq.heappop(self._ready)[1]
                     if self._status[rid] == PENDING:
                         self._start(rid)
-                if not self._running:
+                if not self._running and not self._restoring:
                     break
-                ends = self.executor.poll(0.05)
-                for _, follower, _ in list(self._running.values()):
-                    for record in follower.poll():
-                        self.hooks.record(record)
-                for end in ends:
-                    self._finish(end)
+                if self._running:
+                    ends = self.executor.poll(0.05)
+                    for _, follower, _ in list(self._running.values()):
+                        for record in follower.poll():
+                            self.hooks.record(record)
+                    for end in ends:
+                        self._finish(end)
+                else:
+                    wait(self._restoring, timeout=0.05, return_when=FIRST_COMPLETED)
+                for future in [f for f in self._restoring if f.done()]:
+                    self._restored(future, self._restoring.pop(future))
         finally:
             for run, _, _ in self._running.values():
                 self._status[run] = FAILED
+            for run in self._restoring.values():
+                self._status[run] = FAILED
+            if self._pool is not None:
+                self._pool.shutdown(wait=True, cancel_futures=True)
         return Summary(self._status, self._results, self._cause)
 
     # graph -----------------------------------------------------------------------------------------------
@@ -258,18 +278,40 @@ class Scheduler:
     # runs ------------------------------------------------------------------------------------------------
 
     def _start(self, rid: RunId) -> None:
-        try:
-            hit = self.hooks.cached(rid, self._results)
-        except (UsageError, OSError) as e:
-            self._complete(rid, _failed_envelope(rid, "CacheFailed", e))
+        hit = None
+        if rid not in self._missed:
+            try:
+                hit = self.hooks.cached(rid, self._results)
+            except (UsageError, OSError) as e:
+                self._complete(rid, _failed_envelope(rid, "CacheFailed", e))
+                return
+        if isinstance(hit, ResultEnvelope):
+            self._complete(rid, hit)
             return
         if hit is not None:
-            self._complete(rid, hit)
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(RESTORE_THREADS, thread_name_prefix="zest-restore")
+            self._status[rid] = RUNNING
+            self._restoring[self._pool.submit(hit)] = rid
             return
         item = self.hooks.item(rid, self._results)
         handle = self.executor.start(item, {})
         self._status[rid] = RUNNING
         self._running[handle] = (rid, Follower(item.log), item)
+
+    def _restored(self, future: Future, rid: RunId) -> None:
+        """A restoration ended: the run is complete, fails, or, when there was nothing to restore, runs."""
+        try:
+            envelope = future.result()
+        except (UsageError, OSError) as e:
+            self._complete(rid, _failed_envelope(rid, "CacheFailed", e))
+            return
+        if envelope is not None:
+            self._complete(rid, envelope)
+            return
+        self._missed.add(rid)
+        self._status[rid] = PENDING
+        heapq.heappush(self._ready, (self._rank[rid], rid))
 
     def _finish(self, end) -> None:
         rid, follower, item = self._running.pop(end.handle)

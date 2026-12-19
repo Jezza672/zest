@@ -181,6 +181,7 @@ class Runtime:
         locations = []
         paths: list[str] = []
         for number, location in enumerate((*outs, *creates)):
+            kept = item.local if location in outs else ()
             stats = manifests.scan(location)
             files = []
             for rel in sorted(stats):
@@ -211,6 +212,7 @@ class Runtime:
                         path if kind == entries.FILE else "",
                         info.target,
                         seen,
+                        kind == entries.FILE and bool(rel) and entries.is_local(rel, kept),
                     )
                 )
                 h.append(

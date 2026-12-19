@@ -1,19 +1,20 @@
 """Putting a location in the state a run needs (wiki Architecture §6, J32, J36).
 
-Emptying `out` moves what Zest didn't write to `.zest/rescued/`; it deletes only files the manifest shows Zest
-wrote and that are unchanged. Restoring an entry writes its files into a location emptied the same way, so
-what Zest has no record of is moved aside rather than destroyed. Large files are cloned from the entry, never
-hard linked.
+Emptying `out` before a run moves what Zest didn't write to `.zest/rescued/`; it deletes only files the manifest
+shows Zest wrote and that are unchanged. Restoring an entry replaces or removes a file only when the manifest
+shows Zest wrote it and it is unchanged; any other file stops the restore, before anything is changed, unless
+the restore is forced. Large files are cloned from the entry, never hard linked.
 """
 
 import os
 import shutil
 import stat
 import uuid
+from collections.abc import Collection
 from typing import NamedTuple
 
 from zest.platform import adapter
-from zest.state import entries, manifests
+from zest.state import entries, hashing, manifests
 from zest.state.fileindex import FileIndex
 from zest.state.hashing import stat_key
 from zest.state.layout import Layout
@@ -26,44 +27,73 @@ class Rescued(NamedTuple):
     moved_to: str
 
 
-def empty(layout: Layout, location: str, manifest: manifests.Manifest | None) -> list[Rescued]:
+def empty(
+    layout: Layout,
+    location: str,
+    manifest: manifests.Manifest | None,
+    keep: Collection[str] = (),
+    destroy: bool = False,
+    verify: bool = False,
+) -> list[Rescued]:
     """Empty the directory `location`, creating it when it doesn't exist.
 
     What `manifest` shows Zest wrote, unchanged, is deleted. Any other file or link is moved to a new
-    directory under `.zest/rescued/`, keeping its path below `location`. Directories are removed once they
-    are empty. A `location` that is a file or a link is moved aside the same way, and replaced by a directory.
-    Returns what was moved.
+    directory under `.zest/rescued/`, keeping its path below `location`, or deleted when `destroy` is set.
+    The paths in `keep`, relative to `location`, are left where they are. Directories are removed once they
+    are empty. A `location` that is a file or a link is moved aside, or deleted, the same way, and replaced by
+    a directory. Returns what was moved.
+
+    With `verify` (and `destroy`), a file or link that `manifest` doesn't show Zest wrote, unchanged, isn't
+    deleted: the call raises `RestoreBlocked` naming it, after deleting what came before it.
     """
     moved: list[Rescued] = []
-    rescue = os.path.join(layout.sub("rescued"), f"{uuid.uuid4().hex[:12]}")
+    rescue = None if destroy else os.path.join(layout.sub("rescued"), f"{uuid.uuid4().hex[:12]}")
     try:
         top = os.lstat(location)
     except FileNotFoundError:
         os.makedirs(location, exist_ok=True)
         return moved
     if not stat.S_ISDIR(top.st_mode):
-        moved.append(_rescue(location, os.path.join(rescue, os.path.basename(location))))
+        if rescue is None:
+            if verify and not manifests.accounts_for(manifest, "", manifests.stat_of(location, top)):
+                raise RestoreBlocked([location])
+            os.unlink(location)
+        else:
+            moved.append(_rescue(location, os.path.join(rescue, os.path.basename(location))))
         os.makedirs(location, exist_ok=True)
         return moved
-    _empty(location, "", manifest, rescue, moved)
+    _empty(location, "", manifest, rescue, set(keep), moved, verify)
     return moved
 
 
-def _empty(directory: str, rel: str, manifest: manifests.Manifest | None, rescue: str, moved: list[Rescued]) -> None:
+def _empty(
+    directory: str,
+    rel: str,
+    manifest: manifests.Manifest | None,
+    rescue: str | None,
+    keep: set[str],
+    moved: list[Rescued],
+    verify: bool,
+) -> None:
     with os.scandir(directory) as scanned:
         entries = sorted(scanned, key=lambda e: e.name)
     for entry in entries:
         child = f"{rel}/{entry.name}" if rel else entry.name
         info = entry.stat(follow_symlinks=False)
         if stat.S_ISDIR(info.st_mode):
-            _empty(entry.path, child, manifest, rescue, moved)
+            _empty(entry.path, child, manifest, rescue, keep, moved, verify)
             try:
                 os.rmdir(entry.path)
             except OSError:
                 pass
             continue
+        if child in keep:
+            continue
         now = manifests.stat_of(entry.path, info)
-        if manifests.accounts_for(manifest, child, now):
+        accounted = manifests.accounts_for(manifest, child, now)
+        if rescue is None and verify and not accounted:
+            raise RestoreBlocked([entry.path])
+        if rescue is None or accounted:
             os.unlink(entry.path)
         else:
             moved.append(_rescue(entry.path, os.path.join(rescue, child)))
@@ -91,6 +121,56 @@ def _common(moved: list[Rescued]) -> str:
     return os.path.commonpath([os.path.dirname(m.moved_to) for m in moved])
 
 
+class RestoreBlocked(Exception):
+    """A restore would replace or remove files that Zest has no copy of. `paths` are those files, and nothing
+    has been changed."""
+
+    def __init__(self, paths: list[str]):
+        super().__init__(f"restoring would replace or remove {len(paths)} file(s) that Zest has no copy of")
+        self.paths = paths
+
+
+def local_intact(entry: entries.Entry, index: FileIndex | None = None) -> bool:
+    """Whether every `local=` file of `entry` is in its location with the content the entry records."""
+    for path, f in entries.local_files(entry):
+        try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode):
+                return False
+            digest = index.raw_digest(path, os.stat(path)) if index is not None else hashing.digest_file(path)
+        except OSError:
+            return False
+        if digest != f.digest:
+            return False
+    return True
+
+
+def blocked(layout: Layout, entry: entries.Entry) -> list[str]:
+    """The files that restoring `entry` would have to replace or remove and that Zest has no copy of.
+
+    A file is one Zest has a copy of when its location's manifest is complete and lists it with the stat it has
+    now. The `local=` files of the entry that are in place are left alone, so they aren't counted.
+    """
+    found: list[str] = []
+    for location, files in entry.outputs:
+        old = manifests.read(layout, location)
+        kept = {f.rel for f in files if f.local}
+        try:
+            top = os.lstat(location)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(top.st_mode):
+            if not manifests.accounts_for(old, "", manifests.stat_of(location, top)):
+                found.append(location)
+            continue
+        for rel, info in sorted(manifests.scan(location).items()):
+            if not rel or info.kind == manifests.DIR or rel in kept:
+                continue
+            if not manifests.accounts_for(old, rel, info):
+                found.append(os.path.join(location, rel))
+    return found
+
+
 def restore(
     layout: Layout,
     entry: entries.Entry,
@@ -98,59 +178,78 @@ def restore(
     entry_name: str,
     values: dict[str, tuple[tuple[str, str, str], ...]],
     index: FileIndex | None = None,
-) -> list[Rescued]:
+    force: bool = False,
+) -> None:
     """Put the outputs of `entry` in place, location by location, and write each location's manifest.
 
-    A location's manifest says it is being written until the files are in place. A file or link that is in
-    the way and that the old manifest doesn't account for is moved to `.zest/rescued/`; the moved files are
-    returned. `values` are the (name, tag, text) triples behind each location's hash, by location. When
-    `index` is given, it learns the digests of the files that were written, with their new stats.
+    Before anything is changed, every file the restore would replace or remove is checked: one that Zest
+    has no copy of stops the restore, unless `force`, which replaces or removes it. A location's manifest says it
+    is being written until its files are in place. A file is checked again when it is about to be replaced or
+    removed, so one edited since the first check stops the restore too. The `local=` files of the entry stay
+    where they are.
+    `values` are the (name, tag, text) triples behind each location's hash, by location. When `index` is given,
+    it learns the digests of the files that were written, with their new stats.
 
     Raises:
+        RestoreBlocked: a file Zest has no copy of is in the way and `force` isn't set.
         entries.EntryGone: the entry was removed or replaced by another invocation while it was being restored.
+            The location being written is left with a manifest that lists what is in place and names no entry.
         OSError: a file can't be written.
     """
-    moved: list[Rescued] = []
+    if not force:
+        stopped = blocked(layout, entry)
+        if stopped:
+            raise RestoreBlocked(stopped)
     for location, files in entry.outputs:
         old = manifests.read(layout, location)
         behind = values.get(location, ())
         manifests.begin(layout, location, run, behind)
-        by_rel = {f.rel: f for f in files}
-        root = by_rel.get("")
+        kept = {f.rel for f in files if f.local}
+        root = next((f for f in files if not f.rel), None)
         if root is not None and root.kind == entries.FILE:
-            moved.extend(_clear_file(layout, location, old))
+            _clear_file(location, old, not force)
         else:
-            moved.extend(empty(layout, location, old))
+            empty(layout, location, old, kept, destroy=True, verify=not force)
         try:
-            _write(entry, location, files, index)
-            if any(f.large is not None for f in files) and not entries.unchanged(entry):
-                raise entries.EntryGone(entry.path)
-        except FileNotFoundError as e:
-            if not os.path.exists(entry.path):
-                raise entries.EntryGone(entry.path) from e
+            try:
+                _write(entry, location, files, index)
+                if any(f.large is not None for f in files) and not entries.unchanged(entry):
+                    raise entries.EntryGone(entry.path)
+            except FileNotFoundError as e:
+                if not os.path.exists(entry.path):
+                    raise entries.EntryGone(entry.path) from e
+                raise
+        except entries.EntryGone:
+            # What is in place was written by this restore. The manifest lists it as no entry's, so the next run
+            # empties it without treating it as someone else's files.
+            manifests.finish(layout, location, run, behind)
             raise
         manifests.finish(layout, location, run, behind, entry=entry_name)
-    return moved
 
 
-def _clear_file(layout: Layout, location: str, old: manifests.Manifest | None) -> list[Rescued]:
-    """Make room for a file at `location`: delete what Zest wrote and left alone, move anything else."""
+def _clear_file(location: str, manifest: manifests.Manifest | None, verify: bool) -> None:
+    """Make room for a file at `location`: remove what is there. With `verify`, whatever `manifest` doesn't show
+    Zest wrote, unchanged, stops it with `RestoreBlocked`."""
     try:
         info = os.lstat(location)
     except FileNotFoundError:
         os.makedirs(os.path.dirname(location), exist_ok=True)
-        return []
-    if not stat.S_ISDIR(info.st_mode) and manifests.accounts_for(old, "", manifests.stat_of(location, info)):
-        os.unlink(location)
-        return []
-    rescue = os.path.join(layout.sub("rescued"), uuid.uuid4().hex[:12], os.path.basename(location))
-    return [_rescue(location, rescue)]
+        return
+    if stat.S_ISDIR(info.st_mode):
+        _empty(location, "", manifest, None, set(), [], verify)
+        os.rmdir(location)
+        return
+    if verify and not manifests.accounts_for(manifest, "", manifests.stat_of(location, info)):
+        raise RestoreBlocked([location])
+    os.unlink(location)
 
 
 def _write(entry: entries.Entry, location: str, files: tuple[entries.StoredFile, ...], index: FileIndex | None) -> None:
     dirs: list[tuple[str, int]] = []
     for f in files:
         path = location if not f.rel else os.path.join(location, f.rel)
+        if f.local:
+            continue
         if f.kind == entries.DIR:
             os.makedirs(path, exist_ok=True)
             dirs.append((path, f.mode))

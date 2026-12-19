@@ -1,0 +1,137 @@
+"""The invocation's side of restoring and of hash-clash warnings (wiki Architecture §5, §6)."""
+
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+from zest.core import decide
+from zest.core.encoding import encode
+from zest.session.invocation import _blocked_message, _values_behind
+from zest.session.planning import Planner
+from zest.state import entries, facts, manifests, restore
+from zest.state.fileindex import FileIndex
+from zest.state.layout import create_root
+from zest.surfaces import cli
+
+ZEST = str(Path(sys.executable).with_name("zest"))
+
+ZESTFILE = """
+from pathlib import Path
+from zest import Out, needs, source
+
+spec = source("spec.txt")
+
+def gen(files=needs(spec), *, out: Out) -> Path:
+    with open("@COUNTER@", "a") as f:
+        f.write("x")
+    (out / "result.txt").write_text("".join(Path(f).read_text() for f in files))
+    return out / "result.txt"
+"""
+
+
+def zest(cwd, *args):
+    return subprocess.run([ZEST, *args], cwd=cwd, capture_output=True, text=True, timeout=120, check=False)
+
+
+def test_an_entry_that_disappears_during_a_restore_is_a_miss_and_the_task_runs(tmp_path, monkeypatch, capfd):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text("")
+    counter = tmp_path / "counter"
+    (project / "Zestfile.py").write_text(ZESTFILE.replace("@COUNTER@", str(counter)))
+    for text in ("v1\n", "v2\n"):
+        (project / "spec.txt").write_text(text)
+        assert zest(project, "gen").returncode == 0
+    (project / "spec.txt").write_text("v1\n")
+    assert counter.read_text() == "xx"
+
+    def entry_lost(entry, *args):
+        raise entries.EntryGone(entry.path)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(restore, "_write", entry_lost)
+    capfd.readouterr()
+    assert cli.main(["-C", str(project), "gen"]) == 0
+    monkeypatch.undo()
+    err = capfd.readouterr().err
+    assert counter.read_text() == "xxx", "the lost entry counts as a miss, so the task ran"
+    assert "didn't write" not in err and "rescued" not in err
+    assert zest(project, "gen").returncode == 0
+    assert counter.read_text() == "xxx"
+    assert not (project / ".zest" / "rescued").exists() or not any((project / ".zest" / "rescued").iterdir())
+
+
+def test_the_blocked_message_names_one_file_as_it_and_several_as_them():
+    one = _blocked_message("gen", ["/p/out/a.txt"], "/p")
+    assert "delete it" in one and "replace or remove it" in one and "`out/a.txt`" in one
+    several = _blocked_message("gen", ["/p/out/a", "/p/out/b", "/p/out/c", "/p/out/d"], "/p")
+    assert "delete them" in several and "replace or remove them" in several and "and 1 more" in several
+
+
+def run_of(assignment, keyed):
+    return SimpleNamespace(assignment=[(n, encode(v)) for n, v in assignment], keyed=keyed)
+
+
+def test_the_default_directory_depends_on_every_keyed_value_and_a_template_on_the_values_it_names():
+    run = run_of([("seed", 1), ("config", "a"), ("note", "x")], ["seed", "config"])
+    assert [n for n, _, _ in _values_behind(run, None)] == ["seed", "config"]
+    assert [n for n, _, _ in _values_behind(run, ".build/sim/seed_{seed}/")] == ["seed"]
+    assert [n for n, _, _ in _values_behind(run, ".build/sim/seed_{seed}/{hash}/")] == ["seed", "config"]
+
+
+NAME = "tid/" + "ab" * 32
+
+
+def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_every_file_when_executing(tmp_path):
+    layout = create_root(str(tmp_path / "project"))
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a.txt").write_text("A")
+    (tmp_path / "src").write_bytes(b"A")
+    files = (
+        entries.OutFile("", entries.DIR, 0o755),
+        entries.OutFile("a.txt", entries.FILE, 0o644, 1, b"d" * 32, None, str(tmp_path / "src")),
+    )
+    new = entries.NewEntry(
+        "t", "tid", "ab" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {}, [entries.OutLocation(str(out), files)]
+    )
+    entries.store(layout, new)
+    manifests.finish(layout, str(out), "r", entry=NAME)
+    (out / "extra.txt").write_text("mine")
+    planner = Planner(SimpleNamespace(layout=layout), None, FileIndex(layout))  # ty: ignore[invalid-argument-type]
+    spec = SimpleNamespace(id="tid", full_path="t")
+    key = bytes.fromhex("ab" * 32)
+    args = (spec, key, [str(out)], ())
+    header, planned = planner.entry_facts(*args, phase=decide.PLAN)  # ty: ignore[invalid-argument-type]
+    assert header is not None and planned == (facts.HOLDS,)
+    _, executing = planner.entry_facts(*args)  # ty: ignore[invalid-argument-type]
+    assert executing == (facts.OTHER,)
+    _, given = planner.entry_facts(*args, read={str(out): None})  # ty: ignore[invalid-argument-type]
+    assert given == (facts.OTHER,)
+
+
+def test_threads_sharing_a_file_index_lose_no_record(tmp_path):
+    layout = create_root(str(tmp_path / "project"))
+    index = FileIndex(layout)
+    stat = (1, 2, 3, 4, 5)
+    start = threading.Barrier(5)
+
+    def record_many(worker):
+        start.wait()
+        for n in range(200):
+            index.record(f"/f/{worker}/{n}", stat, b"d" * 32)
+            if n % 50 == 0:
+                index.load()
+
+    threads = [threading.Thread(target=record_many, args=(w,)) for w in range(4)]
+    for t in threads:
+        t.start()
+    start.wait()
+    for t in threads:
+        t.join()
+    index.save()
+    reread = FileIndex(layout)
+    reread.load()
+    assert len(reread._records) == 800
