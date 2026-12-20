@@ -10,6 +10,7 @@ import os
 import struct
 import threading
 import time
+from compression import zstd
 from enum import Enum
 from typing import NamedTuple
 
@@ -101,8 +102,6 @@ def store(layout: Layout, live_path: str, log_id: str) -> bool:
     An empty log is stored too, because a run that printed nothing has a log. Returns False, and stores
     nothing, when the live log is missing.
     """
-    from compression import zstd
-
     try:
         with open(live_path, "rb") as f:
             data = f.read()
@@ -115,8 +114,6 @@ def store(layout: Layout, live_path: str, log_id: str) -> bool:
 
 def read_stored(layout: Layout, log_id: str) -> list[LogRecord] | None:
     """The records of the finished log `log_id`, or None when it isn't stored."""
-    from compression import zstd
-
     try:
         with open(stored_path(layout, log_id), "rb") as f:
             data = zstd.decompress(f.read())

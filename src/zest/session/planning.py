@@ -14,11 +14,12 @@ from typing import TYPE_CHECKING, NamedTuple
 from zest.core import decide, ir, keys
 from zest.core.encoding import NotEncodable, paths_in
 from zest.core.expand import Graph
+from zest.frontend import codedigest
 from zest.state import entries, facts, hashing, manifests
 from zest.state.fileindex import FileIndex
 
 if TYPE_CHECKING:
-    from zest.frontend.codedigest import CodeInfo
+    # Invocation imports this module, so the import is for annotations only.
     from zest.session.invocation import Invocation
 
 
@@ -80,7 +81,7 @@ class Planner:
         self.inv = inv
         self.graph = graph
         self.index = index
-        self._code: dict[str, CodeInfo] = {}
+        self._code: dict[str, codedigest.CodeInfo] = {}
         self._content: dict[tuple, Content] = {}
         self._writes: dict[str, list[ir.Write]] = {}
 
@@ -101,10 +102,8 @@ class Planner:
         for key in [k for k in self._content if any(_inside(w, k[0]) or _inside(k[0], w) for w in written)]:
             del self._content[key]
 
-    def code_info(self, spec: ir.TaskSpec) -> CodeInfo:
+    def code_info(self, spec: ir.TaskSpec) -> codedigest.CodeInfo:
         """The code digest of a task, and the f-strings its code passes to `sh`."""
-        from zest.frontend import codedigest
-
         key = spec.table_key
         if key not in self._code:
             inv = self.inv

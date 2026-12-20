@@ -8,6 +8,7 @@ A fan-out whose values come from a task's result is a deferred node. It expands 
 have finished, through `Expander.deferred`.
 """
 
+import difflib
 import hashlib
 import itertools
 from collections.abc import Mapping, Sequence
@@ -278,8 +279,6 @@ class Expander:
         return fixed
 
     def _check_names(self, requested: Sequence[TaskId]) -> None:
-        import difflib
-
         reachable = self._reachable(requested)
         linked = self._linked(reachable, requested)
         for given in self.raw:

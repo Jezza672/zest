@@ -68,3 +68,24 @@ def test_fast_path_creates_no_state(args, project):
     imported_modules(args, project)
     runs = project / ".zest" / "runs"
     assert not runs.exists()
+
+
+# `--version`, a bare `--help` and flag completion read no Zestfile, so they load none of the session or
+# the Zestfile frontend (J43).
+NO_ZESTFILE_COMMANDS = [["--version"], ["--help"], ["__complete", "--"], ["__complete", "-"]]
+SESSION_AND_FRONTEND = (
+    "zest.session",
+    "zest.frontend.loader",
+    "zest.frontend.values",
+    "zest.frontend.callbacks",
+    "zest.frontend.importhook",
+    "zest.frontend.transform",
+    "zest.frontend.lower",
+)
+
+
+@pytest.mark.parametrize("args", NO_ZESTFILE_COMMANDS, ids=lambda a: " ".join(a))
+def test_commands_that_read_no_zestfile_skip_the_session_and_frontend(args, project):
+    modules = imported_modules(args, project)
+    bad = {m for m in modules if m.startswith(SESSION_AND_FRONTEND)}
+    assert not bad, f"imported {sorted(bad)}"

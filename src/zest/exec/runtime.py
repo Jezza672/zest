@@ -5,18 +5,21 @@ what it wrote, checking that what it read stayed the same, storing its entry and
 The methods follow wiki Architecture §7, *Job runtime*, steps 1 to 5.
 """
 
+import io
 import os
 import pickle
 import shutil
 import tempfile
 import time
+import traceback
 from collections.abc import Collection, Sequence
+from pathlib import Path
 from typing import NamedTuple
 
 from zest.core import ir, keys
 from zest.exec import capture
 from zest.exec.protocol import UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, Status, WorkItem
-from zest.frontend import loader, points, walk
+from zest.frontend import loader, points, types, values, walk
 from zest.frontend.declarations import TaskFailed
 from zest.state import entries, hashing, history, logs, manifests, restore
 from zest.state import layout as state_layout
@@ -74,10 +77,6 @@ class Runtime:
         keys are the named tuples of `frontend.points`. A result is None when the dependency returned
         nothing that was kept, and is otherwise pickled.
         """
-        from pathlib import Path
-
-        from zest.frontend import types, values
-
         loaded, decl = self._locate(item)
         given = {}
         for name, payload, raw in item.values:
@@ -197,8 +196,6 @@ class Runtime:
         Each output file is hashed through the file index, and a task with a fingerprint function has it called
         once for each file, which records the fingerprint digest next to the raw one.
         """
-        from pathlib import Path
-
         outs, creates = self._locations(item)
         fingerprint = getattr(decl, "fingerprint", None) if item.fingerprint else None
         h = []
@@ -514,12 +511,10 @@ def dump_result(result: object, base: str, found: list[str] | None = None) -> by
     """The pickled form of a task's or source's return value. A relative `Path` in it is made absolute and
     normalised against `base`, the directory the code ran in, so that it names the same file wherever it is
     read. A `PurePath` is left as it is. Each `Path` in the value is appended to `found`, as an absolute path."""
-    import io
-    import pathlib
 
     class Pickler(pickle.Pickler):
         def reducer_override(self, obj):
-            if isinstance(obj, pathlib.Path):
+            if isinstance(obj, Path):
                 absolute = os.path.normpath(os.path.join(base, obj))
                 if found is not None:
                     found.append(absolute)
@@ -537,8 +532,6 @@ def _unpickle(data: bytes | None):
 
 
 def _traceback(error: BaseException) -> str:
-    import traceback
-
     # Zest's own frames (the runtime calling the task, or a task called as a function) aren't the task's
     package = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 

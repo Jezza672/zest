@@ -1,6 +1,10 @@
 """The Linux adapter: subreaper, /proc, clones and pseudo-terminals."""
 
+import ctypes
+import fcntl
 import os
+import pty
+import shutil
 import subprocess
 
 from zest.platform._posix import (
@@ -35,8 +39,6 @@ FICLONE = 0x40049409
 
 def become_subreaper() -> bool:
     """Make orphaned descendants of this process reparent to it, so it can find and stop them (J7)."""
-    import ctypes
-
     libc = ctypes.CDLL(None, use_errno=True)
     return libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
 
@@ -99,9 +101,6 @@ def clone_file(src: str, dst: str) -> None:
     Raises:
         FileExistsError: `dst` exists.
     """
-    import fcntl
-    import shutil
-
     with open(src, "rb") as s, open(dst, "xb") as d:
         try:
             fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
@@ -110,8 +109,6 @@ def clone_file(src: str, dst: str) -> None:
 
 
 def open_pty() -> tuple[int, int]:
-    import pty
-
     return pty.openpty()
 
 

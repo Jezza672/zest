@@ -7,6 +7,7 @@ platform, and patterns use `/` only. Zest reads the directories itself, so what 
 the platform's own matching rules.
 """
 
+import difflib
 import functools
 import os
 import re
@@ -295,8 +296,6 @@ def _literal(pattern: str | os.PathLike[str], base: str, listed: dict[str, list[
 
 
 def _missing(pattern: object, text: str, directory: str, part: str, names: list[str]) -> str:
-    import difflib
-
     message = f"`{text}` doesn't exist: no `{part}` in {directory}"
     close = difflib.get_close_matches(part, names, n=1, cutoff=0.6)
     if close:

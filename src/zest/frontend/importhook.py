@@ -5,8 +5,10 @@ whose class a Zestfile defines unpickles in any process whose project is at the 
 the Zestfile at the project root is `zest.zestfiles.__root__`.
 """
 
+import ast
 import contextlib
 import hashlib
+import importlib
 import importlib.abc
 import importlib.machinery
 import marshal
@@ -16,6 +18,7 @@ import sys
 from typing import ClassVar
 
 from zest.core.errors import UsageError
+from zest.frontend import transform
 
 # Bump when frontend/transform.py changes what it produces, so cached bytecode is rebuilt.
 TRANSFORM_VERSION = 1
@@ -110,8 +113,6 @@ def register(path: str, source: bytes | None = None) -> ZestfileSource:
 
 def import_zestfile(path: str):
     """Execute the Zestfile (once per source) as its module and return the module."""
-    import importlib
-
     assert _State.root is not None
     name = module_name(_State.root, path)
     if name not in _State.sources:
@@ -180,6 +181,7 @@ def _bytecode_path(key: str) -> str | None:
     pyc = os.path.join(root, ".zest", "code", "pyc")
     if not os.path.isdir(pyc):
         try:
+            # Kept off the fast path (J45): zest.state.
             from zest.state import layout
             from zest.state.errors import StateError
 
@@ -207,9 +209,6 @@ def _compile(found: ZestfileSource):
                 return marshal.loads(data[len(header) :])
         except OSError, ValueError, EOFError, TypeError:
             pass
-    import ast
-
-    from zest.frontend import transform
 
     try:
         tree = ast.parse(found.source, found.path)

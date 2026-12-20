@@ -6,13 +6,10 @@ They only record what they were given; nothing is analysed while a Zestfile load
 import os
 import types
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 from zest.core import ir
-from zest.frontend import ownership
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from zest.frontend import globbing, ownership
 
 _NO_FLAGS = ir.Flag(0)
 
@@ -223,7 +220,8 @@ def static_paths(
     Raises:
         TaskFailed: a name that isn't a file, or a glob that matches nothing and isn't allowed to.
     """
-    from zest.frontend import globbing, loader
+    # Deferred because zest.frontend.loader imports this module.
+    from zest.frontend import loader
 
     skip = loader.owner_locations(owner)
     try:
