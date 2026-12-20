@@ -14,9 +14,10 @@ from zest.core import ir
 from zest.core.errors import UsageError
 from zest.core.graph import Graph
 from zest.core.ir import RunId
-from zest.exec import protocol
+from zest.exec import capture, protocol
 from zest.exec.protocol import ErrorInfo, ResultEnvelope
 from zest.frontend import values
+from zest.session.demands import is_interactive
 from zest.session.graphing import Outcome
 from zest.session.loading import Zestfiles
 from zest.session.planning import Planner
@@ -101,7 +102,13 @@ class RunEvents:
             run_id: The run.
         """
         run = self.graph.runs[run_id]
-        self.console.run_started(run_id, self.zestfiles.specs[run.task].name, run.own, run_id in self.graph.requested)
+        self.console.run_started(
+            run_id,
+            self.zestfiles.specs[run.task].name,
+            run.own,
+            run_id in self.graph.requested,
+            terminal=capture.has_terminal() and is_interactive(self.zestfiles, self.graph, run_id),
+        )
 
     def record(self, run_id: RunId, record: LogRecord) -> None:
         """Show a log record.

@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from zest.core.resources import LOCAL_EXECUTOR, Capacity
 from zest.exec import procs, protocol
 from zest.exec.executors.base import End, Handle
+from zest.exec.executors.farm import FarmHandle
+from zest.exec.executors.interactive import InteractiveJobs
 from zest.exec.protocol import WorkItem
 from zest.state.layout import Layout
 
@@ -37,7 +39,10 @@ class _Worker:
 
 
 class LocalExecutor:
-    """Runs work items in worker processes on this machine, one item at a time in each worker."""
+    """Runs work items in worker processes on this machine, one item at a time in each worker.
+
+    An interactive item runs in a job process of its own that has the user's terminal, and not in a worker.
+    """
 
     name = LOCAL_EXECUTOR
 
@@ -65,6 +70,7 @@ class LocalExecutor:
         self._sel = selectors.DefaultSelector()
         self._next = 0
         self._spawned = 0
+        self._interactive = InteractiveJobs(capacity, layout, invocation, root, self.python)
 
     def prestart(self) -> None:
         """Start the first worker, so its start-up overlaps loading (wiki Architecture §1)."""
@@ -124,6 +130,8 @@ class LocalExecutor:
     def start(self, item: WorkItem, amounts: Mapping[str, int]) -> Handle:
         """Send an item to an idle worker, starting a worker when none is idle.
 
+        An interactive item starts a job process on the user's terminal instead.
+
         Args:
             item: The work item to run.
             amounts: The resources the item uses. The local executor ignores them.
@@ -131,6 +139,8 @@ class LocalExecutor:
         Returns:
             The handle that `poll` reports the item's end under.
         """
+        if item.interactive:
+            return self._interactive.start(item, amounts)
         worker = next(
             (w for w in self._workers if w.handle is None and w.proc.returncode is None),
             None,
@@ -158,7 +168,11 @@ class LocalExecutor:
             One `End` for each item whose worker sent its result or died.
         """
         ends: list[End] = []
-        if not any(w.handle for w in self._workers):
+        working = any(w.handle for w in self._workers)
+        if self._interactive.busy:
+            ends.extend(self._interactive.poll(timeout / 2 if working else timeout))
+            timeout /= 2
+        if not working:
             return ends
         for key, _ in self._sel.select(timeout):
             worker: _Worker = key.data
@@ -202,6 +216,9 @@ class LocalExecutor:
         Args:
             handle: The handle `start` returned for the item.
         """
+        if isinstance(handle, FarmHandle):
+            self._interactive.cancel(handle)
+            return
         for worker in list(self._workers):
             if worker.handle is handle:
                 self._sel.unregister(worker.stdout)

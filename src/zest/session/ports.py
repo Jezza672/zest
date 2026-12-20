@@ -102,7 +102,9 @@ class Terminal(Protocol):
         """
         ...
 
-    def run_started(self, run_id: str, task: str, own: Sequence[tuple[str, Encoded]], named: bool) -> None:
+    def run_started(
+        self, run_id: str, task: str, own: Sequence[tuple[str, Encoded]], named: bool, terminal: bool = False
+    ) -> None:
         """Take in a run that begins to execute.
 
         Its output is shown as it happens when `named`, and held back until the run ends otherwise.
@@ -112,6 +114,8 @@ class Terminal(Protocol):
             task: The task's name.
             own: The values the run receives.
             named: Whether the command line named the run's task.
+            terminal: Whether the run is interactive and has the terminal. Its output is on the terminal already,
+                and everything else is held back until it ends.
         """
         ...
 

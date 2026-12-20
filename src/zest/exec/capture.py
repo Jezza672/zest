@@ -3,23 +3,68 @@
 File descriptors 1 and 2 are pointed at pipes for the length of an item. A thread frames what arrives into
 the log, so output from `print`, `sh` and any child process is captured as it happens. `sh(quiet=True)`
 writes its output to the log directly, marked as not for display. Warnings are log records too.
+
+An interactive run on a terminal is captured by `TerminalCapture` instead: descriptors 0, 1 and 2 are the slave
+side of a pseudo-terminal, and a thread copies what the task shows to the user's terminal and into the log, and
+what the user types to the task.
 """
 
 import contextlib
 import os
 import selectors
+import struct
 import sys
 import threading
 from typing import Self
 
 from zest.state import logs
 
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:  # Windows has no pseudo-terminal module, so interactive runs have no terminal there
+    HAS_PTY = False
+else:
+    HAS_PTY = True
+
 _current: Capture | None = None
+
+_POLL_SECONDS = 0.25
+"""How often a terminal capture looks for a change of the terminal's size while nothing else happens."""
 
 
 def current() -> Capture | None:
     """Return the capture of the run in progress, or None when output isn't being captured."""
     return _current
+
+
+def has_terminal() -> bool:
+    """Say whether this process has a terminal for an interactive run: standard input and output are terminals.
+
+    Returns:
+        True when both are terminals and the platform has pseudo-terminals.
+    """
+    return HAS_PTY and os.isatty(0) and os.isatty(1)
+
+
+def capture_for(log_path: str, interactive: bool) -> Capture:
+    """Choose how the output of a run is captured.
+
+    Args:
+        log_path: The file the log records are written to.
+        interactive: Whether the run is interactive.
+
+    Returns:
+        A `TerminalCapture` for an interactive run when the process has a terminal. A `Capture` that gives the run
+        no standard input, so that a tool reading it sees end of file, for an interactive run without one. A
+        plain `Capture` otherwise.
+    """
+    if not interactive:
+        return Capture(log_path)
+    if has_terminal():
+        return TerminalCapture(log_path)
+    return Capture(log_path, no_input=True)
 
 
 def warn(text: str) -> None:
@@ -45,13 +90,16 @@ class Capture:
     `Capture` is active at a time; `warn` adds its warnings to the active one.
     """
 
-    def __init__(self, log_path: str) -> None:
+    def __init__(self, log_path: str, no_input: bool = False) -> None:
         """Open the log file.
 
         Args:
             log_path: The file the log records are written to.
+            no_input: Make standard input an empty file while capturing, so that a program that reads it gets end
+                of file.
         """
         self.log_path = log_path
+        self.no_input = no_input
         self.writer = logs.LogWriter(log_path)
         self.warnings: list[str] = []
 
@@ -69,6 +117,10 @@ class Capture:
         err_r, err_w = os.pipe()
         self._wake_r, self._wake_w = os.pipe()
         self._saved = (os.dup(1), os.dup(2))
+        self._saved_input = os.dup(0) if self.no_input else None
+        if self._saved_input is not None:
+            with open(os.devnull, "rb") as empty:
+                os.dup2(empty.fileno(), 0)
         os.dup2(out_w, 1)
         os.dup2(err_w, 2)
         os.close(out_w)
@@ -100,6 +152,9 @@ class Capture:
         os.dup2(self._saved[1], 2)
         os.close(self._saved[0])
         os.close(self._saved[1])
+        if self._saved_input is not None:
+            os.dup2(self._saved_input, 0)
+            os.close(self._saved_input)
         os.write(self._wake_w, b"x")
         self._thread.join()
         for fd in (*self._readers, self._wake_r, self._wake_w):
@@ -135,6 +190,175 @@ class Capture:
                 else:
                     sel.unregister(key.fileobj)
         sel.close()
+
+
+class TerminalCapture(Capture):
+    """Captures an interactive run that has the user's terminal.
+
+    While the `with` block runs, descriptors 0, 1 and 2 are the slave side of a pseudo-terminal, so the task and the
+    programs it starts see a terminal, whose size follows the user's. A thread copies what the task shows to the
+    user's terminal and into the log, and copies what the user types to the task. The pseudo-terminal is the
+    controlling terminal of the process when the process leads its session, so that Ctrl-C typed into a terminal in
+    raw mode reaches the task.
+    """
+
+    def __enter__(self) -> Self:
+        """Give the process a pseudo-terminal as its standard input, output and error, and start copying.
+
+        Returns:
+            This capture, so `with TerminalCapture(path) as cap` binds it.
+        """
+        global _current
+        _current = self
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self._master, slave = pty.openpty()
+        self._shown = os.dup(1)
+        self._typed = os.dup(0)
+        self._size = self._copy_size()
+        self._originals = (os.dup(0), os.dup(1), os.dup(2))
+        for fd in (0, 1, 2):
+            os.dup2(slave, fd)
+        os.close(slave)
+        with contextlib.suppress(OSError):
+            # Only a session leader without a controlling terminal can take one.
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        self._wake_r, self._wake_w = os.pipe()
+        self._thread = threading.Thread(target=self._copy, name="zest-terminal", daemon=True)
+        self._thread.start()
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(ValueError):
+                reconfigure(line_buffering=True)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """Give standard input, output and error back to the user's terminal, finish copying and close the log.
+
+        Args:
+            *exc: The exception raised in the `with` block, if any. It isn't handled.
+        """
+        global _current
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except OSError, ValueError:
+            pass  # a stream that is closed or whose reader is gone has nothing left to flush
+        for fd, saved in zip((0, 1, 2), self._originals, strict=True):
+            os.dup2(saved, fd)
+            os.close(saved)
+        os.write(self._wake_w, b"x")
+        self._thread.join()
+        for fd in (self._master, self._shown, self._typed, self._wake_r, self._wake_w):
+            os.close(fd)
+        self.writer.close()
+        _current = None
+
+    def _copy_size(self) -> tuple[int, int] | None:
+        """Make the pseudo-terminal the size of the user's terminal.
+
+        Returns:
+            The size that was set, as rows and columns; None when the user's terminal has none.
+        """
+        try:
+            packed = fcntl.ioctl(self._shown, termios.TIOCGWINSZ, b"\0" * 8)
+            rows, columns = struct.unpack("HHHH", packed)[:2]
+            if not rows and not columns:
+                return None
+            fcntl.ioctl(self._master, termios.TIOCSWINSZ, packed)
+        except OSError:
+            return None
+        return rows, columns
+
+    def _copy(self) -> None:
+        """Copy output to the user's terminal and the log, and typing to the task, until the capture stops.
+
+        It runs on the capture's thread. The user's terminal is checked for a new size on every pause. When the wake
+        pipe is signalled it copies what the task has already written and returns.
+        """
+        sel = selectors.DefaultSelector()
+        sel.register(self._master, selectors.EVENT_READ, "output")
+        sel.register(self._typed, selectors.EVENT_READ, "typing")
+        sel.register(self._wake_r, selectors.EVENT_READ, "stop")
+        stopping = False
+        while True:
+            ready = sel.select(timeout=0 if stopping else _POLL_SECONDS)
+            if stopping and not ready:
+                break
+            if not ready:
+                self._size = self._copy_size() or self._size
+                continue
+            for key, _ in ready:
+                match key.data:
+                    case "stop":
+                        stopping = True
+                        sel.unregister(key.fileobj)
+                    case "output":
+                        if not self._show(self._read(key.fd)):
+                            sel.unregister(key.fileobj)
+                            stopping = True
+                    case "typing":
+                        data = self._read(key.fd)
+                        if data:
+                            self._send(data)
+                        else:
+                            sel.unregister(key.fileobj)  # the user's input ended
+            if not sel.get_map():
+                break
+        sel.close()
+
+    def _read(self, fd: int) -> bytes:
+        """Read what a descriptor has, treating a closed pseudo-terminal as the end of the data.
+
+        Args:
+            fd: The descriptor to read.
+
+        Returns:
+            The bytes read; empty at the end of the data.
+        """
+        try:
+            return os.read(fd, 65536)
+        except OSError:
+            return b""  # Linux reports a pseudo-terminal with no slave left as an error
+
+    def _show(self, data: bytes) -> bool:
+        """Write what the task showed to the user's terminal and the log.
+
+        Args:
+            data: What the pseudo-terminal produced.
+
+        Returns:
+            False when there was nothing to show because the pseudo-terminal has closed.
+        """
+        if not data:
+            return False
+        with contextlib.suppress(OSError):
+            _write_all(self._shown, data)
+        self.writer.write(logs.LogKind.STDOUT, data.replace(b"\r\n", b"\n"))
+        return True
+
+    def _send(self, data: bytes) -> None:
+        """Pass what the user typed to the task.
+
+        Args:
+            data: The bytes read from the user's terminal.
+        """
+        with contextlib.suppress(OSError):
+            _write_all(self._master, data)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Write all of `data` to a descriptor.
+
+    Args:
+        fd: The descriptor.
+        data: The bytes to write.
+
+    Raises:
+        OSError: The descriptor can't be written.
+    """
+    while data:
+        data = data[os.write(fd, data) :]
 
 
 def write_quiet(stream: bytes, data: bytes) -> None:

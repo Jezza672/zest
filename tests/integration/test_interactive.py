@@ -393,7 +393,7 @@ class TestDependenciesAreRestored:
 
     def test_parameterised_dependency_is_restored(self, project):
         project.zestfile(
-            SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh")
+            SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, interactive, needs, sh")
             + """
     @interactive
     def view(netlist: Path = needs(synth, gui=False)):

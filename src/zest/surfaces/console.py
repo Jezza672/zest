@@ -11,7 +11,7 @@ import os
 import sys
 import time
 from collections.abc import Generator, Iterable, Sequence
-from typing import TYPE_CHECKING, TextIO
+from typing import TYPE_CHECKING, TextIO, cast
 
 from zest.core.encoding import Encoded
 from zest.surfaces import reports
@@ -45,8 +45,90 @@ class _Running:
         """The streams whose last output was written without a label and stopped before a line end."""
 
 
+class _Held:
+    """A stream that keeps what is written to it, to be written to the stream it stands in for later."""
+
+    def __init__(self, real: TextIO) -> None:
+        """Stand in for a stream.
+
+        Args:
+            real: The stream whose output is being held back.
+        """
+        self.real = real
+        self.pieces: list[bytes] = []
+        self.buffer = _HeldBuffer(self.pieces)
+        self.encoding = getattr(real, "encoding", None) or "utf-8"
+
+    def write(self, text: str) -> int:
+        """Keep text.
+
+        Args:
+            text: What was written.
+
+        Returns:
+            The number of characters kept.
+        """
+        self.pieces.append(text.encode(self.encoding, errors="replace"))
+        return len(text)
+
+    def flush(self) -> None:
+        """Do nothing, because held output is written when the hold ends."""
+
+    def isatty(self) -> bool:
+        """Say that this isn't a terminal, so that no status line is drawn on it.
+
+        Returns:
+            False.
+        """
+        return False
+
+    def release(self) -> None:
+        """Write what was held to the real stream, in the order it came."""
+        buffer = getattr(self.real, "buffer", None)
+        for data in self.pieces:
+            if buffer is not None:
+                self.real.flush()
+                buffer.write(data)
+            else:
+                self.real.write(data.decode(self.encoding, errors="replace"))
+        self.pieces.clear()
+        self.real.flush()
+        if buffer is not None:
+            buffer.flush()
+
+
+class _HeldBuffer:
+    """The byte interface of a held stream."""
+
+    def __init__(self, pieces: list[bytes]) -> None:
+        """Keep bytes in `pieces`.
+
+        Args:
+            pieces: Where the bytes go.
+        """
+        self._pieces = pieces
+
+    def write(self, data: bytes) -> int:
+        """Keep bytes.
+
+        Args:
+            data: What was written.
+
+        Returns:
+            The number of bytes kept.
+        """
+        self._pieces.append(data)
+        return len(data)
+
+    def flush(self) -> None:
+        """Do nothing, because held output is written when the hold ends."""
+
+
 class Console:
     """Writes to the terminal. Only the invoker has one.
+
+    While an interactive run has the terminal, the console holds back everything it would write and puts the
+    terminal in a mode where typing reaches that run. It writes what it held when that run ends.
 
     Attributes:
         out: The stream for normal output.
@@ -64,13 +146,61 @@ class Console:
         self.err = err or sys.stderr
         self._runs: dict[str, _Running] = {}
         self._status_shown = False
+        self._terminal_runs: set[str] = set()
+        """The interactive runs that have the terminal."""
+        self._held: tuple[_Held, _Held] | None = None
+        self._terminal_mode: list | None = None
+        """The terminal's settings from before an interactive run took it; None while nobody has it."""
 
     def close(self) -> None:
-        """Take the status line off the terminal."""
+        """Take the status line off the terminal, and give the terminal back if an interactive run has it."""
         self._runs.clear()
+        self._release_terminal()
         self._clear_status()
 
-    def run_started(self, run_id: str, task: str, own: Sequence[tuple[str, Encoded]], named: bool) -> None:
+    def _take_terminal(self) -> None:
+        """Hold output back and set the terminal so that typing reaches the interactive run.
+
+        The terminal passes typed characters on as they come and doesn't echo them, because the run's own
+        terminal does. Ctrl-C still interrupts Zest.
+        """
+        self._clear_status()
+        self._held = (_Held(self.out), _Held(self.err))
+        self.out, self.err = cast(TextIO, self._held[0]), cast(TextIO, self._held[1])
+        if sys.stdin.isatty():
+            # Kept off the fast path (J45): termios.
+            import termios
+
+            try:
+                fd = sys.stdin.fileno()
+                self._terminal_mode = termios.tcgetattr(fd)
+                changed = termios.tcgetattr(fd)
+                changed[3] &= ~(termios.ICANON | termios.ECHO)
+                changed[6][termios.VMIN], changed[6][termios.VTIME] = 1, 0
+                termios.tcsetattr(fd, termios.TCSADRAIN, changed)
+            except termios.error, OSError, ValueError:
+                self._terminal_mode = None
+
+    def _release_terminal(self) -> None:
+        """Restore the terminal and write what was held back while an interactive run had it."""
+        if self._held is None:
+            return
+        if self._terminal_mode is not None:
+            # Kept off the fast path (J45): termios.
+            import termios
+
+            with contextlib.suppress(termios.error, OSError, ValueError):
+                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self._terminal_mode)
+            self._terminal_mode = None
+        held, self._held = self._held, None
+        self.out, self.err = held[0].real, held[1].real
+        held[0].release()
+        held[1].release()
+        self._draw_status()
+
+    def run_started(
+        self, run_id: str, task: str, own: Sequence[tuple[str, Encoded]], named: bool, terminal: bool = False
+    ) -> None:
         """Take in a run that begins to execute and add it to the status line.
 
         Args:
@@ -78,8 +208,14 @@ class Console:
             task: The task's name.
             own: The values the run receives.
             named: Whether the command line named the run's task, so that its output is shown as it is written.
+            terminal: Whether the run is interactive and has the terminal. Its output is on the terminal already,
+                so the console doesn't show it, and holds back everything else until the run ends.
         """
         self._runs[run_id] = _Running(reports.run_label(task, own), named)
+        if terminal:
+            self._terminal_runs.add(run_id)
+            if self._held is None:
+                self._take_terminal()
         self._draw_status()
 
     def record(self, run_id: str, record: LogRecord) -> None:
@@ -96,6 +232,8 @@ class Console:
         from zest.state import logs
 
         if record.quiet:
+            return
+        if run_id in self._terminal_runs and record.kind != logs.LogKind.WARNING:
             return
         if record.kind == logs.LogKind.WARNING:
             self.warning(record.data.decode(errors="replace"))
@@ -117,6 +255,9 @@ class Console:
         running = self._runs.pop(run_id, None)
         if running is None:
             return
+        self._terminal_runs.discard(run_id)
+        if not self._terminal_runs:
+            self._release_terminal()
         with self._plain():
             for kind, line in running.partial.items():
                 if line:

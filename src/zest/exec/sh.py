@@ -166,6 +166,10 @@ def sh(
     The output goes to the terminal unless `quiet` is on, and is also captured in the task's log. A
     non-zero exit code raises `ShError`, so the task fails, unless `check` is off.
 
+    In an interactive run on a terminal, the command uses the task's terminal for its input and output, so it can
+    read what the person types and sees a terminal. Its output is in the log but not in the result, whose `out` and
+    `err` are empty, and `quiet` has no effect.
+
     Use a t-string to put values into a command. `sh` quotes each value for you and expands a list, or any
     other iterable, into separate arguments. Don't put quotes around a value yourself: Zest warns about that, and
     about an f-string with values in it, because both usually mean the quoting is wrong. A plain string is fine
@@ -239,6 +243,8 @@ def sh(
             argv, shell=use_shell, cwd=cwd_arg, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
 
+    if isinstance(capture.current(), capture.TerminalCapture):
+        return _run_on_terminal(args if shell else text, not shell, cwd_arg, child_env, text, check)
     try:
         proc = spawn(args, not shell)
     except OSError as e:
@@ -273,6 +279,33 @@ def sh(
         proc.stdout.close()
         proc.stderr.close()
     result = ShResult(b"".join(chunks[1]).decode(errors="replace"), b"".join(chunks[2]).decode(errors="replace"), code)
+    if check and code != 0:
+        raise ShError(f"command exited with code {code}: {text}", result)
+    return result
+
+
+def _run_on_terminal(
+    argv: str | list[str], use_shell: bool, cwd: str | None, env: Mapping[str, str] | None, text: str, check: bool
+) -> ShResult:
+    """Run a command with the task's terminal as its standard input, output and error.
+
+    Args:
+        argv: The command text, or the shell and its arguments.
+        use_shell: Run `argv` through the system shell.
+        cwd: The command's working directory.
+        env: The command's environment; None to inherit.
+        text: The command as written, for the failure message.
+        check: Raise `ShError` when the exit code isn't zero.
+
+    Returns:
+        The exit code, with empty output.
+
+    Raises:
+        OSError: The program or shell can't be started.
+        ShError: The command exited with a non-zero code and `check` is on.
+    """
+    code = subprocess.run(argv, shell=use_shell, cwd=cwd, env=env, check=False).returncode
+    result = ShResult("", "", code)
     if check and code != 0:
         raise ShError(f"command exited with code {code}: {text}", result)
     return result
