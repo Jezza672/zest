@@ -318,12 +318,13 @@ class Planner:
 
         Returns:
             `UpToDate` when the files and the other output locations already have the change. A skipped run whose
-            entry was evicted has no return value, so its dependants see `None`. `Restore` with the job that puts
+            entry was evicted and that has no other output locations has no return value, so its dependants see
+            `None`. `Restore` with the job that puts
             the recorded *after* files, and the other locations, in place. `Start` when the task has to run.
 
         Raises:
-            UsageError: The files are a mix of recorded states that can't be completed safely, or a pattern names
-                something that can't be listed.
+            UsageError: The files are a mix of recorded states that can't be completed safely, a pattern names
+                something that can't be listed, or a skipped run's other output locations can't be restored.
         """
         layout = self.layout
         key = prep.key.hex()
