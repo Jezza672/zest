@@ -12,26 +12,17 @@ what the user types to the task.
 import contextlib
 import os
 import selectors
-import struct
 import sys
 import threading
 from typing import Self
 
+from zest.platform import adapter
 from zest.state import logs
-
-try:
-    import fcntl
-    import pty
-    import termios
-except ImportError:  # Windows has no pseudo-terminal module, so interactive runs have no terminal there
-    HAS_PTY = False
-else:
-    HAS_PTY = True
 
 _current: Capture | None = None
 
 _POLL_SECONDS = 0.25
-"""How often a terminal capture looks for a change of the terminal's size while nothing else happens."""
+"""The longest a terminal capture goes without looking for a change of the terminal's size."""
 
 
 def current() -> Capture | None:
@@ -45,7 +36,37 @@ def has_terminal() -> bool:
     Returns:
         True when both are terminals and the platform has pseudo-terminals.
     """
-    return HAS_PTY and os.isatty(0) and os.isatty(1)
+    return adapter.has_pty() and os.isatty(0) and os.isatty(1)
+
+
+def pass_typing_through(fd: int) -> list:
+    """Set the user's terminal to hand typed characters on as they come, without echoing them, so that they reach a run.
+
+    Ctrl-C still interrupts Zest.
+
+    Args:
+        fd: A descriptor of the terminal.
+
+    Returns:
+        The terminal's settings from before, for `restore_mode`.
+
+    Raises:
+        OSError: The descriptor isn't a terminal, or the platform has none.
+    """
+    return adapter.pass_typing_through(fd)
+
+
+def restore_mode(fd: int, mode: list) -> None:
+    """Put the user's terminal's settings back after `pass_typing_through`.
+
+    Args:
+        fd: A descriptor of the terminal.
+        mode: What `pass_typing_through` returned.
+
+    Raises:
+        OSError: The settings can't be restored.
+    """
+    adapter.restore_mode(fd, mode)
 
 
 def capture_for(log_path: str, interactive: bool) -> Capture:
@@ -116,9 +137,8 @@ class Capture:
         out_r, out_w = os.pipe()
         err_r, err_w = os.pipe()
         self._wake_r, self._wake_w = os.pipe()
-        self._saved = (os.dup(1), os.dup(2))
-        self._saved_input = os.dup(0) if self.no_input else None
-        if self._saved_input is not None:
+        self._saved = {fd: os.dup(fd) for fd in ((0, 1, 2) if self.no_input else (1, 2))}
+        if self.no_input:
             with open(os.devnull, "rb") as empty:
                 os.dup2(empty.fileno(), 0)
         os.dup2(out_w, 1)
@@ -148,13 +168,9 @@ class Capture:
             sys.stderr.flush()
         except OSError, ValueError:
             pass  # a stream that is closed or whose reader is gone has nothing left to flush
-        os.dup2(self._saved[0], 1)
-        os.dup2(self._saved[1], 2)
-        os.close(self._saved[0])
-        os.close(self._saved[1])
-        if self._saved_input is not None:
-            os.dup2(self._saved_input, 0)
-            os.close(self._saved_input)
+        for fd, saved in self._saved.items():
+            os.dup2(saved, fd)
+            os.close(saved)
         os.write(self._wake_w, b"x")
         self._thread.join()
         for fd in (*self._readers, self._wake_r, self._wake_w):
@@ -198,8 +214,8 @@ class TerminalCapture(Capture):
     While the `with` block runs, descriptors 0, 1 and 2 are the slave side of a pseudo-terminal, so the task and the
     programs it starts see a terminal, whose size follows the user's. A thread copies what the task shows to the
     user's terminal and into the log, and copies what the user types to the task. The pseudo-terminal is the
-    controlling terminal of the process when the process leads its session, so that Ctrl-C typed into a terminal in
-    raw mode reaches the task.
+    controlling terminal of the process when the process leads its session, so that the programs the task starts
+    belong to it. Ctrl-C isn't passed on: it interrupts the invoker, which cancels the run.
     """
 
     def __enter__(self) -> Self:
@@ -212,17 +228,17 @@ class TerminalCapture(Capture):
         _current = self
         sys.stdout.flush()
         sys.stderr.flush()
-        self._master, slave = pty.openpty()
+        self._master, slave = adapter.open_pty()
         self._shown = os.dup(1)
         self._typed = os.dup(0)
-        self._size = self._copy_size()
+        self._copy_size()
         self._originals = (os.dup(0), os.dup(1), os.dup(2))
         for fd in (0, 1, 2):
             os.dup2(slave, fd)
         os.close(slave)
         with contextlib.suppress(OSError):
             # Only a session leader without a controlling terminal can take one.
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            adapter.take_controlling_terminal(0)
         self._wake_r, self._wake_w = os.pipe()
         self._thread = threading.Thread(target=self._copy, name="zest-terminal", daemon=True)
         self._thread.start()
@@ -254,27 +270,18 @@ class TerminalCapture(Capture):
         self.writer.close()
         _current = None
 
-    def _copy_size(self) -> tuple[int, int] | None:
-        """Make the pseudo-terminal the size of the user's terminal.
-
-        Returns:
-            The size that was set, as rows and columns; None when the user's terminal has none.
-        """
-        try:
-            packed = fcntl.ioctl(self._shown, termios.TIOCGWINSZ, b"\0" * 8)
-            rows, columns = struct.unpack("HHHH", packed)[:2]
-            if not rows and not columns:
-                return None
-            fcntl.ioctl(self._master, termios.TIOCSWINSZ, packed)
-        except OSError:
-            return None
-        return rows, columns
+    def _copy_size(self) -> None:
+        """Make the pseudo-terminal the size of the user's terminal, when the user's terminal has one."""
+        with contextlib.suppress(OSError):
+            rows, columns = adapter.window_size(self._shown)
+            if rows or columns:
+                adapter.set_window_size(self._master, rows, columns)
 
     def _copy(self) -> None:
         """Copy output to the user's terminal and the log, and typing to the task, until the capture stops.
 
-        It runs on the capture's thread. The user's terminal is checked for a new size on every pause. When the wake
-        pipe is signalled it copies what the task has already written and returns.
+        It runs on the capture's thread. The pseudo-terminal takes the user's terminal's size each time the loop
+        wakes, which is at least every quarter of a second. When the wake pipe is signalled it copies what the task has already written and returns.
         """
         sel = selectors.DefaultSelector()
         sel.register(self._master, selectors.EVENT_READ, "output")
@@ -285,8 +292,8 @@ class TerminalCapture(Capture):
             ready = sel.select(timeout=0 if stopping else _POLL_SECONDS)
             if stopping and not ready:
                 break
+            self._copy_size()
             if not ready:
-                self._size = self._copy_size() or self._size
                 continue
             for key, _ in ready:
                 match key.data:

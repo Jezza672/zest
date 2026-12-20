@@ -185,13 +185,14 @@ class GraphGrowth(Protocol):
 class Events(Protocol):
     """Where the scheduler reports what happens to runs."""
 
-    def started(self, run_id: RunId) -> None:
+    def started(self, run_id: RunId, terminal: bool) -> None:
         """Take in a run that begins to execute on an executor.
 
         A run that is up to date or is restored doesn't begin to execute.
 
         Args:
             run_id: The run.
+            terminal: Whether the run's process has the invoker's terminal.
         """
         ...
 
@@ -705,7 +706,7 @@ class Scheduler:
         handle = executor.start(item, demand.amounts)
         self._status[run_id] = RunStatus.RUNNING
         self._running[handle] = _Started(run_id, Follower(item.log), item, self._budget.take(index, demand), executor)
-        self.events.started(run_id)
+        self.events.started(run_id, handle.terminal)
         return True
 
     def _restored(self, future: Future, run_id: RunId) -> None:

@@ -48,15 +48,17 @@ class _Running:
 class _Held:
     """A stream that keeps what is written to it, to be written to the stream it stands in for later."""
 
-    def __init__(self, real: TextIO) -> None:
+    def __init__(self, real: TextIO, pieces: list[tuple[TextIO, bytes]]) -> None:
         """Stand in for a stream.
 
         Args:
             real: The stream whose output is being held back.
+            pieces: Where what is written goes, with the stream it is for. The streams that stand in for `out` and
+                `err` share it, so that their output keeps its order.
         """
         self.real = real
-        self.pieces: list[bytes] = []
-        self.buffer = _HeldBuffer(self.pieces)
+        self.pieces = pieces
+        self.buffer = _HeldBuffer(real, pieces)
         self.encoding = getattr(real, "encoding", None) or "utf-8"
 
     def write(self, text: str) -> int:
@@ -68,7 +70,7 @@ class _Held:
         Returns:
             The number of characters kept.
         """
-        self.pieces.append(text.encode(self.encoding, errors="replace"))
+        self.pieces.append((self.real, text.encode(self.encoding, errors="replace")))
         return len(text)
 
     def flush(self) -> None:
@@ -82,30 +84,18 @@ class _Held:
         """
         return False
 
-    def release(self) -> None:
-        """Write what was held to the real stream, in the order it came."""
-        buffer = getattr(self.real, "buffer", None)
-        for data in self.pieces:
-            if buffer is not None:
-                self.real.flush()
-                buffer.write(data)
-            else:
-                self.real.write(data.decode(self.encoding, errors="replace"))
-        self.pieces.clear()
-        self.real.flush()
-        if buffer is not None:
-            buffer.flush()
-
 
 class _HeldBuffer:
     """The byte interface of a held stream."""
 
-    def __init__(self, pieces: list[bytes]) -> None:
+    def __init__(self, real: TextIO, pieces: list[tuple[TextIO, bytes]]) -> None:
         """Keep bytes in `pieces`.
 
         Args:
+            real: The stream the bytes are for.
             pieces: Where the bytes go.
         """
+        self._real = real
         self._pieces = pieces
 
     def write(self, data: bytes) -> int:
@@ -117,11 +107,33 @@ class _HeldBuffer:
         Returns:
             The number of bytes kept.
         """
-        self._pieces.append(data)
+        self._pieces.append((self._real, data))
         return len(data)
 
     def flush(self) -> None:
         """Do nothing, because held output is written when the hold ends."""
+
+
+def _release(pieces: list[tuple[TextIO, bytes]]) -> None:
+    """Write what was held to the streams it is for, in the order it came.
+
+    Args:
+        pieces: Each piece with its stream. It is emptied.
+    """
+    streams = {id(real): real for real, _ in pieces}
+    for real, data in pieces:
+        buffer = getattr(real, "buffer", None)
+        if buffer is not None:
+            real.flush()
+            buffer.write(data)
+        else:
+            real.write(data.decode(getattr(real, "encoding", None) or "utf-8", errors="replace"))
+    pieces.clear()
+    for real in streams.values():
+        real.flush()
+        buffer = getattr(real, "buffer", None)
+        if buffer is not None:
+            buffer.flush()
 
 
 class Console:
@@ -148,9 +160,10 @@ class Console:
         self._status_shown = False
         self._terminal_runs: set[str] = set()
         """The interactive runs that have the terminal."""
-        self._held: tuple[_Held, _Held] | None = None
-        self._terminal_mode: list | None = None
-        """The terminal's settings from before an interactive run took it; None while nobody has it."""
+        self._held: list[_Held] = []
+        """The streams standing in for `out` and `err` while an interactive run has the terminal; empty otherwise."""
+        self._saved_modes: list[list] = []
+        """The terminal's settings from before an interactive run took it; empty when nobody has it or it has none."""
 
     def close(self) -> None:
         """Take the status line off the terminal, and give the terminal back if an interactive run has it."""
@@ -165,37 +178,28 @@ class Console:
         terminal does. Ctrl-C still interrupts Zest.
         """
         self._clear_status()
-        self._held = (_Held(self.out), _Held(self.err))
+        pieces: list[tuple[TextIO, bytes]] = []
+        self._held = [_Held(self.out, pieces), _Held(self.err, pieces)]
         self.out, self.err = cast(TextIO, self._held[0]), cast(TextIO, self._held[1])
         if sys.stdin.isatty():
-            # Kept off the fast path (J45): termios.
-            import termios
+            from zest.exec import capture  # kept off the fast path (J45)
 
-            try:
-                fd = sys.stdin.fileno()
-                self._terminal_mode = termios.tcgetattr(fd)
-                changed = termios.tcgetattr(fd)
-                changed[3] &= ~(termios.ICANON | termios.ECHO)
-                changed[6][termios.VMIN], changed[6][termios.VTIME] = 1, 0
-                termios.tcsetattr(fd, termios.TCSADRAIN, changed)
-            except termios.error, OSError, ValueError:
-                self._terminal_mode = None
+            with contextlib.suppress(OSError, ValueError):
+                self._saved_modes.append(capture.pass_typing_through(sys.stdin.fileno()))
 
     def _release_terminal(self) -> None:
         """Restore the terminal and write what was held back while an interactive run had it."""
-        if self._held is None:
+        if not self._held:
             return
-        if self._terminal_mode is not None:
-            # Kept off the fast path (J45): termios.
-            import termios
+        if self._saved_modes:
+            from zest.exec import capture  # kept off the fast path (J45)
 
-            with contextlib.suppress(termios.error, OSError, ValueError):
-                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self._terminal_mode)
-            self._terminal_mode = None
-        held, self._held = self._held, None
-        self.out, self.err = held[0].real, held[1].real
-        held[0].release()
-        held[1].release()
+            with contextlib.suppress(OSError, ValueError):
+                capture.restore_mode(sys.stdin.fileno(), self._saved_modes.pop())
+        out, err = self._held
+        self._held = []
+        self.out, self.err = out.real, err.real
+        _release(out.pieces)
         self._draw_status()
 
     def run_started(
@@ -214,7 +218,7 @@ class Console:
         self._runs[run_id] = _Running(reports.run_label(task, own), named)
         if terminal:
             self._terminal_runs.add(run_id)
-            if self._held is None:
+            if not self._held:
                 self._take_terminal()
         self._draw_status()
 

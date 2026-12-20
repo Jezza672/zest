@@ -154,7 +154,7 @@ class Workspace:
         return PythonExecutor(decl.name, decl.farm, capacity, self.layout, self.id, self.root, local.python)
 
     def _remove_run_dir(self, run_dir: str) -> None:
-        """Remove the invocation's run directory unless a farm job may still be running.
+        """Remove the invocation's run directory unless a farm job or an interactive job may still be running.
 
         The directory holds the cancel marker, the specs of queued jobs and the logs that running jobs write into
         (J40).
@@ -162,7 +162,7 @@ class Workspace:
         Args:
             run_dir: The invocation's run directory.
         """
-        if all(farm.settled for farm in self._farms.values()):
+        if self.executor.settled and all(farm.settled for farm in self._farms.values()):
             shutil.rmtree(run_dir, ignore_errors=True)
 
     def _write_state(self) -> None:

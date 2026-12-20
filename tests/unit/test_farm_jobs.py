@@ -598,6 +598,7 @@ def workspaces(monkeypatch):
 
     class Local:
         python = sys.executable
+        settled = True
 
         def __init__(self, *args):
             pass

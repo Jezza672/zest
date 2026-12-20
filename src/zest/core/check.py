@@ -52,8 +52,8 @@ class RunPaths(NamedTuple):
 def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
     """Find the structural errors of the tasks in a graph.
 
-    A link may only fix or sweep a parameter that its target takes as a value or as an `Interactive` flag. The error names the task that
-    declares the link, the parameter and the target.
+    A link may only fix or sweep a parameter that its target takes as a value or as an `Interactive` flag. The error
+    names the task that declares the link, the parameter and the target.
 
     Args:
         graph: The graph to check.

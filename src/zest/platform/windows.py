@@ -1,4 +1,4 @@
-"""The Windows adapter: every operation raises PlatformError."""
+"""The Windows adapter: every operation raises PlatformError, except that `has_pty` says there are no pseudo-terminals."""
 
 from collections.abc import Callable
 from typing import Never
@@ -42,4 +42,18 @@ pid_namespace = _stub("reading the PID namespace")
 process_start_time = _stub("reading a process start time")
 clone_file = _stub("cloning a file")
 open_pty = _stub("opening a pseudo-terminal")
+window_size = _stub("reading the size of a terminal")
+set_window_size = _stub("setting the size of a terminal")
+take_controlling_terminal = _stub("taking a controlling terminal")
+pass_typing_through = _stub("setting a terminal to pass typing through")
+restore_mode = _stub("restoring the mode of a terminal")
 exclude_from_backup = _stub("excluding a folder from backups")
+
+
+def has_pty() -> bool:
+    """Say whether this platform has pseudo-terminals.
+
+    Returns:
+        False.
+    """
+    return False

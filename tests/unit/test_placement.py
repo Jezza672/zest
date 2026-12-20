@@ -209,6 +209,20 @@ def test_a_large_run_waits_for_the_first_of_its_own_executors_to_empty():
     assert budget.place(Demand({"cpus": 1}, {}), large_waiting=True, candidates=[1, 0]) == 0
 
 
+def test_only_one_run_that_needs_the_terminal_is_on_it_at_a_time_whatever_the_executor():
+    budget = Budget([Capacity({"cpus": 4}), Capacity({"cpus": 4})])
+    ui = Demand({"cpus": 1}, {}, terminal=True)
+    plain = Demand({"cpus": 1}, {})
+    index = budget.place(ui)
+    assert index is not None
+    first = budget.take(index, ui)
+    assert budget.place(ui) is None
+    assert budget.place(ui, candidates=[1]) is None
+    assert budget.place(plain) is not None, "a run that doesn't need the terminal isn't held up"
+    budget.give_back(first)
+    assert budget.place(ui) is not None
+
+
 def test_a_pool_is_counted_across_the_executors_of_a_run():
     budget = Budget([Capacity({}), Capacity({})])
     demand = Demand({"cpus": 1, "lic": 1}, {"lic": 1})

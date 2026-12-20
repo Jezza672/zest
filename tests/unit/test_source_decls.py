@@ -585,7 +585,7 @@ class _Events:
     def finished(self, run_id, envelope):
         pass
 
-    def started(self, run_id):
+    def started(self, run_id, terminal):
         pass
 
     def record(self, run_id, record):

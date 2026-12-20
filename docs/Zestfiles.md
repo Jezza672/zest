@@ -32,6 +32,8 @@ Zest doesn't print what a task returns. Return values are for the tasks that dep
 ### `sh`
 `sh` runs a shell command. Its output is forwarded to the terminal (unless `quiet=True`) and is also captured in the task's log.
 
+In an interactive run that has a terminal (see [Interactive tasks](#interactive-tasks)), a command that isn't `quiet` runs on that terminal, so it can read what you type. Its output is in the log, and `out` and `err` of its result are empty. A `quiet` command runs as in any other run.
+
 ```python
 result = sh("echo hello")
 result.out    # captured stdout

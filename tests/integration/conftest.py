@@ -128,11 +128,16 @@ class Project:
         )
         return Result(proc.returncode, proc.stdout, proc.stderr)
 
-    def zest_tty(self, *args: str, cwd=None, input: str | None = None, env=None, timeout: float = 120) -> Result:
+    def zest_tty(
+        self, *args: str, cwd=None, input: str | None = None, env=None, timeout: float = 120, during=None
+    ) -> Result:
         """Run `zest ARGS...` attached to a pseudo-terminal, as if a person ran it.
 
         `input` is typed into the terminal once Zest has started. stdout and
         stderr share the terminal, so everything is in `Result.out`.
+
+        `during(master, proc)` is called once Zest has started, before its output is read. It can look at the
+        terminal through `master` (`termios.tcgetattr(master)`) and signal or wait for `proc`.
         """
         master, slave = pty.openpty()
         proc = subprocess.Popen(
@@ -151,6 +156,8 @@ class Project:
         chunks: list[bytes] = []
         deadline = time.monotonic() + timeout
         try:
+            if during is not None:
+                during(master, proc)
             while True:
                 if time.monotonic() > deadline:
                     proc.kill()

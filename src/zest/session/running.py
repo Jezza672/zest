@@ -238,7 +238,9 @@ class Runner:
         Returns:
             The planner and the event sink, which share the graph and the workspace.
         """
-        items = WorkItems(self.zestfiles, graph, self.args, self.workspace.layout, self.workspace.id, self._pickles)
+        items = WorkItems(
+            self.zestfiles, graph, self.args, self.workspace.layout, self.workspace.id, self._pickles, demands
+        )
         planner = Planner(self.zestfiles, graph, self.args, self.console, self.workspace, items, demands)
         events = RunEvents(self.zestfiles, graph, self.args, self.console, self.workspace, planner, self.outcome, typed)
         return planner, events

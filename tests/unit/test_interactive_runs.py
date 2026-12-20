@@ -2,7 +2,6 @@
 
 import io
 import os
-import pty
 import subprocess
 import sys
 import textwrap
@@ -14,10 +13,11 @@ from zest.core.encoding import encode
 from zest.core.errors import CheckError
 from zest.core.expand import Expander
 from zest.core.resources import LOCAL_EXECUTOR, Capacity
-from zest.exec import capture
+from zest.exec import capture, procs
 from zest.exec.executors import local as local_module
 from zest.exec.executors.interactive import InteractiveJobs
 from zest.exec.executors.local import LocalExecutor
+from zest.exec.executors.template import TemplateExecutor
 from zest.exec.protocol import TaskRef, WorkItem
 from zest.frontend.declarations import ExecutorDecl
 from zest.session.placement import Placement
@@ -48,7 +48,7 @@ def test_a_dependant_of_an_interactive_run_with_an_intact_entry_still_runs():
 
 def test_a_dependant_of_an_interactive_run_runs_before_the_run_it_waits_for_has_finished():
     facts = decide.RunFacts(flags=ir.Flag.CACHED, downstream_of_interactive=True, pending="r1")
-    assert decide.action_for(facts).action == decide.Action.RUN
+    assert decide.action_for(facts) == decide.Decision(decide.Action.RUN, decide.Reason.DOWNSTREAM_OF_INTERACTIVE)
 
 
 # the walk that finds the dependants -----------------------------------------------------------------------
@@ -90,6 +90,7 @@ def test_dependants_are_the_runs_that_wait_for_a_run_directly_or_through_others(
     graph, _, by_name = built(specs, ["final", "other"])
     assert graph.dependants([by_name["ui"]]) == {by_name["report"], by_name["final"]}
     assert graph.dependants([by_name["other"]]) == set()
+    assert graph.dependants([by_name["ui"], by_name["report"]]) == {by_name["report"], by_name["final"]}
     assert graph.dependants([]) == set()
 
 
@@ -161,7 +162,7 @@ def make_item(interactive):
     )
 
 
-def test_the_local_executor_gives_an_interactive_item_to_a_job_and_never_to_a_worker(tmp_path, monkeypatch):
+def test_the_local_executor_gives_an_interactive_item_to_a_job_and_not_to_a_worker(tmp_path, monkeypatch):
     executor = LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path), Capacity({"cpus": 1}))
     started = []
     monkeypatch.setattr(InteractiveJobs, "start", lambda self, item, amounts: started.append(item) or "handle")
@@ -185,7 +186,7 @@ def test_the_local_executor_gives_a_batch_item_to_a_worker(tmp_path, monkeypatch
     assert spawned == [1]
 
 
-def test_the_local_jobs_run_the_job_command_itself_on_the_invokers_terminal(tmp_path, monkeypatch):
+def test_the_local_jobs_are_started_with_the_job_command_and_are_busy_until_they_end(tmp_path, monkeypatch):
     launched = []
     monkeypatch.setattr(
         local_module.InteractiveJobs, "_launch", lambda self, handle, amounts: launched.append(handle.job.command)
@@ -196,6 +197,46 @@ def test_the_local_jobs_run_the_job_command_itself_on_the_invokers_terminal(tmp_
     (command,) = launched
     assert command[1:3] == ("-m", "zest._job")
     assert jobs.name == LOCAL_EXECUTOR and jobs.busy
+
+
+def test_the_local_jobs_start_the_command_with_the_invokers_input_and_output(tmp_path, monkeypatch):
+    started = []
+
+    def popen(argv, **kwargs):
+        started.append((argv, kwargs))
+        raise OSError("not started")
+
+    monkeypatch.setattr(procs, "popen_in_group", popen)
+    jobs = InteractiveJobs(Capacity({"cpus": 1}), Layout(str(tmp_path)), "inv", str(tmp_path))
+    os.makedirs(Layout(str(tmp_path)).run_dir("inv"))
+    handle = jobs.start(make_item(True), {"cpus": 1})
+    ((argv, kwargs),) = started
+    assert argv[:2] == ["/bin/sh", "-c"] and "zest._job" in argv[2]
+    assert not {"stdin", "stdout", "stderr"} & kwargs.keys(), "the job inherits the invoker's terminal"
+    assert handle.terminal
+
+
+def test_a_template_executor_without_an_interactive_command_gives_the_job_no_terminal(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(procs, "popen_in_group", lambda argv, **kwargs: started.append(kwargs) or pytest.fail("x"))
+    farm = TemplateExecutor(
+        "farm", "true # {command}", None, Capacity({"cpus": 1}), Layout(str(tmp_path)), "inv", str(tmp_path)
+    )
+    os.makedirs(Layout(str(tmp_path)).run_dir("inv"))
+    with pytest.raises(pytest.fail.Exception):
+        farm.start(make_item(True), {"cpus": 1})
+    assert started[0]["stdin"] == subprocess.DEVNULL
+
+
+def test_the_local_executor_isnt_settled_while_an_interactive_job_may_still_run(tmp_path, monkeypatch):
+    executor = LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path), Capacity({"cpus": 1}))
+    assert executor.settled
+    monkeypatch.setattr(local_module.InteractiveJobs, "_launch", lambda self, handle, amounts: None)
+    os.makedirs(Layout(str(tmp_path)).run_dir("inv"))
+    handle = executor.start(make_item(True), {"cpus": 1})
+    assert not executor.settled
+    executor.cancel(handle)
+    assert not executor.settled, "a cancelled job may run on until it sees the cancel marker"
 
 
 # how a run is captured ------------------------------------------------------------------------------------
@@ -219,6 +260,8 @@ def test_an_interactive_run_without_a_terminal_gets_a_capture_with_no_input(tmp_
 
 def run_in_terminal(script, tmp_path, typed=b""):
     """Run a script with a pseudo-terminal as its standard input, output and error; return its output and status."""
+    import pty  # not on Windows
+
     (tmp_path / "script.py").write_text(textwrap.dedent(script))
     master, slave = pty.openpty()
     proc = subprocess.Popen(
@@ -242,14 +285,14 @@ def run_in_terminal(script, tmp_path, typed=b""):
         shown += data
     status = proc.wait(timeout=30)
     os.close(master)
-    return shown.replace(b"\r\n", b"\n"), status
+    return shown.replace(b"\r", b""), status
 
 
 def test_a_terminal_capture_gives_the_task_a_terminal_and_copies_what_is_shown_into_the_log(tmp_path):
     shown, status = run_in_terminal(
         """
         import os, subprocess, sys
-        from zest.exec import capture
+        from zest.exec import capture, procs
         with capture.TerminalCapture(sys.argv[1]):
             print("stdin", os.isatty(0), "stdout", os.isatty(1), "stderr", os.isatty(2), flush=True)
             subprocess.run(["sh", "-c", "echo from-child"], check=True)
@@ -268,7 +311,7 @@ def test_a_terminal_capture_passes_what_the_user_types_to_the_task(tmp_path):
     shown, status = run_in_terminal(
         """
         import sys
-        from zest.exec import capture
+        from zest.exec import capture, procs
         with capture.TerminalCapture(sys.argv[1]):
             print("answer:", input(), flush=True)
         """,
@@ -283,13 +326,14 @@ def test_a_terminal_capture_gives_the_task_the_size_of_the_users_terminal(tmp_pa
         textwrap.dedent(
             """
             import os, sys
-            from zest.exec import capture
+            from zest.exec import capture, procs
             with capture.TerminalCapture(sys.argv[1]):
                 print("size", tuple(os.get_terminal_size(0)), flush=True)
             """
         )
     )
     import fcntl
+    import pty
     import struct
     import termios
 
@@ -318,7 +362,7 @@ def test_a_capture_with_no_input_makes_a_program_that_reads_input_see_end_of_fil
         textwrap.dedent(
             """
             import sys
-            from zest.exec import capture
+            from zest.exec import capture, procs
             with capture.Capture(sys.argv[1], no_input=True):
                 data = sys.stdin.read()
             print("read", repr(data))
@@ -333,6 +377,61 @@ def test_a_capture_with_no_input_makes_a_program_that_reads_input_see_end_of_fil
         check=False,
     )
     assert done.returncode == 0 and b"read ''" in done.stdout
+
+
+def test_sh_in_a_terminal_run_gives_a_command_that_isnt_quiet_the_terminal_and_pipes_a_quiet_one(tmp_path):
+    shown, status = run_in_terminal(
+        """
+        import sys
+        from zest.exec import capture
+        from zest.exec.sh import sh
+        with capture.TerminalCapture(sys.argv[1]):
+            loud = sh("[ -t 0 ] && [ -t 1 ] && echo loud-tty || echo loud-pipe")
+            quiet = sh("[ -t 1 ] && echo quiet-tty || echo quiet-pipe", quiet=True)
+            print("loud", repr(loud.out), "quiet", repr(quiet.out), flush=True)
+        """,
+        tmp_path,
+    )
+    assert status == 0
+    assert b"loud-tty\n" in shown and b"quiet-pipe\n" not in shown, "a quiet command's output isn't shown"
+    assert b"loud '' quiet 'quiet-pipe\\n'" in shown
+    log = b"".join(r.data for r in logs.parse((tmp_path / "log").read_bytes())[0])
+    assert b"loud-tty" in log and b"quiet-pipe" in log
+
+
+def test_sh_in_a_terminal_run_reads_what_the_user_types(tmp_path):
+    shown, status = run_in_terminal(
+        """
+        import sys
+        from zest.exec import capture
+        from zest.exec.sh import sh
+        with capture.TerminalCapture(sys.argv[1]):
+            sh("read word; echo got-$word")
+        """,
+        tmp_path,
+        typed=b"blue\n",
+    )
+    assert status == 0 and b"got-blue" in shown
+
+
+def test_sh_in_a_terminal_run_raises_for_a_failing_command_and_runs_a_shell_without_a_shebang_line(tmp_path):
+    (tmp_path / "plain-shell").write_text('eval "$2"\n')
+    (tmp_path / "plain-shell").chmod(0o755)
+    shown, status = run_in_terminal(
+        f"""
+        import sys
+        from zest.exec import capture
+        from zest.exec.sh import ShError, sh
+        with capture.TerminalCapture(sys.argv[1]):
+            sh("echo via-plain-shell", shell={str(tmp_path / "plain-shell")!r})
+            try:
+                sh("exit 3")
+            except ShError as e:
+                print("failed", e.result.code, flush=True)
+        """,
+        tmp_path,
+    )
+    assert status == 0 and b"via-plain-shell" in shown and b"failed 3" in shown
 
 
 # the console holds output while an interactive run has the terminal -----------------------------------------
@@ -376,3 +475,24 @@ def test_closing_the_console_writes_what_an_unfinished_interactive_run_held_back
     console.text("held\n")
     console.close()
     assert out.getvalue() == "held\n"
+
+
+def test_the_console_holds_output_back_only_when_the_started_run_has_the_terminal(monkeypatch):
+    from types import SimpleNamespace
+
+    from zest.session.events import RunEvents
+
+    started = []
+
+    class Recording:
+        def run_started(self, run_id, task, own, named, terminal=False):
+            started.append(terminal)
+
+    run = SimpleNamespace(task="t", own=())
+    graph = SimpleNamespace(runs={"r": run}, requested={"r"})
+    zestfiles = SimpleNamespace(specs={"t": SimpleNamespace(name="ui")})
+    events = RunEvents(zestfiles, graph, None, Recording(), None, None, None, {})  # ty: ignore[invalid-argument-type]
+    for has_terminal, given in [(True, True), (True, False), (False, True), (False, False)]:
+        monkeypatch.setattr(capture, "has_terminal", lambda has=has_terminal: has)
+        events.started("r", given)
+    assert started == [True, False, False, False]

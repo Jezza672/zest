@@ -8,6 +8,7 @@ A run goes to the first of its candidate executors (all of them unless the calle
 and under its `max_jobs`. A run that uses more CPUs than every candidate has runs alone on the first: it waits until
 nothing else runs there, and it is charged all of that executor's CPUs, so nothing else starts beside it. A pool only
 admits a run when the amount in use after it starts stays within the pool's limit, whichever executor the run is on.
+A run that needs the user's terminal waits while another such run has it.
 """
 
 from collections.abc import Mapping, Sequence
@@ -26,6 +27,8 @@ class Charge(NamedTuple):
     of them."""
     pools: Mapping[str, int]
     """What the run takes of each pool."""
+    terminal: bool = False
+    """Whether the run holds the user's terminal."""
 
 
 class Budget:
@@ -42,6 +45,7 @@ class Budget:
         self._used: list[dict[str, int]] = [{} for _ in capacities]
         self._running = [0 for _ in capacities]
         self._pool_used: dict[str, int] = {}
+        self._terminal_held = False
 
     def too_large(self, demand: Demand, candidates: Sequence[int] | None = None) -> bool:
         """Say whether a run uses more CPUs than every executor it may go to has.
@@ -74,7 +78,7 @@ class Budget:
             The index of the first executor with room; None when the run has to wait. A run that is too large
             for every executor has room on the first one only when nothing runs there.
         """
-        if not self._pools_fit(demand):
+        if not self._pools_fit(demand) or (demand.terminal and self._terminal_held):
             return None
         order = self._range(candidates)
         if self.too_large(demand, candidates):
@@ -107,7 +111,8 @@ class Budget:
         for name, amount in pools.items():
             self._pool_used[name] = self._pool_used.get(name, 0) + amount
         self._running[index] += 1
-        return Charge(index, taken, pools)
+        self._terminal_held = self._terminal_held or demand.terminal
+        return Charge(index, taken, pools, demand.terminal)
 
     def give_back(self, charge: Charge) -> None:
         """Count a run that has ended.
@@ -120,6 +125,8 @@ class Budget:
         for name, amount in charge.pools.items():
             self._pool_used[name] -= amount
         self._running[charge.executor] -= 1
+        if charge.terminal:
+            self._terminal_held = False
 
     def _range(self, candidates: Sequence[int] | None) -> Sequence[int]:
         """Say which executors a run may go to.

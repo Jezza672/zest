@@ -169,7 +169,7 @@ class FakeEvents:
         if name in self.finish:
             raise self.finish[name]
 
-    def started(self, run_id):
+    def started(self, run_id, terminal):
         self.started_runs.append(self.table[self.graph.runs[run_id].task].name)
 
     def record(self, run_id, record):

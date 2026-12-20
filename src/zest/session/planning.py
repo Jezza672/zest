@@ -23,7 +23,7 @@ from zest.exec import protocol
 from zest.exec.protocol import ResultEnvelope, WorkItem
 from zest.exec.scheduler import Restore, Start, UpToDate
 from zest.frontend import codedigest, globbing
-from zest.session.demands import Demands, is_interactive
+from zest.session.demands import Demands
 from zest.session.explain import Explainer
 from zest.session.graphing import Evaluation, run_location, run_paths
 from zest.session.items import Outputs, WorkItems
@@ -223,7 +223,7 @@ class Planner:
         """
         size, interactive, downstream = self._uncached
         if size != len(self.graph.runs):
-            interactive = frozenset(r for r in self.graph.order if is_interactive(self.zestfiles, self.graph, r))
+            interactive = frozenset(r for r in self.graph.order if self.demands.interactive(r))
             downstream = frozenset(self.graph.dependants(interactive))
             self._uncached = (len(self.graph.runs), interactive, downstream)
         return interactive, downstream
@@ -244,7 +244,7 @@ class Planner:
         flags = spec.flags | ir.Flag.INTERACTIVE if run_id in interactive else spec.flags
         return decide.RunFacts(kind=spec.kind, flags=flags, downstream_of_interactive=run_id in downstream)
 
-    def cacheable(self, run_id: RunId) -> bool:
+    def has_key(self, run_id: RunId) -> bool:
         """Say whether a run has a cache key and an entry.
 
         Args:
@@ -282,7 +282,7 @@ class Planner:
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
         rerun = rerun_for(self.args, spec)
-        prep = self.prepare(run_id, results) if self.cacheable(run_id) else None
+        prep = self.prepare(run_id, results) if self.has_key(run_id) else None
         outputs = self.outputs(run_id)
         found = [p for _, p in outputs.outs] + [p for _, p in outputs.creates]
         read = {location: manifests.read(self.layout, location) for location in found}
@@ -575,7 +575,7 @@ class Planner:
         pending = None if spec.kind == ir.Kind.SOURCE else self._pending(run_id, results)
         if pending is not None:
             return Forecast(decide.action_for(base._replace(pending=pending)))
-        if not self.cacheable(run_id) or base.rerun or not self.workspace.exists:
+        if not self.has_key(run_id) or base.rerun or not self.workspace.exists:
             return Forecast(decide.action_for(base))
         prep = self.prepare(run_id, results)
         outputs = self.outputs(run_id)
@@ -801,12 +801,7 @@ class Planner:
             applies, it waits for something other than the sources in `results`, or no entry exists.
         """
         spec = self.zestfiles.specs[self.graph.runs[run_id].task]
-        if (
-            not self.workspace.exists
-            or not self.cacheable(run_id)
-            or spec.outputs.modifies
-            or rerun_for(self.args, spec)
-        ):
+        if not self.workspace.exists or not self.has_key(run_id) or spec.outputs.modifies or rerun_for(self.args, spec):
             return None
         for edge in self.graph.edges.get(run_id, ()):
             if edge.node is not None or any(

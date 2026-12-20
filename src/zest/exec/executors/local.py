@@ -127,6 +127,14 @@ class LocalExecutor:
             # that with another errno. The caller finds out from the worker's exit.
             return False
 
+    @property
+    def settled(self) -> bool:
+        """Whether every interactive job was seen to end and none was cancelled, so the run directory can go.
+
+        Workers keep nothing in the run directory, so only interactive jobs count (see `FarmExecutor.settled`).
+        """
+        return self._interactive.settled
+
     def start(self, item: WorkItem, amounts: Mapping[str, int]) -> Handle:
         """Send an item to an idle worker, starting a worker when none is idle.
 

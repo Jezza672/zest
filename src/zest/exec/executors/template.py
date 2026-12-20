@@ -93,6 +93,7 @@ class TemplateExecutor(FarmExecutor):
         template, interactive = self.submit, False
         if handle.item.interactive and self.interactive is not None:
             template, interactive = self.interactive, True
+            handle.terminal = True
         try:
             line = render(template, list(handle.job.command), amounts)
         except UsageError as e:

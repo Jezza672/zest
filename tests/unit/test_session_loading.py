@@ -109,6 +109,8 @@ def executors(monkeypatch):
     stops = []
 
     class Executor:
+        settled = True
+
         def __init__(self, *args):
             pass
 
