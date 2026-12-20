@@ -22,7 +22,14 @@ if TYPE_CHECKING:
 
 
 def run(words: list[str]) -> int:
-    """Print the candidates for `words` and return the exit status (always 0)."""
+    """Print the completion candidates, one per line, with any description after a tab.
+
+    Args:
+        words: The command line after `zest`, the last word being the one under the cursor.
+
+    Returns:
+        The exit status, which is always 0.
+    """
     try:
         found = candidates(words, os.getcwd())
     except Exception:  # noqa: BLE001 -- completion doesn't show errors to the shell
@@ -40,12 +47,18 @@ def run(words: list[str]) -> int:
 
 
 def candidates(words: list[str], cwd: str) -> list[tuple[str, str, str]]:
-    """The completions of the last of `words` as (word, kind, description) with kind one of `flag`, `task`,
-    `parameter` and `value`.
+    """Find the completions of the word under the cursor.
 
     A word that starts with `-` completes to flags, `key=text` to the choices of the parameter `key` (or
     to files, for a `Path` parameter), and any other word to task names and, for the tasks already
     named, parameter names.
+
+    Args:
+        words: The command line after `zest`, the last word being the one under the cursor.
+        cwd: The directory `zest` was started in.
+
+    Returns:
+        (word, kind, description) tuples, with kind one of `flag`, `task`, `parameter` and `value`.
     """
     current = words[-1] if words else ""
     before = words[:-1]
@@ -85,13 +98,26 @@ class _Named:
     __slots__ = ("completable", "name")
 
     def __init__(self, name: str, completable: list[Completable]) -> None:
+        """Record a named task.
+
+        Args:
+            name: The task's name.
+            completable: The parameters of the task that the command line can set.
+        """
         self.name = name
         self.completable = completable
 
 
 def _load(before: list[str], cwd: str) -> tuple[Args, Zestfiles] | None:
-    """The command line `before` and the Zestfiles it needs, loaded; None when there is no Zestfile or the
-    command line doesn't parse."""
+    """Parse the words before the cursor and load the Zestfiles they need.
+
+    Args:
+        before: The words before the one under the cursor.
+        cwd: The directory `zest` was started in, which a `-C` flag is relative to.
+
+    Returns:
+        The parsed words and the loaded Zestfiles; None when there is no Zestfile or the words don't parse.
+    """
     # Flag completion needs no project, so it returns before the session is imported (J43).
     from zest.session import loading
 
@@ -111,8 +137,17 @@ def _load(before: list[str], cwd: str) -> tuple[Args, Zestfiles] | None:
 
 
 def _named(zestfiles: Zestfiles, tasks: list[tuple[str | None, str]]) -> list[_Named]:
-    """The tasks already named on the command line and everything they depend on, with their settable
-    parameters."""
+    """Find the tasks already named on the command line and everything they depend on, with their settable parameters.
+
+    A task that can't be found is left out.
+
+    Args:
+        zestfiles: The loaded Zestfiles.
+        tasks: The tasks named, as (path or None, task name).
+
+    Returns:
+        One entry for each task in the dependency closure of the named tasks.
+    """
     # Imported here so that flag completion doesn't load the Zestfile frontend (J43).
     from zest.frontend import values
     from zest.session import graphing
@@ -136,6 +171,14 @@ def _named(zestfiles: Zestfiles, tasks: list[tuple[str | None, str]]) -> list[_N
 
 
 def _parameters(named: list[_Named]) -> list[tuple[str, str]]:
+    """List the parameters the named tasks take, each once, with its shown type or choices.
+
+    Args:
+        named: The tasks already named.
+
+    Returns:
+        (name, shown type or choices) pairs, in the order the parameters were first seen.
+    """
     seen: dict[str, str] = {}
     for task in named:
         for item in task.completable:
@@ -144,6 +187,16 @@ def _parameters(named: list[_Named]) -> list[tuple[str, str]]:
 
 
 def _values(named: list[_Named], key: str, partial: str) -> list[tuple[str, str, str]]:
+    """Complete the value of a parameter: its choices, or files for a `Path`.
+
+    Args:
+        named: The tasks already named.
+        key: The parameter's name, possibly prefixed by a task name.
+        partial: The text typed after `=`.
+
+    Returns:
+        (`key=value`, "value", "") tuples without duplicates.
+    """
     prefix, dot, name = key.rpartition(".")
     found: list[tuple[str, str, str]] = []
     for task in named:
@@ -160,7 +213,16 @@ def _values(named: list[_Named], key: str, partial: str) -> list[tuple[str, str,
 
 
 def _files(partial: str) -> list[str]:
-    """Files and directories that start with `partial`, as typed: relative to the current directory."""
+    """List the files and directories that start with the typed text, written as it was typed.
+
+    Names that start with `.` are listed only when the typed name starts with one.
+
+    Args:
+        partial: The text typed after `=`, relative to the current directory.
+
+    Returns:
+        The paths, with a trailing `/` on each directory; empty when the directory can't be read.
+    """
     directory, _, stem = partial.rpartition("/")
     base = directory + "/" if directory or partial.startswith("/") else ""
     try:

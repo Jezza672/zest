@@ -1,5 +1,6 @@
-"""Running a graph on the local executor: evaluating sources while the graph is built (lifecycle step 6) and
-executing it (step 8) (wiki Architecture §1, *Lifecycle of an invocation*).
+"""Runs a graph on the local executor: evaluates sources while the graph is built, then executes it.
+
+See wiki Architecture §1, *Lifecycle of an invocation*.
 
 `Runner` gives the scheduler a planner, graph growth and an event sink for the graph it runs, and keeps the
 results of the sources it evaluated, for the scheduler to take as done.
@@ -49,8 +50,9 @@ class Runner:
         self._pickles = Pickles(zestfiles.project.cwd)
 
     def sweep(self, expander: Expander, waiting: Awaiting, typed: Mapping[str, str], evaluation: Evaluation) -> bool:
-        """Evaluate the source a task sweeps one of its own parameters over, and give its values to the
-        expander.
+        """Evaluate the source a task sweeps one of its own parameters over.
+
+        Gives its values to the expander.
 
         Without `--keep-going` nothing goes on after a failure. With it, a sweep that has no values can't be
         expanded either, so the invocation ends.
@@ -101,8 +103,9 @@ class Runner:
     def evaluate(
         self, expander: Expander, graph: Graph, typed: Mapping[str, str], evaluation: Evaluation, growth: Growth
     ) -> None:
-        """Evaluate every source that needs no task, on local workers, and expand the fan-outs that wait for
-        them, until nothing more can be evaluated now.
+        """Evaluate every source that needs no task, on local workers.
+
+        Expands the fan-outs that wait for them, until nothing more can be evaluated.
 
         A source that needs a task is left to the scheduler, as the task has to run first. The finished runs
         are kept in `evaluation`, for the scheduler to take as done. A source that fails, or whose result can't
@@ -174,8 +177,9 @@ class Runner:
             planner.refuse_unusable()
 
     def execute(self, built: Built) -> int:
-        """Run every run of a checked graph that hasn't been evaluated already, and show the results of the
-        sources the command line named.
+        """Run every run of a checked graph that hasn't been evaluated already.
+
+        Shows the results of the sources the command line named.
 
         Args:
             built: The checked graph.
@@ -211,7 +215,7 @@ class Runner:
         return RunFailed.exit_code if self.outcome.failed else 0
 
     def _parts(self, graph: Graph, typed: Mapping[str, str]) -> tuple[Planner, RunEvents]:
-        """The planner and the event sink for one run of the scheduler over `graph`.
+        """Make the planner and the event sink for one run of the scheduler over `graph`.
 
         Args:
             graph: The graph the scheduler runs.
@@ -235,8 +239,9 @@ class Runner:
         keep_going: bool,
         evaluation: Evaluation,
     ) -> None:
-        """Evaluate the source runs `todo`, which need nothing but each other, one worker at a time, and keep
-        the envelopes of the ones that finish, failed or not, in `evaluation`.
+        """Evaluate source runs that need nothing but each other, one worker at a time.
+
+        The envelopes of the ones that finish, failed or not, are kept in `evaluation`.
 
         Args:
             expander: The expander of the graph.
@@ -275,18 +280,22 @@ class Runner:
                 evaluation.unusable.add(run_id)
 
     def _ok(self, evaluation: Evaluation, run_id: RunId) -> bool:
-        """Whether a run finished while sources were evaluated and succeeded.
+        """Say whether a run finished while sources were evaluated and succeeded.
 
         Args:
             evaluation: Where the evaluated results are kept.
             run_id: The run.
+
+        Returns:
+            True when the run has a result and its status is OK.
         """
         found = evaluation.results.get(run_id)
         return found is not None and found.status == protocol.Status.OK
 
     def _show_sources(self, graph: Graph, summary: scheduler.Summary) -> None:
-        """Print the result of each source the command line named: one line for each item of a list or tuple,
-        else the text of the result.
+        """Print the result of each source the command line named.
+
+        That is one line for each item of a list or tuple, else the text of the result.
 
         Args:
             graph: The graph that was run.

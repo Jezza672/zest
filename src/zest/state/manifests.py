@@ -1,5 +1,7 @@
-"""One manifest per output location (wiki Architecture §6, J25): the run that wrote it, a fresh identity and the
-stat and digest of each file Zest put there.
+"""The manifest of each output location (wiki Architecture §6, J25).
+
+A manifest holds the run that wrote the location, a fresh identity and the stat and digest of each file Zest
+put there.
 
 A file is unchanged when its size, modification time and permissions are the recorded ones and so is its change
 time. A change time also moves when only metadata does (an extended attribute, a hard link), so where it alone
@@ -34,44 +36,72 @@ class ManifestState(StrEnum):
 
 
 class FileStat(NamedTuple):
-    """What the manifest holds for one path below a location: its kind, size, modification time in
-    nanoseconds, permission bits, and for a symbolic link the text it holds. A file also has its change time, the
-    hex of its content digest (`""` when it isn't known) and whether it is a `local=` output, which no entry
-    holds a copy of."""
+    """What the manifest holds for one path below a location."""
 
     kind: FileKind
+    """Whether it is a file, a link or a directory."""
     size: int
+    """The size in bytes."""
     mtime_ns: int
+    """The modification time in nanoseconds."""
     mode: int
+    """The permission bits."""
     target: str = ""
+    """For a symbolic link, the text it holds."""
     ctime_ns: int = 0
+    """For a file, its change time in nanoseconds."""
     digest: str = ""
+    """For a file, the hex of its content digest; empty when it isn't known."""
     local: bool = False
+    """For a file, whether it is a `local=` output, which no entry holds a copy of."""
 
 
 class Manifest(NamedTuple):
-    """The record of one output location. `identity` is new on every write. `entry` names the cache entry the
-    location holds, None when the run stored none. `values` are the (name, tag, text) triples behind the
-    location's hash, `tag` being the kind of value, which tells `"1"` from `1`, and `files` maps each path below
-    the location (`""` for a location that is itself a file) to its stat."""
+    """The record of one output location."""
 
     identity: str
+    """A new value on every write."""
     state: ManifestState
+    """Whether the run that writes the location has finished."""
     run: str
+    """The run that wrote the location."""
     entry: str | None
+    """The cache entry the location holds; None when the run stored none."""
     values: tuple[tuple[str, str, str], ...]
+    """The (name, tag, text) triples behind the location's hash.
+
+    The tag is the kind of value, which tells `"1"` from `1`.
+    """
     files: dict[str, FileStat]
+    """The stat of each path below the location; the path is empty for a location that is itself a file."""
 
 
 def path_of(layout: Layout, location: str) -> str:
-    """Where the manifest of `location`, an absolute path, is kept."""
+    """Find where the manifest of an output location is kept.
+
+    Args:
+        layout: The project's `.zest/`.
+        location: The location's absolute path.
+
+    Returns:
+        The path under `state/outputs/`, named by a hash of the normalised location.
+    """
     name = hashlib.sha256(os.fsencode(os.path.normpath(location))).hexdigest()[:32]
     return layout.sub("state", "outputs", name)
 
 
 def scan(location: str) -> dict[str, FileStat]:
-    """The stat of everything in `location`, by path relative to it. A location that is a file or a link has
-    the one path `""`; one that doesn't exist has none. Links aren't followed."""
+    """Read the stat of everything in an output location, by path relative to it.
+
+    A location that is a file or a link has the one path `""`; one that doesn't exist has none. Links aren't
+    followed.
+
+    Args:
+        location: The location's absolute path.
+
+    Returns:
+        The stat of each path, keyed by its path relative to the location.
+    """
     found: dict[str, FileStat] = {}
     try:
         top = os.lstat(location)
@@ -95,6 +125,15 @@ def scan(location: str) -> dict[str, FileStat]:
 
 
 def stat_of(path: str, info: os.stat_result) -> FileStat:
+    """Make the manifest's record of a path from its stat.
+
+    Args:
+        path: The path, which is read for the text of a link.
+        info: The path's `os.lstat` result.
+
+    Returns:
+        The record. A file's digest is left empty.
+    """
     if stat.S_ISLNK(info.st_mode):
         return FileStat(FileKind.LINK, 0, info.st_mtime_ns, 0, os.readlink(path))
     if stat.S_ISDIR(info.st_mode):
@@ -105,14 +144,14 @@ def stat_of(path: str, info: os.stat_result) -> FileStat:
 
 
 def read(layout: Layout, location: str) -> Manifest | None:
-    """The manifest of `location`.
+    """Read the manifest of an output location.
 
     Args:
-        layout: The `.zest/` directory.
-        location: The output location, an absolute path.
+        layout: The project's `.zest/`.
+        location: The location's absolute path.
 
     Returns:
-        The manifest, or None when there is none, or its bytes don't parse or are of another format.
+        The manifest; None when it has none, its bytes don't parse or it is of another format.
     """
     raw = records.read_json(path_of(layout, location), FORMAT)
     if raw is None:
@@ -128,6 +167,16 @@ def read(layout: Layout, location: str) -> Manifest | None:
 
 
 def _write(layout: Layout, location: str, manifest: Manifest) -> Manifest:
+    """Write the manifest of an output location, replacing the one there.
+
+    Args:
+        layout: The project's `.zest/`.
+        location: The location's absolute path.
+        manifest: What to write.
+
+    Returns:
+        `manifest`.
+    """
     raw = {
         "format": FORMAT,
         "location": os.path.normpath(location),
@@ -145,8 +194,17 @@ def _write(layout: Layout, location: str, manifest: Manifest) -> Manifest:
 
 
 def begin(layout: Layout, location: str, run: str, values: tuple[tuple[str, str, str], ...] = ()) -> Manifest:
-    """Replace the manifest of `location` with one that says it is being written by `run`, under a new
-    identity."""
+    """Replace the manifest of an output location with one that says it is being written, under a new identity.
+
+    Args:
+        layout: The project's `.zest/`.
+        location: The location's absolute path.
+        run: The run that writes it.
+        values: The (name, tag, text) triples behind the location's hash.
+
+    Returns:
+        The manifest that was written.
+    """
     return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.BEING_WRITTEN, run, None, values, {}))
 
 
@@ -161,15 +219,26 @@ def finish(
     known: Mapping[str, tuple[hashing.StatKey, bytes]] | None = None,
     local: Sequence[str] = (),
 ) -> Manifest:
-    """Replace the manifest of `location` with one that lists what is there now, under a new identity.
+    """Replace the manifest of an output location with one that lists what is there now, under a new identity.
 
-    With `before`, a `scan` of the location from before the run, only the paths that are new or whose stat
-    differs from it are listed, and so are the paths `old` accounts for: what the run wrote, and what an earlier
-    run wrote that is still as it left it, when the location held files of someone else's.
+    With `before`, only the paths that are new or whose stat differs from it are listed, and so are the paths
+    `old` accounts for: what the run wrote, and what an earlier run wrote that is still as it left it, when the
+    location held files of someone else's.
 
-    `known` holds digests that are already computed, by absolute path, each with the stat the file had when it was
-    hashed. A file that isn't in it, or whose stat differs, is read. `local` are the `@cached(local=...)`
-    patterns of the run.
+    Args:
+        layout: The project's `.zest/`.
+        location: The location's absolute path.
+        run: The run that wrote it.
+        values: The (name, tag, text) triples behind the location's hash.
+        entry: The cache entry the location holds; None when the run stored none.
+        before: A `scan` of the location from before the run.
+        old: The manifest the location had before the run.
+        known: Digests that are already computed, by absolute path, each with the stat the file had when it was
+            hashed. A file that isn't in it, or whose stat differs, is read.
+        local: The `@cached(local=...)` patterns of the run.
+
+    Returns:
+        The manifest that was written.
     """
     files: dict[str, FileStat] = {}
     for rel, info in scan(location).items():
@@ -199,15 +268,46 @@ def record(
     entry: str | None,
     files: dict[str, FileStat],
 ) -> Manifest:
-    """Replace the manifest of `location` with a complete one that lists `files`, under a new identity."""
+    """Replace the manifest of an output location with a complete one that lists given files, under a new identity.
+
+    Args:
+        layout: The project's `.zest/`.
+        location: The location's absolute path.
+        run: The run that wrote it.
+        values: The (name, tag, text) triples behind the location's hash.
+        entry: The cache entry the location holds; None when the run stored none.
+        files: The stat of each path below the location.
+
+    Returns:
+        The manifest that was written.
+    """
     return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.WRITTEN, run, entry, values, files))
 
 
 def _below(location: str, rel: str) -> str:
+    """Join a location and a path relative to it.
+
+    Args:
+        location: The location's absolute path.
+        rel: The path relative to it; empty for the location itself.
+
+    Returns:
+        The absolute path.
+    """
     return os.path.join(location, rel) if rel else location
 
 
 def _digest(path: str, info: FileStat, known: Mapping[str, tuple[hashing.StatKey, bytes]] | None) -> str:
+    """Find the hex digest of a file, taking it from `known` when the stat there matches, else reading the file.
+
+    Args:
+        path: The file.
+        info: The file's stat now.
+        known: Digests already computed, each with the stat the file had when it was hashed.
+
+    Returns:
+        The digest in hex; empty when the file can't be read.
+    """
     found = (known or {}).get(path)
     if found is not None:
         (size, mtime_ns, ctime_ns, *_), digest = found
@@ -220,7 +320,18 @@ def _digest(path: str, info: FileStat, known: Mapping[str, tuple[hashing.StatKey
 
 
 def same(then: FileStat, path: str, now: FileStat) -> bool:
-    """Whether the file, link or directory at `path`, whose stat is `now`, is the one `then` records."""
+    """Say whether a file, link or directory is the one a manifest records.
+
+    Args:
+        then: The manifest's record.
+        path: The path.
+        now: The path's stat now.
+
+    Returns:
+        True when the kind, size, modification time, mode and link target match. For a file whose change time
+        differs, the digest decides, so a file that is read and found to match is still the same. False when that
+        file can't be read.
+    """
     if (then.kind, then.size, then.mtime_ns, then.mode, then.target) != now[:5]:
         return False
     if now.kind != FileKind.FILE or then.ctime_ns == now.ctime_ns:
@@ -232,7 +343,15 @@ def same(then: FileStat, path: str, now: FileStat) -> bool:
 
 
 def matches(location: str, manifest: Manifest) -> bool:
-    """Whether `location` holds exactly what `manifest` lists, unchanged."""
+    """Say whether an output location holds exactly what its manifest lists, unchanged.
+
+    Args:
+        location: The location's absolute path.
+        manifest: The location's manifest.
+
+    Returns:
+        True when the location has the same paths as the manifest and each is unchanged.
+    """
     found = scan(location)
     return found.keys() == manifest.files.keys() and all(
         same(manifest.files[rel], _below(location, rel), now) for rel, now in found.items()
@@ -240,7 +359,15 @@ def matches(location: str, manifest: Manifest) -> bool:
 
 
 def still_there(location: str, manifest: Manifest | None) -> dict[str, FileStat]:
-    """The paths `manifest` accounts for that are in `location` now, unchanged, as it records them."""
+    """Find the paths a manifest accounts for that are in an output location now, unchanged, as it records them.
+
+    Args:
+        location: The location's absolute path.
+        manifest: The location's manifest; None when it has none.
+
+    Returns:
+        The manifest's record of each such path.
+    """
     if manifest is None:
         return {}
     return {
@@ -251,11 +378,17 @@ def still_there(location: str, manifest: Manifest | None) -> dict[str, FileStat]
 
 
 def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...]) -> bool:
-    """Whether `manifest` was written for other values than `values`, the (name, tag, text) triples behind the
-    same location, so that two sets of values share the location's hash.
+    """Say whether a manifest was written for other values, so that two sets of values share the location's hash.
 
     Values are compared by name, tag and text, so `"1"` and `1` differ, and in any order. A location with no
     manifest, or one that records no values, doesn't clash.
+
+    Args:
+        manifest: The location's manifest; None when it has none.
+        values: The (name, tag, text) triples behind the same location for the run being planned.
+
+    Returns:
+        True when the manifest records values and they differ from `values`.
     """
     if manifest is None or not manifest.values:
         return False
@@ -263,8 +396,7 @@ def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...])
 
 
 def recorded_as(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> FileStat | None:
-    """The stat `manifest` records for the path `rel` below its location, when it shows that Zest wrote the path
-    and that it is unchanged.
+    """Find the stat a manifest records for a path, when it shows that Zest wrote the path and that it is unchanged.
 
     Args:
         manifest: The location's manifest, None when it has none.
@@ -284,13 +416,35 @@ def recorded_as(manifest: Manifest | None, rel: str, path: str, now: FileStat) -
 
 
 def accounts_for(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:
-    """Whether `manifest` shows that Zest wrote the path `rel` below its location, which is at `path` with the stat
-    `now`, and that it is unchanged: the manifest is complete and records it as it is."""
+    """Say whether a manifest shows that Zest wrote a path and that it is unchanged.
+
+    That holds when the manifest is complete and records the path as it is.
+
+    Args:
+        manifest: The location's manifest; None when it has none.
+        rel: The path relative to the location.
+        path: The path's absolute path.
+        now: The path's stat now.
+
+    Returns:
+        True when the manifest is complete, records the path with the same kind and the path is unchanged.
+    """
     return recorded_as(manifest, rel, path, now) is not None
 
 
 def has_copy(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:
-    """Whether Zest wrote the path, it is unchanged and it isn't a `local=` output, so that removing it loses
-    nothing Zest can't give back."""
+    """Say whether Zest wrote a path, it is unchanged and it isn't a `local=` output.
+
+    Removing such a path loses nothing Zest can't give back.
+
+    Args:
+        manifest: The location's manifest; None when it has none.
+        rel: The path relative to the location.
+        path: The path's absolute path.
+        now: The path's stat now.
+
+    Returns:
+        True when the manifest accounts for the path and the path isn't a `local=` output.
+    """
     recorded = recorded_as(manifest, rel, path, now)
     return recorded is not None and not recorded.local

@@ -1,5 +1,6 @@
-"""Lifecycle steps 2 and 3: finding the Zestfiles and loading them (wiki Architecture §1, *Lifecycle of an
-invocation*).
+"""Finds the project and its Zestfiles and loads them.
+
+See wiki Architecture §1, *Lifecycle of an invocation*.
 
 `locate_project` returns the `Project` a command works in, and `load` returns the `Zestfiles` of that project: their
 task specs, and the callbacks that convert values and call `each` functions. Nothing here touches `.zest/`, so
@@ -106,17 +107,17 @@ class Zestfiles:
         spec's name, which is the spec's `id` except for an alias made with `bind`."""
 
     def nearest_loaded(self) -> LoadedZestfile | None:
-        """The loaded nearest Zestfile, or None when the project has none and every task is given with a path."""
+        """Find the loaded nearest Zestfile; None when the project has none and every task is given with a path."""
         zestfile = self.project.zestfile
         return self.files[zestfile] if zestfile else None
 
     def default_specs(self) -> dict[str, TaskSpec]:
-        """The tasks the nearest Zestfile names, by name; empty when the project has no nearest Zestfile."""
+        """List the tasks the nearest Zestfile names, by name; empty when the project has no nearest Zestfile."""
         zestfile = self.project.zestfile
         return self.public[zestfile] if zestfile else {}
 
     def specs_for(self, tasks: list[tuple[str | None, str]]) -> list[TaskSpec]:
-        """The specs of tasks as they were typed.
+        """Find the specs of tasks as they were typed.
 
         Args:
             tasks: Each task as (Zestfile path or None, name).
@@ -130,7 +131,7 @@ class Zestfiles:
         return [self._resolve(path, name) for path, name in tasks]
 
     def wanted(self, tasks: list[tuple[str | None, str]]) -> list[tuple[str, TaskSpec]]:
-        """The requested tasks, each once, with the name as it was typed.
+        """Find the requested tasks, each once, with the name as it was typed.
 
         Args:
             tasks: The tasks the command line names, as (Zestfile path or None, name).
@@ -148,10 +149,14 @@ class Zestfiles:
         return found
 
     def typed_name(self, spec: TaskSpec) -> str:
-        """How to name a task on the command line: by name in the nearest Zestfile, else with its directory.
+        """Name a task the way it is typed on the command line.
 
         Args:
             spec: The task.
+
+        Returns:
+            Its name when it is in the nearest Zestfile, otherwise `<directory>:<name>` with the directory relative to
+            the working directory.
         """
         if spec.locator.zestfile == self.project.zestfile:
             return spec.name
@@ -159,11 +164,14 @@ class Zestfiles:
         return f"{directory}:{spec.name}"
 
     def _resolve(self, path: str | None, name: str) -> TaskSpec:
-        """The spec of one task as typed.
+        """Find the spec of one task as typed.
 
         Args:
             path: The directory before the colon, None when the task is named without one.
             name: The task's name.
+
+        Returns:
+            The task's spec.
 
         Raises:
             UsageError: Its Zestfile has no such task.
@@ -208,8 +216,10 @@ def load(project: Project, args: CommandLine) -> Zestfiles:
 
 
 def _separate_names(linked: dict[str, TaskSpec], cwd: str) -> dict[str, TaskSpec]:
-    """Tell apart two sources that no name reaches and that would be shown alike, such as
-    `source('config.toml')` of two Zestfiles, by the path of the Zestfile that owns them.
+    """Tell apart two sources that no name reaches and that would be shown alike.
+
+    An example is `source('config.toml')` in two Zestfiles. The path of the Zestfile that owns each tells them
+    apart.
 
     Args:
         linked: The specs that links reach without a public name, by key.
@@ -237,7 +247,15 @@ def _separate_names(linked: dict[str, TaskSpec], cwd: str) -> dict[str, TaskSpec
 
 
 def _unknown_task(name: str, specs: dict[str, TaskSpec]) -> str:
-    """The error text for a task name that its Zestfile doesn't define, with a close match when there is one."""
+    """Word the error for a task name that its Zestfile doesn't define.
+
+    Args:
+        name: The name the user gave.
+        specs: The tasks the Zestfile defines, by name.
+
+    Returns:
+        The message. It names the closest task when there is one, and otherwise says to run `zest` to list the tasks.
+    """
     text = f"unknown task `{name}`"
     close = difflib.get_close_matches(name, list(specs), n=1)
     if close:

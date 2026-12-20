@@ -32,11 +32,17 @@ packages = ["src/zest"]
 [tool.ruff]
 line-length = 120
 
+[tool.ruff.format]
+exclude = ["*.md"]
+
 [tool.ruff.lint]
-extend-select = ["ANN"]
+extend-select = ["ANN", "D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["ANN"]
+"tests/**" = ["ANN", "D"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

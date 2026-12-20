@@ -51,10 +51,19 @@ def lookup_entry(layout: Layout, task_id: str, task: str, key: str, values: entr
 
 
 def location_state(layout: Layout, location: str, entry: str | None, check_files: bool) -> LocationState:
-    """How `location` stands against the entry named `entry`.
+    """Say how an output location stands against an entry.
 
     With `check_files`, every file is compared with the manifest by its stat, and an extra file makes the
     location `OTHER`. Without it the manifest alone decides.
+
+    Args:
+        layout: The project's `.zest/`.
+        location: The output location's absolute path.
+        entry: The entry's name; None when there is no entry.
+        check_files: Compare the files with the manifest.
+
+    Returns:
+        The state of the location.
     """
     return state_against(location, manifests.read(layout, location), entry, check_files)
 
@@ -62,7 +71,19 @@ def location_state(layout: Layout, location: str, entry: str | None, check_files
 def state_against(
     location: str, manifest: manifests.Manifest | None, entry: str | None, check_files: bool
 ) -> LocationState:
-    """`location_state` for a location whose manifest has been read already: `manifest`, None when it has none."""
+    """Say how an output location stands against an entry, for a location whose manifest has been read already.
+
+    Args:
+        location: The output location's absolute path.
+        manifest: The location's manifest; None when it has none.
+        entry: The entry's name; None when there is no entry.
+        check_files: Compare the files with the manifest.
+
+    Returns:
+        `MISSING` when there is no manifest and nothing at the location; `OTHER` when there is no manifest but
+        something is there, when the manifest names another entry, or when `check_files` finds the files differ;
+        `BEING_WRITTEN` when the manifest says a run is writing the location; otherwise `HOLDS`.
+    """
     if manifest is None:
         return LocationState.OTHER if os.path.lexists(location) else LocationState.MISSING
     if manifest.state == manifests.ManifestState.BEING_WRITTEN:
@@ -81,8 +102,19 @@ def location_states(
     check_files: bool,
     read: Mapping[str, manifests.Manifest | None] | None = None,
 ) -> tuple[LocationState, ...]:
-    """`location_state` for each of `locations`. A location in `read` isn't read again: the mapping holds its
-    manifest, None when it has none."""
+    """Say how each of some output locations stands against an entry.
+
+    Args:
+        layout: The project's `.zest/`.
+        locations: The locations' absolute paths.
+        entry: The entry's name; None when there is no entry.
+        check_files: Compare the files with the manifests.
+        read: The manifests already read, by location, with None for a location that has none. These aren't read
+            again.
+
+    Returns:
+        One state for each location, in order.
+    """
     known = read or {}
     return tuple(
         state_against(loc, known[loc], entry, check_files)

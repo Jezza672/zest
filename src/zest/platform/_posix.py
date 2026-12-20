@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 
 
 def start_in_group() -> dict:
-    """Keyword arguments for `subprocess.Popen` that make the child lead its own session and group."""
+    """Make the keyword arguments for `subprocess.Popen` that make the child lead its own session and group."""
     return {"start_new_session": True}
 
 
@@ -17,6 +17,9 @@ def reap(pid: int) -> None:
 
     Not for the pid of a `subprocess.Popen`: collecting it here would take its exit status away from the
     Popen object.
+
+    Args:
+        pid: The process id. A negative number names a process group.
     """
     try:
         os.waitpid(pid, os.WNOHANG)
@@ -25,7 +28,16 @@ def reap(pid: int) -> None:
 
 
 def is_alive(pid: int) -> bool:
-    """Whether `pid` is running. An exited child of ours is collected first, as `reap` does."""
+    """Say whether a process is running.
+
+    An exited child of ours is collected first, as `reap` does.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        True when the process exists, including one that this user may not signal.
+    """
     reap(pid)
     try:
         os.kill(pid, 0)
@@ -37,7 +49,15 @@ def is_alive(pid: int) -> bool:
 
 
 def wait_stopped(pids: Iterable[int], timeout: float) -> list[int]:
-    """Wait until none of `pids` is alive or `timeout` passes. Returns the ones still alive."""
+    """Wait until none of some processes is alive, or the time runs out.
+
+    Args:
+        pids: The process ids.
+        timeout: The longest time to wait, in seconds.
+
+    Returns:
+        The ids of the processes still alive.
+    """
     deadline = time.monotonic() + timeout
     alive = [p for p in pids if is_alive(p)]
     while alive and time.monotonic() < deadline:
@@ -47,6 +67,13 @@ def wait_stopped(pids: Iterable[int], timeout: float) -> list[int]:
 
 
 def _signal(pid: int, sig: int, group: bool) -> None:
+    """Send a signal to a process or a process group, ignoring one that is gone or isn't ours.
+
+    Args:
+        pid: The process id, or the process group id when `group` is set.
+        sig: The signal number.
+        group: Send the signal to the process group.
+    """
     try:
         if group:
             os.killpg(pid, sig)
@@ -59,15 +86,22 @@ def _signal(pid: int, sig: int, group: bool) -> None:
 def stop_tree(
     pid: int, descendants: Callable[[int], Iterable[int]], grace: float = 3.0, proc: subprocess.Popen | None = None
 ) -> None:
-    """Stop `pid`, the process group it leads and every descendant `descendants(pid)` finds.
+    """Stop a process, the process group it leads and its descendants.
 
-    Sends SIGTERM, waits `grace` seconds, then SIGKILL. When `proc` is the Popen object of `pid`, it is the
-    one that collects the process, and nothing is sent to `pid` or its group once it has been collected,
-    because the number may belong to another process by then.
+    Sends SIGTERM, waits, then SIGKILL. When `proc` is the Popen object of `pid`, it is the one that collects
+    the process, and nothing is sent to `pid` or its group once it has been collected, because the number may
+    belong to another process by then.
+
+    Args:
+        pid: The process to stop.
+        descendants: Finds the processes below a process id.
+        grace: Seconds to wait after SIGTERM before SIGKILL.
+        proc: The Popen object of `pid`, when the caller has one.
     """
     root_gone = False
 
     def root_alive() -> bool:
+        """Say whether `pid` is still running, remembering once it isn't."""
         nonlocal root_gone
         if not root_gone:
             root_gone = proc.poll() is not None if proc is not None else not is_alive(pid)
@@ -98,6 +132,10 @@ def stop_group(pgid: int, grace: float = 3.0) -> None:
     For the group of a worker that has ended. The group number stays assigned to the group while any member
     exists, so signalling it reaches only the worker's leftovers. Nothing is sent once the group has no
     members, and never to the caller's own group. Members that are children of this process are collected.
+
+    Args:
+        pgid: The process group id.
+        grace: Seconds to wait after SIGTERM before SIGKILL.
     """
     if pgid <= 1 or pgid == os.getpgrp():
         return

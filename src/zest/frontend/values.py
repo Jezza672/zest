@@ -53,6 +53,16 @@ class Definition:
     )
 
     def __init__(self, decl: ParameterDecl, owner: str, directory: str) -> None:
+        """Read a `@parameter` function's argument, default and types.
+
+        Args:
+            decl: The declaration of the `@parameter`.
+            owner: The key of the Zestfile that declares it.
+            directory: The Zestfile's directory, where its functions run.
+
+        Raises:
+            UsageError: The function doesn't take exactly one argument.
+        """
         found = types.read_parameters(decl.fn)
         if len(found) != 1 or found[0].kind == types.ParameterKind.VARARGS:
             raise UsageError(
@@ -77,13 +87,22 @@ class Definition:
 
     @property
     def ref(self) -> str:
+        """The identifier that stands for the parameter in cache keys."""
         return f"param:{self.owner}::{self.decl.name}"
 
     def describe(self) -> str:
-        """The argument's type and the returned type, for comparing two definitions."""
+        """Describe the argument's type and the returned type, for comparing two definitions."""
         return f"{self.converter.ref} -> {self.returns or 'unannotated'}"
 
     def choices(self) -> list[str] | None:
+        """Find the valid spellings of the argument.
+
+        Returns:
+            The choices the `choices=` function gives, or the type's own; None when the type has no fixed set.
+
+        Raises:
+            UsageError: The `choices=` function fails or doesn't return an iterable.
+        """
         if self.decl.choices is not None:
             return callbacks.call_choices(self.decl.choices, self.directory, self.decl.name)
         return self.converter.choices()
@@ -105,13 +124,32 @@ def definition_of(loaded: LoadedZestfile, decl: ParameterDecl) -> Definition:
 
 
 def definition(loaded: LoadedZestfile, name: str) -> Definition | None:
-    """The `@parameter` of this Zestfile called `name`, or None."""
+    """Find a `@parameter` of a Zestfile, reading it the first time.
+
+    Args:
+        loaded: The Zestfile.
+        name: The `@parameter` function's name.
+
+    Returns:
+        The definition; None when the Zestfile has no such `@parameter`.
+
+    Raises:
+        UsageError: The function doesn't take exactly one argument.
+    """
     decl = loaded.parameters.get(name)
     return None if decl is None else definition_of(loaded, decl)
 
 
 def absolute(value: Any, directory: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-    """`value` with every relative `Path` in it taken against `directory`."""
+    """Take every relative `Path` in a value against a directory.
+
+    Args:
+        value: The value; paths inside lists, tuples, sets and dicts are changed too.
+        directory: The directory relative paths start at.
+
+    Returns:
+        The value with its relative paths made absolute and normalised.
+    """
     if isinstance(value, PurePath):
         return value if value.is_absolute() else type(value)(os.path.normpath(os.path.join(directory, value)))
     if isinstance(value, list):
@@ -126,9 +164,16 @@ def absolute(value: Any, directory: str) -> Any:  # noqa: ANN401 -- a value from
 
 
 def encode_value(value: Any, directory: str) -> Encoded:  # noqa: ANN401 -- a value from a Zestfile
-    """The canonical encoding of a default or bound value, relative paths taken against `directory`.
+    """Encode a default or bound value, with relative paths taken against a directory.
 
     A value with no canonical encoding gets a stand-in that names its type.
+
+    Args:
+        value: The value.
+        directory: The directory relative paths start at.
+
+    Returns:
+        The encoding.
     """
     try:
         return encode(absolute(value, directory))
@@ -140,29 +185,56 @@ class Slot(NamedTuple):
     """One parameter of a task, ready to resolve: its role, converter, definition and default."""
 
     name: str
+    """The parameter's name."""
     role: ir.Role
+    """What the parameter is for: a value, a dependency, an output directory and so on."""
     converter: Converter
+    """Reads command-line text as the parameter's type."""
     shared: Definition | None
     """The `@parameter` that defines it."""
     default: Any
+    """The default value, MISSING when there is none."""
     keyed: bool
+    """Whether the value counts towards the cache key; False for an `Unkeyed` parameter."""
     template: str | None
+    """The text of an `Out` template."""
     fixed: Origin | None
     """Origin.BOUND when `bind` gave the value, Origin.LINKED when the `needs` link that reaches the task did."""
     settable: bool
+    """Whether a command-line value can set the parameter."""
 
 
 def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
-    """The parameters a task takes that its function doesn't declare: the one a `choose` picks a dependency
-    by, and those a function given to `each` asks for."""
+    """List the parameters a task takes that its function doesn't declare.
+
+    These are the one a `choose` picks a dependency by, and those a function given to `each` asks for.
+
+    Args:
+        decl: The task.
+        taken: The names of the parameters the function declares. Each name that is added to the result is added to
+            this set too.
+
+    Returns:
+        One slot for each parameter that is added.
+    """
     found: list[Slot] = []
 
     def add(slot: Slot) -> None:
+        """Add a slot unless its name is taken.
+
+        Args:
+            slot: The slot.
+        """
         if slot.name not in taken:
             taken.add(slot.name)
             found.append(slot)
 
     def sweep(each: EachDecl) -> None:
+        """Add the parameters a function given to `each` asks for.
+
+        Args:
+            each: The `each`. Anything other than a function is ignored.
+        """
         if not hasattr(each.arg, "__code__"):
             return
         declared = {p.name: p for p in types.read_parameters(each.arg)}
@@ -214,13 +286,23 @@ def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
 
 
 def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None) -> list[Slot]:
-    """The parameters of a task with `@parameter` definitions applied and `bind` values fixed.
+    """Work out the parameters of a task, with `@parameter` definitions applied and `bind` values fixed.
 
     A `choose` adds the parameter it picks by, and a function given to `each` adds the parameters it asks for.
     A task or source that no Zestfile owns uses its own type hints, whichever Zestfile's `@parameter`
     definitions are loaded.
 
-    Raises `UsageError` when `bind` names a parameter the task doesn't have.
+    Args:
+        loaded: The Zestfile that owns the task.
+        decl: The task.
+        link_fixed: The values that the `needs` link which reaches the task fixes.
+
+    Returns:
+        One slot for each parameter, the function's own first.
+
+    Raises:
+        UsageError: `bind` or the link names a parameter the task doesn't have, or fixes a value that can't be
+            encoded.
     """
     infos = types.classify(decl.fn)
     fixed_values = {**decl.fixed, **(link_fixed or {})}
@@ -263,12 +345,27 @@ def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] 
 
 
 def type_ref(slot: Slot) -> str:
-    """The IR name of a slot's type."""
+    """Name the type of a slot in the IR.
+
+    Args:
+        slot: The parameter.
+
+    Returns:
+        The `@parameter`'s reference when it has one, otherwise the converter's.
+    """
     return slot.shared.ref if slot.shared is not None else slot.converter.ref
 
 
 def default_encoding(slot: Slot, directory: str) -> Encoded | None:
-    """The encoding of a slot's default, or None when the parameter has none (it's required)."""
+    """Encode the default of a slot.
+
+    Args:
+        slot: The parameter.
+        directory: The directory of the Zestfile that defines it, which relative paths start at.
+
+    Returns:
+        The encoding; None when the parameter has no default (it is required) or takes none, as a dependency does.
+    """
     if slot.role == ir.Role.OUT:
         return None if slot.template is None else encode(slot.template)
     if slot.default is MISSING or slot.role in (ir.Role.NEEDS, ir.Role.SCRATCH, ir.Role.ARGS):
@@ -285,45 +382,58 @@ class Request(NamedTuple):
     """A task to resolve values for."""
 
     spec: ir.TaskSpec
+    """The task's spec."""
     loaded: LoadedZestfile
+    """The Zestfile that owns the task."""
     decl: TaskDecl
+    """The task's declaration."""
     fixed: Mapping[str, Any] | None = None
     """The values the `needs` link that reaches the task fixes."""
 
 
 class Value(NamedTuple):
-    """The value a task receives for one parameter.
-
-    `typed` is what the task gets (`MISSING` for a default with no encoding, which the task takes from its
-    own signature, and for a required value that wasn't given), `encoded` is what the core sees, `raw` is
-    the command-line text it was converted from, and `origin` says where it came from.
-    """
+    """The value a task receives for one parameter."""
 
     name: str
+    """The parameter's name."""
     role: ir.Role
+    """What the parameter is for."""
     typed: Any
+    """What the task gets.
+
+    `MISSING` for a default with no encoding, which the task takes from its own signature, and for a required value
+    that wasn't given.
+    """
     encoded: Encoded | None
+    """What the core sees."""
     raw: str | None
+    """The command-line text it was converted from; None when it didn't come from the command line."""
     origin: Origin
+    """Where the value came from."""
     keyed: bool
+    """Whether the value counts towards the cache key."""
 
 
 class Resolved(NamedTuple):
     """The values of one requested task."""
 
     request: Request
+    """The task that was resolved."""
     values: tuple[Value, ...]
+    """The value of each parameter, in the order of `slots`."""
     args: tuple[Any, ...]
     """The converted arguments after `--`."""
     arg_texts: tuple[str, ...]
+    """The arguments after `--` as they were given."""
     slots: tuple[Slot, ...]
+    """The task's parameters."""
 
     def missing(self) -> list[str]:
-        """The names of required parameters that have no value."""
+        """List the names of required parameters that have no value."""
         return [v.name for v in self.values if v.origin == Origin.REQUIRED]
 
     def assignment(self) -> dict[str, Encoded]:
-        """Every settable value the run receives, by name. Output and dependency slots aren't values."""
+        """List every settable value the run receives, by name. Output and dependency slots aren't values."""
         return {
             v.name: v.encoded
             for v in self.values
@@ -331,7 +441,7 @@ class Resolved(NamedTuple):
         }
 
     def keyed(self) -> list[str]:
-        """The names in the assignment that count towards the output location: all but `Unkeyed` ones."""
+        """List the names in the assignment that count towards the output location: all but `Unkeyed` ones."""
         return [
             v.name
             for v in self.values
@@ -345,12 +455,22 @@ class _Raw(NamedTuple):
     prefix: str | None
     """The task the value is for, when the key has a `task.` prefix."""
     name: str
+    """The parameter's name, without the prefix."""
     text: str
+    """The value as it was written."""
     given: str
     """The key as it was written."""
 
 
 def _split(values: Sequence[tuple[str, str]]) -> list[_Raw]:
+    """Split the `key=value` pairs of the command line into keys and prefixes.
+
+    Args:
+        values: The `(key, text)` pairs.
+
+    Returns:
+        One entry for each pair. A key such as `task.name` is split into the task and the parameter name.
+    """
     raws = []
     for key, text in values:
         prefix, dot, name = key.rpartition(".")
@@ -359,6 +479,15 @@ def _split(values: Sequence[tuple[str, str]]) -> list[_Raw]:
 
 
 def _why_not_settable(slot: Slot, task: str) -> str:
+    """Say why a command-line value can't set a parameter.
+
+    Args:
+        slot: The parameter.
+        task: The task's name.
+
+    Returns:
+        The message.
+    """
     if slot.fixed == Origin.LINKED:
         return f"`{slot.name}` of `{task}` is fixed by the `needs` link that reaches it, so it can't be set from the command line"
     if slot.fixed:
@@ -373,7 +502,16 @@ def _why_not_settable(slot: Slot, task: str) -> str:
 
 
 def _check_names(requests: Sequence[Request], table: Mapping[int, list[Slot]], raws: list[_Raw]) -> None:
-    """Report the first `key=value` that no task in the invocation can take."""
+    """Check that every `key=value` of the command line can reach a parameter.
+
+    Args:
+        requests: The requested tasks.
+        table: The slots of each request, by request index.
+        raws: The command-line values.
+
+    Raises:
+        UsageError: No task takes a value, a prefix names no task, or a parameter can't be set from the command line.
+    """
     for raw in raws:
         if raw.prefix is None:
             chosen = list(range(len(requests)))
@@ -401,6 +539,15 @@ def _check_names(requests: Sequence[Request], table: Mapping[int, list[Slot]], r
 
 
 def _suggest(text: str, choices: list[str]) -> str:
+    """Suggest the spellings closest to some text.
+
+    Args:
+        text: The text that isn't valid.
+        choices: The valid spellings.
+
+    Returns:
+        ` Did you mean ...?` with the closest ones; empty when none is close.
+    """
     close = types.closest(text, choices)
     if close:
         return " Did you mean " + " or ".join(f"`{c}`" for c in close) + "?"
@@ -408,8 +555,24 @@ def _suggest(text: str, choices: list[str]) -> str:
 
 
 def _convert_text(slot: Slot, text: str, base: str, task: str, cache: dict) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-    """Convert `text` for `slot`: check it against the choices, read it with the type, and call the
-    `@parameter` function if there is one."""
+    """Convert command-line text for a slot.
+
+    It checks the text against the choices, reads it with the type, and calls the `@parameter` function if there
+    is one.
+
+    Args:
+        slot: The parameter.
+        text: The text.
+        base: The directory relative paths start at.
+        task: The task's name, for messages.
+        cache: The choice lists and `@parameter` results of the invocation.
+
+    Returns:
+        The typed value, before any `@parameter` function.
+
+    Raises:
+        UsageError: The text isn't a choice, or can't be read as the type.
+    """
     shared = slot.shared
     where = f"`{slot.name}` of `{task}`"
     if shared is not None and shared.decl.choices is not None:
@@ -431,7 +594,20 @@ def _convert_text(slot: Slot, text: str, base: str, task: str, cache: dict) -> A
 
 
 def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:  # noqa: ANN401 -- a value from a Zestfile
-    """The value the task gets and its encoding, from the typed argument or value."""
+    """Turn a typed value into the value the task gets and its encoding.
+
+    Args:
+        slot: The parameter.
+        typed: The value read from the command line or taken from a default.
+        directory: The directory of the Zestfile that defines the task, which relative paths start at.
+        cache: The choice lists and `@parameter` results of the invocation.
+
+    Returns:
+        The value and its encoding.
+
+    Raises:
+        UsageError: The argument can't be encoded or a `@parameter` function fails.
+    """
     typed = absolute(typed, directory)
     shared = slot.shared
     if shared is None:
@@ -447,22 +623,59 @@ def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, E
 
 
 def finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:  # noqa: ANN401 -- a value from a Zestfile
-    """The value a task gets for `typed` and its encoding. Raises `UsageError` when the value can't be encoded
-    or a `@parameter` function fails."""
+    """Find the value a task gets for a typed value, and its encoding.
+
+    Args:
+        slot: The parameter.
+        typed: The value read from the command line or taken from a default.
+        directory: The directory of the Zestfile that defines the task, which relative paths start at.
+        cache: The choice lists and `@parameter` results of the invocation.
+
+    Returns:
+        The value and its encoding.
+
+    Raises:
+        UsageError: The value can't be encoded or a `@parameter` function fails.
+    """
     return _finish(slot, typed, directory, cache)
 
 
 def convert_text(slot: Slot, text: str, cwd: str, task: str, directory: str, cache: dict) -> tuple[Any, Encoded]:
-    """The value a task gets for the command-line `text` of one parameter, and its encoding.
+    """Find the value a task gets for the command-line text of one parameter, and its encoding.
 
-    Relative paths are taken against `cwd`; `directory` is the Zestfile's. `cache` holds the choice lists and
-    `@parameter` results of the invocation. Raises `UsageError` for a text that can't be used.
+    Args:
+        slot: The parameter.
+        text: The command-line text.
+        cwd: The directory `zest` was run from, which relative paths in the text start at.
+        task: The task's name, for messages.
+        directory: The directory of the Zestfile that defines the task.
+        cache: The choice lists and `@parameter` results of the invocation.
+
+    Returns:
+        The value and its encoding.
+
+    Raises:
+        UsageError: The text can't be used.
     """
     return _finish(slot, _convert_text(slot, text, cwd, task, cache), directory, cache)
 
 
 def convert_argument(slot: Slot, text: str, cwd: str, task: str, cache: dict) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-    """The value of one argument after `--` for the `*args` parameter `slot`. Raises `UsageError`."""
+    """Convert one argument after `--` for a `*args` parameter.
+
+    Args:
+        slot: The `*args` parameter.
+        text: The argument.
+        cwd: The directory `zest` was run from, which relative paths start at.
+        task: The task's name, for messages.
+        cache: The choice lists and `@parameter` results of the invocation.
+
+    Returns:
+        The value.
+
+    Raises:
+        UsageError: The argument can't be used.
+    """
     return _convert_text(slot, text, cwd, task, cache)
 
 
@@ -482,9 +695,21 @@ def resolve(
     `allow_missing`, a required parameter without a value is reported as such instead of raising. `warn`
     receives warnings, such as two Zestfiles defining a `@parameter` of one name differently.
 
-    Raises `UsageError` for an unknown name, an unused prefix, a value for a parameter that can't take one,
-    a value that can't be converted, a failing `@parameter` function, a missing required value, and
-    arguments after `--` that no task takes.
+    Args:
+        requests: The requested tasks.
+        values: The `(key, text)` pairs from the command line.
+        passthrough: The arguments after `--`.
+        cwd: The directory `zest` was run from.
+        allow_missing: Report a required parameter without a value instead of raising.
+        warn: Receives warnings; None to discard them.
+
+    Returns:
+        The resolved values of each request, in the order of `requests`.
+
+    Raises:
+        UsageError: An unknown name, an unused prefix, a value for a parameter that can't take one, a value that
+            can't be converted, a failing `@parameter` function, a missing required value, or arguments after `--`
+            that no task takes.
     """
     table = {i: slots(r.loaded, r.decl, r.fixed) for i, r in enumerate(requests)}
     raws = _split(values)
@@ -554,8 +779,18 @@ def resolve(
 
 
 def _pick(raws: list[_Raw], task: str, name: str) -> _Raw | None:
-    """The command-line value for a parameter: a prefixed one for the task beats an unprefixed one, and a
-    later one beats an earlier."""
+    """Pick the command-line value for a parameter.
+
+    A prefixed value for the task beats an unprefixed one, and a later one beats an earlier.
+
+    Args:
+        raws: The command-line values.
+        task: The task's name.
+        name: The parameter's name.
+
+    Returns:
+        The value; None when the command line gives none.
+    """
     chosen = None
     for raw in raws:
         if raw.name == name and raw.prefix == task:
@@ -569,6 +804,15 @@ def _pick(raws: list[_Raw], task: str, name: str) -> _Raw | None:
 
 
 def _missing(slot: Slot, task: str) -> str:
+    """Word the error for a required parameter without a value.
+
+    Args:
+        slot: The parameter.
+        task: The task's name.
+
+    Returns:
+        The message, which shows how to pass the value and the choices.
+    """
     shown = slot.shared.converter.shown() if slot.shared is not None else slot.converter.shown()
     listed = slot.shared.choices() if slot.shared is not None else slot.converter.choices()
     extra = f"\nchoices: {callbacks.show_choices(listed)}" if listed else ""
@@ -576,12 +820,22 @@ def _missing(slot: Slot, task: str) -> str:
 
 
 def _warn_conflicts(requests: Sequence[Request], warn: Callable[[str], None]) -> None:
-    """Warn about a `@parameter` that two Zestfiles of the invocation define with different types."""
+    """Warn about a `@parameter` that two Zestfiles of the invocation define with different types.
+
+    Args:
+        requests: The requested tasks.
+        warn: Receives each warning.
+    """
     warn_conflicts([request.loaded for request in requests], warn)
 
 
 def warn_conflicts(loaded_files: Iterable[LoadedZestfile], warn: Callable[[str], None]) -> None:
-    """Warn about a `@parameter` that two of the Zestfiles define with different types."""
+    """Warn about a `@parameter` that two of the Zestfiles define with different types.
+
+    Args:
+        loaded_files: The Zestfiles.
+        warn: Receives each warning.
+    """
     seen: dict[str, dict[str, tuple[str, str]]] = {}
     for loaded in loaded_files:
         for name, decl in loaded.parameters.items():
@@ -594,16 +848,27 @@ def warn_conflicts(loaded_files: Iterable[LoadedZestfile], warn: Callable[[str],
 
 
 class Row(NamedTuple):
-    """One parameter as `--help` and the task list show it: the name, the type or choices, the
-    description, and where the value comes from."""
+    """One parameter as `--help` and the task list show it."""
 
     name: str
+    """The parameter's name."""
     shown: str
+    """The type or choices."""
     doc: str
+    """The description."""
     status: str
+    """Where the value comes from, such as `required` or `default 8`."""
 
 
 def _first_line(doc: str | None) -> str:
+    """Find the first non-blank line of a docstring.
+
+    Args:
+        doc: The docstring, or None.
+
+    Returns:
+        The line, stripped; empty when there is none.
+    """
     for line in (doc or "").splitlines():
         if line.strip():
             return line.strip()
@@ -611,8 +876,16 @@ def _first_line(doc: str | None) -> str:
 
 
 def _shown(slot: Slot, listed: list[str] | None = None, known: bool = False) -> str:
-    """The type of a slot as `<int>`, or its choices as `a|b|c`. `listed` is the slot's choices when the
-    caller has them already (`known`)."""
+    """Spell the type of a slot for `--help`.
+
+    Args:
+        slot: The parameter.
+        listed: The slot's choices, when the caller has them already (`known`).
+        known: Whether `listed` is given.
+
+    Returns:
+        The choices as `a|b|c` when there are any, otherwise the type as `<int>`.
+    """
     source = slot.shared if slot.shared is not None else None
     if not known:
         listed = source.choices() if source is not None else slot.converter.choices()
@@ -622,6 +895,15 @@ def _shown(slot: Slot, listed: list[str] | None = None, known: bool = False) -> 
 
 
 def _status(value: Value) -> str:
+    """Word where a parameter's value came from.
+
+    Args:
+        value: The value.
+
+    Returns:
+        `required`, `default <text>`, `fixed by bind: <text>`, `fixed by the task that needs it: <text>`, or `from
+        <origin>: <text>`.
+    """
     text = value.encoded.text if value.encoded is not None else ""
     if value.origin == Origin.REQUIRED:
         return "required"
@@ -635,7 +917,14 @@ def _status(value: Value) -> str:
 
 
 def help_rows(resolved: Resolved) -> list[Row]:
-    """A row for each parameter of a task that a command-line value can reach, in definition order."""
+    """Describe each parameter of a task that a command-line value can reach.
+
+    Args:
+        resolved: The task with its values.
+
+    Returns:
+        One row for each such parameter, in definition order.
+    """
     rows = []
     for slot, value in zip(resolved.slots, resolved.values, strict=True):
         if slot.role not in (ir.Role.VALUE, ir.Role.INTERACTIVE):
@@ -646,7 +935,14 @@ def help_rows(resolved: Resolved) -> list[Row]:
 
 
 def shared_rows(loaded: LoadedZestfile) -> list[Row]:
-    """A row for each `@parameter` the Zestfile defines, with its default."""
+    """Describe each `@parameter` a Zestfile defines.
+
+    Args:
+        loaded: The Zestfile.
+
+    Returns:
+        One row for each `@parameter`, with its default.
+    """
     rows = []
     for name, decl in loaded.parameters.items():
         defined = definition_of(loaded, decl)
@@ -661,7 +957,14 @@ def shared_rows(loaded: LoadedZestfile) -> list[Row]:
 
 
 def args_names(resolved: Resolved) -> list[str]:
-    """The names of the `*args` parameters of a task."""
+    """Find the `*args` parameters of a task.
+
+    Args:
+        resolved: The task with its values.
+
+    Returns:
+        Their names.
+    """
     return [s.name for s in resolved.slots if s.role == ir.Role.ARGS]
 
 
@@ -677,6 +980,20 @@ def reconvert(
 
     `text` is the command-line text, or None to use the parameter's default. `link_fixed` holds the
     values the `needs` link fixed, so the slots are the ones the invoker used.
+
+    Args:
+        loaded: The Zestfile that owns the task.
+        decl: The task.
+        name: The parameter's name.
+        text: The command-line text; None to use the parameter's default.
+        base: The directory relative paths in the text start at.
+        link_fixed: The values the `needs` link fixed.
+
+    Returns:
+        The value the task gets.
+
+    Raises:
+        UsageError: The text can't be used, or a `@parameter` function fails.
     """
     slot = next(s for s in slots(loaded, decl, link_fixed) if s.name == name)
     typed = slot.default if text is None else _convert_text(slot, text, base, decl.name, {})
@@ -688,9 +1005,13 @@ class Completable(NamedTuple):
     """A parameter a command-line value can reach, as completion sees it."""
 
     name: str
+    """The parameter's name."""
     choices: list[str] | None
+    """The valid spellings; None when the type has no fixed set."""
     is_path: bool
+    """Whether the value is a path, so that completion can offer file names."""
     shown: str
+    """The type or choices as `--help` shows them."""
 
 
 def completable(
@@ -698,8 +1019,18 @@ def completable(
     decl: TaskDecl,
     link_fixed: Mapping[str, Any] | None = None,
 ) -> list[Completable]:
-    """The parameters of a task that `key=value` can set, with their choices. Parameters fixed by `bind`
-    or by the `needs` link that reaches the task are left out."""
+    """Find the parameters of a task that `key=value` can set, with their choices.
+
+    Parameters fixed by `bind` or by the `needs` link that reaches the task are left out.
+
+    Args:
+        loaded: The Zestfile that owns the task.
+        decl: The task.
+        link_fixed: The values that the `needs` link which reaches the task fixes.
+
+    Returns:
+        One entry for each parameter that can be set.
+    """
     found = []
     for slot in slots(loaded, decl, link_fixed):
         if not slot.settable:
@@ -712,6 +1043,14 @@ def completable(
 
 
 def _is_path(converter: Converter) -> bool:
+    """Say whether a converter reads a path, directly or inside a list or union.
+
+    Args:
+        converter: The converter.
+
+    Returns:
+        True for a path, a list of paths and a union with a path member.
+    """
     if isinstance(converter, types.PathType):
         return True
     if isinstance(converter, types.ListType):
@@ -722,9 +1061,17 @@ def _is_path(converter: Converter) -> bool:
 
 
 def reads_back(resolved: Resolved, value: Value, cwd: str) -> bool:
-    """Whether the display text of `value` read from the command line gives the same value again.
+    """Say whether the display text of a value read from the command line gives the same value again.
 
     A `@parameter` isn't called: its argument is compared.
+
+    Args:
+        resolved: The task with its values.
+        value: The value to check.
+        cwd: The directory relative paths in the text start at.
+
+    Returns:
+        True when reading the text gives the same encoding. False when the value has no encoding.
     """
     slot = next(s for s in resolved.slots if s.name == value.name)
     if value.encoded is None:
@@ -739,7 +1086,18 @@ def reads_back(resolved: Resolved, value: Value, cwd: str) -> bool:
 
 
 def reads_back_text(slot: Slot, encoded: Encoded, directory: str, task: str, cwd: str) -> bool:
-    """Whether the display text of `encoded`, read from the command line for `slot`, gives the same value."""
+    """Say whether the display text of an encoding, read from the command line for a slot, gives the same value.
+
+    Args:
+        slot: The parameter.
+        encoded: The encoding whose text is read.
+        directory: The directory of the Zestfile that defines the task.
+        task: The task's name, for messages.
+        cwd: The directory relative paths in the text start at.
+
+    Returns:
+        True when the encoding of the value read back equals `encoded`; False when the text can't be read.
+    """
     try:
         typed = _convert_text(slot, encoded.text, cwd, task, {})
         argument = encode(absolute(typed, directory))

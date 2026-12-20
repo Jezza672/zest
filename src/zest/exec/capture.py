@@ -18,11 +18,18 @@ _current: Capture | None = None
 
 
 def current() -> Capture | None:
+    """Return the capture of the run in progress, or None when output isn't being captured."""
     return _current
 
 
 def warn(text: str) -> None:
-    """A warning from the run: a record the console prints as `warning: ...`."""
+    """Record a warning from the run, which the console prints as `warning: ...`.
+
+    Without an active capture the warning goes to standard error.
+
+    Args:
+        text: The warning, without the `warning:` prefix.
+    """
     cap = _current
     if cap is None:
         print(f"warning: {text}", file=sys.stderr)
@@ -39,7 +46,7 @@ class Capture:
     """
 
     def __init__(self, log_path: str) -> None:
-        """Opens the log file.
+        """Open the log file.
 
         Args:
             log_path: The file the log records are written to.
@@ -49,6 +56,11 @@ class Capture:
         self.warnings: list[str] = []
 
     def __enter__(self) -> Self:
+        """Start capturing the process's standard output and error into the log.
+
+        Returns:
+            This capture, so `with Capture(path) as cap` binds it.
+        """
         global _current
         _current = self
         sys.stdout.flush()
@@ -73,6 +85,11 @@ class Capture:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """Stop capturing, restores standard output and error and closes the log.
+
+        Args:
+            *exc: The exception raised in the `with` block, if any. It isn't handled.
+        """
         global _current
         try:
             sys.stdout.flush()
@@ -91,6 +108,10 @@ class Capture:
         _current = None
 
     def _pump(self) -> None:
+        """Copy what the captured descriptors receive into the log, until the capture stops.
+
+        It runs on the capture's thread. When the wake pipe is signalled it reads what is left and returns.
+        """
         sel = selectors.DefaultSelector()
         for fd, kind in self._readers.items():
             sel.register(fd, selectors.EVENT_READ, kind)
@@ -117,7 +138,14 @@ class Capture:
 
 
 def write_quiet(stream: bytes, data: bytes) -> None:
-    """Output that is in the log but not displayed."""
+    """Write output to the log without displaying it.
+
+    Does nothing when no capture is active.
+
+    Args:
+        stream: The stream the output belongs to: `logs.LogKind.STDOUT` or `logs.LogKind.STDERR`.
+        data: The bytes to record.
+    """
     cap = _current
     if cap is not None:
         cap.writer.write(

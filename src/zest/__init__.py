@@ -1,6 +1,23 @@
 """Zest's public API. Zestfiles import their declaration objects from here.
 
 Only inert declaration objects load with it; `sh` and the runtime load on first use.
+
+Examples:
+    ```python
+    from pathlib import Path
+
+    from zest import Out, needs, sh
+
+    def generate(*, out: Out) -> Path:
+        path = out / "name.txt"
+        path.write_text("John")
+        return path
+
+    def greet(name_file=needs(generate)):
+        sh(t"echo hello, {name_file.read_text()}!")
+    ```
+
+See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md.
 """
 
 import importlib
@@ -48,6 +65,17 @@ __all__ = [
 
 
 def __getattr__(name: str) -> object:
+    """Load `sh` on first use.
+
+    Args:
+        name: The attribute a caller asked for.
+
+    Returns:
+        The `sh` function, which is also stored in the module so later lookups skip this function.
+
+    Raises:
+        AttributeError: `name` isn't `sh`.
+    """
     if name == "sh":
         # Loaded on first use: zest.exec.sh imports subprocess and threading, which a Zestfile's top level avoids.
         value = importlib.import_module("zest.exec.sh").sh

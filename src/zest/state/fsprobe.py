@@ -10,10 +10,17 @@ from zest.state.errors import StateError
 
 
 def probe(directory: str) -> None:
-    """Check exclusive create, a hard link onto an existing name, and a rename onto a non-empty directory.
+    """Check that a directory's filesystem supports the atomic operations the cache needs.
 
-    Raises StateError naming the operation and the directory when one of them doesn't behave. The files
-    it makes are removed again.
+    The operations are exclusive create, a hard link onto an existing name, and a rename onto a non-empty
+    directory. The files the probe makes are removed again.
+
+    Args:
+        directory: The directory to probe, where the probe makes a directory of its own.
+
+    Raises:
+        StateError: One of the operations doesn't behave, or fails; the message names the operation and the
+            directory.
     """
     fs = atomic.fs
     base = os.path.join(directory, f"probe-{os.getpid()}")
@@ -32,6 +39,15 @@ def probe(directory: str) -> None:
 
 
 def _fail(operation: str, directory: str) -> StateError:
+    """Make the error for an operation the filesystem doesn't support the way the cache needs.
+
+    Args:
+        operation: The operation, as a phrase.
+        directory: The directory that was probed.
+
+    Returns:
+        The error, which tells the user to put the project on a local or standard network filesystem.
+    """
     return StateError(
         f"the filesystem holding {directory} doesn't support {operation} the way the cache needs\n"
         "Zest keeps its cache in `.zest/` at the project root; put the project on a local or standard network filesystem"
@@ -39,7 +55,17 @@ def _fail(operation: str, directory: str) -> StateError:
 
 
 def _check(fs: ModuleType, base: str, directory: str, step: list[str]) -> None:
-    """Run the probe's steps. `step[0]` names the operation in progress, for the error of an OSError."""
+    """Run the probe's steps.
+
+    Args:
+        fs: The module the operations go through.
+        base: The directory the probe works in.
+        directory: The directory being probed, for messages.
+        step: A one-item list that holds the operation in progress, for the message of an `OSError`.
+
+    Raises:
+        StateError: An operation doesn't behave.
+    """
     step[0] = "an exclusive create"
     first = os.path.join(base, "a")
     fd = fs.open(first, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -79,4 +105,10 @@ def _check(fs: ModuleType, base: str, directory: str, step: list[str]) -> None:
 
 
 def _clean(fs: ModuleType, base: str) -> None:
+    """Remove the probe's directory.
+
+    Args:
+        fs: The module the operations go through.
+        base: The probe's directory.
+    """
     shutil.rmtree(base, ignore_errors=True)

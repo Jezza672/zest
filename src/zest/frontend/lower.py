@@ -13,7 +13,15 @@ from zest.frontend.loader import LoadedZestfile
 
 
 def clean_doc(doc: str | None) -> str:
-    """A docstring with the common indentation removed."""
+    """Remove the common indentation from a docstring.
+
+    Args:
+        doc: The function's `__doc__`, or None.
+
+    Returns:
+        The docstring with its first line stripped and the indentation of the other lines removed; empty when there is
+        no docstring.
+    """
     if not doc:
         return ""
     lines = doc.expandtabs().split("\n")
@@ -26,24 +34,43 @@ def clean_doc(doc: str | None) -> str:
 
 
 class LoweredSpecs:
-    """The specs of a Zestfile: `public` has the ones for its public tasks, by name. `linked` has the ones for
-    the other tasks and sources that those reach through `needs` and `each`, by key: ones the Zestfile creates
-    without a public name, and ones imported from other modules. They can't be listed or run by name."""
+    """The specs of a Zestfile: `public` has the ones for its public tasks, by name.
+
+    `linked` has the ones for the other tasks and sources that those reach through `needs` and `each`, by key:
+    ones the Zestfile creates without a public name, and ones imported from other modules. They can't be listed
+    or run by name.
+    """
 
     __slots__ = ("linked", "public")
 
     def __init__(self, public: dict[str, ir.TaskSpec], linked: dict[ir.TaskId, ir.TaskSpec]) -> None:
+        """Gather the specs of a Zestfile.
+
+        Args:
+            public: The specs of its public tasks, by name.
+            linked: The specs of the other tasks and sources its links reach, by key.
+        """
         self.public = public
         self.linked = linked
 
 
 class _Extra:
-    """A task or source a link reaches that isn't a public task of the Zestfile: what a worker needs to find
-    it, and how it is shown."""
+    """A task or source that a link reaches and that isn't a public task of the Zestfile.
+
+    It holds what a worker needs to find the task, and how it is shown.
+    """
 
     __slots__ = ("decl", "full_path", "locator", "name")
 
     def __init__(self, target: decl.TaskDecl, locator: str, full_path: str, name: str) -> None:
+        """Record a task and its identity.
+
+        Args:
+            target: The task or source.
+            locator: The name a worker uses to find it.
+            full_path: The path its id comes from.
+            name: The name it is shown under.
+        """
         self.decl = target
         self.locator = locator
         self.full_path = full_path
@@ -51,17 +78,25 @@ class _Extra:
 
 
 class _Targets:
-    """The tasks a Zestfile's links name. A task bound to a public name is that task. Any other gets a spec of
-    its own, made after the ones whose links reach it, and an identity (wiki Architecture §2):
+    """The tasks a Zestfile's links name.
+
+    A task bound to a public name is that task. Any other gets a spec of its own, made after the ones whose
+    links reach it, and an identity (wiki Architecture §2):
 
     - owned by the Zestfile and bound to a name in it: `<Zestfile>:<name>`;
     - owned by no Zestfile and bound to a name in its module: `<module file>:<name>`, the same for every
       Zestfile, so a plugin's source is one source in an invocation;
     - anything else: the identity of the first task or source whose link reaches it, in the order the
       Zestfile declares them, followed by the link: `lint.cfg`, `build.needs[0]`, `flow.impl.fpga`,
-      `regress.runs.seed`. A worker follows the same links (`loader.find`)."""
+      `regress.runs.seed`. A worker follows the same links (`loader.find`).
+    """
 
     def __init__(self, loaded: LoadedZestfile) -> None:
+        """Start with the public tasks of a Zestfile.
+
+        Args:
+            loaded: The executed Zestfile.
+        """
         self.loaded = loaded
         self.decls: dict[ir.TaskId, decl.TaskDecl] = {_key(loaded, n): t for n, t in loaded.tasks.items()}
         self.by_decl: dict[int, ir.TaskId] = {id(t): _key(loaded, n) for n, t in reversed(loaded.tasks.items())}
@@ -69,8 +104,19 @@ class _Targets:
         self.todo: list[ir.TaskId] = []
 
     def key(self, target: object, what: str, here: tuple[str, str], link: str) -> ir.TaskId:
-        """The key of the task a link names. `here` is the locator name and full path of the task whose link
-        it is, and `link` the link's own name within it.
+        """Find the key of the task a link names, adding a spec to make when it has no name of its own.
+
+        `here` is the locator name and full path of the task whose link it is, and `link` the link's own
+        name within it.
+
+        Args:
+            target: What the link names.
+            what: How to refer to the link in a message.
+            here: The locator name and full path of the task whose link it is.
+            link: The link's own name within that task.
+
+        Returns:
+            The task's key.
 
         Raises:
             UsageError: `target` isn't a task or source, or belongs to another Zestfile.
@@ -105,14 +151,28 @@ class _Targets:
 
 
 def _bound_name(bound: dict[str, decl.TaskDecl], target: decl.TaskDecl) -> str | None:
-    """A name that a Zestfile binds to `target` at its top level, a public one when there is one."""
+    """Find a name that a Zestfile binds to a task at its top level.
+
+    Args:
+        bound: The tasks and sources the Zestfile binds to a name, by name.
+        target: The task.
+
+    Returns:
+        A public name when there is one, otherwise a name that starts with `_`; None when none binds it.
+    """
     names = sorted((n for n, v in bound.items() if v is target), key=lambda n: n.startswith("_"))
     return names[0] if names else None
 
 
 def _imported_name(target: decl.TaskDecl) -> tuple[str, str, str] | None:
-    """The module, the name and the file of a module's top-level binding of a task or source that no Zestfile
-    owns, or None when its module binds it to no name."""
+    """Find the module, the name and the file of a top-level binding of a task or source that no Zestfile owns.
+
+    Args:
+        target: The task or source.
+
+    Returns:
+        The module name, the name and the module's file; None when its module binds it to no name.
+    """
     module = sys.modules.get(target.module or "")
     if module is None:
         return None
@@ -123,7 +183,16 @@ def _imported_name(target: decl.TaskDecl) -> tuple[str, str, str] | None:
 
 
 def _display(target: decl.TaskDecl, parent: str, link: str) -> str:
-    """How a task or source that no name reaches is shown: a static source by its call, else its link path."""
+    """Choose how to show a task or source that no name reaches.
+
+    Args:
+        target: The task or source.
+        parent: The locator name of the task whose link reaches it.
+        link: The link's own name within that task.
+
+    Returns:
+        A static source by its call; otherwise the link path.
+    """
     if target.static is not None:
         shown = [repr(os.fspath(p)) for p in target.static[0]]
         if len(shown) > _SHOWN_PATTERNS:
@@ -140,7 +209,7 @@ _SOURCE_FLAGS = (ir.Flag.CACHED, ir.Flag.INTERACTIVE, ir.Flag.TEST)
 
 
 def lower(loaded: LoadedZestfile, callbacks: Callbacks | None = None, root: str | None = None) -> LoweredSpecs:
-    """The specs of the Zestfile: one for each of its public tasks, by name, and the linked ones.
+    """Make the specs of a Zestfile: one for each of its public tasks, by name, and the linked ones.
 
     An alias made with `bind` is a spec of its own name whose runs are runs of the original task: it has
     the original's id and full path, and the bound parameters are fixed. Parameters, links and the defaults
@@ -151,8 +220,16 @@ def lower(loaded: LoadedZestfile, callbacks: Callbacks | None = None, root: str 
     with the identity and locator that `_Targets` describes. One that no Zestfile owns runs in `root`, the
     project root (the Zestfile's own directory when `root` is None).
 
+    Args:
+        loaded: The executed Zestfile.
+        callbacks: Receives the Python side. A new one is made when it isn't given.
+        root: The project root, where a task that no Zestfile owns runs.
+
+    Returns:
+        The public specs and the linked ones.
+
     Raises:
-        UsageError: a `needs` or `each` names something that isn't a task or source, a value can't be
+        UsageError: A `needs` or `each` names something that isn't a task or source, a value can't be
             encoded, a static source has a pattern of the wrong shape, or a source declares something a
             source can't have.
     """
@@ -186,6 +263,26 @@ def _spec(
     directory: str = "",
     named: bool = True,
 ) -> ir.TaskSpec:
+    """Make the spec of one task or source.
+
+    Args:
+        loaded: The executed Zestfile.
+        task: The task or source.
+        name: The name it is shown under.
+        full_path: The path of the task, which its id comes from.
+        locator: The name a worker uses to find the task in the Zestfile.
+        key: The task's key in the invocation's table.
+        cb: Receives the Python side of the task.
+        targets: The tasks that links reach, which the signature adds to.
+        directory: The directory the task runs in; empty for the Zestfile's own directory.
+        named: Whether the task can be run or listed by name.
+
+    Returns:
+        The spec.
+
+    Raises:
+        UsageError: A source declares something a source can't have, or a link or value can't be lowered.
+    """
     cb.tasks.setdefault(key, (loaded, task))
     params, links = _signature(loaded, task, key, cb, targets, (locator, full_path))
     spec = ir.TaskSpec(
@@ -215,8 +312,18 @@ def _spec(
 
 
 def _flags(task: decl.TaskDecl, params: tuple[ir.ParamSlot, ...]) -> ir.Flag:
-    """The task's flags with `CACHED` added for a task that produces files: one that takes `out`, or uses
-    `@creates` or `@modifies`, unless it is `@always`."""
+    """Work out the task's flags.
+
+    A task produces files when it takes `out` or uses `@creates` or `@modifies`, unless it is `@always`. `CACHED` is
+    added for such a task.
+
+    Args:
+        task: The task.
+        params: The task's lowered parameters.
+
+    Returns:
+        The flags.
+    """
     flags = task.flags
     produces = any(p.role == ir.Role.OUT for p in params) or task.creates or task.modifies
     if task.kind == ir.Kind.TASK and not flags & ir.Flag.ALWAYS and produces:
@@ -225,7 +332,14 @@ def _flags(task: decl.TaskDecl, params: tuple[ir.ParamSlot, ...]) -> ir.Flag:
 
 
 def _template(params: tuple[ir.ParamSlot, ...]) -> str | None:
-    """The text of the first `Out` template among the parameters, or None when there is none."""
+    """Find the output template of a task.
+
+    Args:
+        params: The task's lowered parameters.
+
+    Returns:
+        The text of the first `Out` template among the parameters; None when there is none.
+    """
     for p in params:
         if p.role == ir.Role.OUT and p.default is not None:
             return p.default.text
@@ -235,8 +349,12 @@ def _template(params: tuple[ir.ParamSlot, ...]) -> str | None:
 def _check_source(spec: ir.TaskSpec, task: decl.TaskDecl) -> None:
     """Refuse what a source can't declare.
 
+    Args:
+        spec: The source's spec.
+        task: The source.
+
     Raises:
-        UsageError: a source with an output directory, a cache, a test or interactive run, or an executor of
+        UsageError: A source with an output directory, a cache, a test or interactive run, or an executor of
             its own; or a static source whose pattern or `exclude` pattern has the wrong shape.
     """
     refused = []
@@ -269,12 +387,29 @@ def _check_source(spec: ir.TaskSpec, task: decl.TaskDecl) -> None:
 
 
 def _key(loaded: LoadedZestfile, name: str) -> ir.TaskId:
-    """The key of the task a Zestfile binds to `name` (see `TaskSpec.key`)."""
+    """Make the key of the task a Zestfile binds to a name.
+
+    Args:
+        loaded: The executed Zestfile.
+        name: The name the Zestfile binds the task to.
+
+    Returns:
+        The key (see `TaskSpec.key`).
+    """
     return ir.task_id(f"{loaded.path}:{name}")
 
 
 def _ir_param(slot: values.Slot, directory: str, cb: Callbacks) -> ir.ParamSlot:
-    """The spec of a parameter, remembering how to turn its default into a value."""
+    """Lower a parameter, remembering how to turn its default into a value.
+
+    Args:
+        slot: The parameter.
+        directory: The directory of the Zestfile that defines it.
+        cb: Receives how to turn the default into a value.
+
+    Returns:
+        The lowered parameter.
+    """
     default = values.default_encoding(slot, directory)
     if default is not None and slot.role in (ir.Role.VALUE, ir.Role.INTERACTIVE):
         cb.values.default_of(default, slot, directory)
@@ -298,6 +433,23 @@ def _signature(
     targets: _Targets,
     here: tuple[str, str],
 ) -> tuple[tuple[ir.ParamSlot, ...], tuple[ir.Link, ...]]:
+    """Lower the parameters and links of a task.
+
+    Args:
+        loaded: The executed Zestfile.
+        task: The task.
+        key: The task's key.
+        cb: Receives the Python side.
+        targets: The tasks that links reach, which this adds to.
+        here: The locator name and full path of the task, which name the tasks its links reach.
+
+    Returns:
+        The lowered parameters and the links.
+
+    Raises:
+        UsageError: A link names something that isn't a task or source, a value can't be encoded, or a `choose` has no
+            branches.
+    """
     directory = loaded.directory
     slots = values.slots(loaded, task)
     found: dict[str, ir.ParamSlot] = {}
@@ -305,14 +457,41 @@ def _signature(
     links: list[ir.Link] = []
 
     def encode(value: object, what: str, name: str) -> Encoded:
+        """Encode a value that a link gives to a parameter.
+
+        Args:
+            value: The value.
+            what: How to refer to the link in a message.
+            name: The parameter's name.
+
+        Returns:
+            The encoding.
+
+        Raises:
+            UsageError: The value has no canonical encoding.
+        """
         try:
             return cb.values.encode(values.absolute(value, directory))
         except NotEncodable as err:
             raise UsageError(f"`{name}=` in {what} isn't a value Zest can use: {err}") from None
 
     def fixed_value(reached: list[decl.TaskDecl], name: str, value: object, what: str) -> Encoded:
-        """The encoding of a value given to a parameter of the tasks a link reaches, as the first of them that
-        has the parameter reads it, so a `@parameter` value carries the parameter's tag."""
+        """Encode a value given to a parameter of the tasks a link reaches.
+
+        The first of the tasks that has the parameter reads it, so a `@parameter` value carries the parameter's tag.
+
+        Args:
+            reached: The tasks the link reaches.
+            name: The parameter's name.
+            value: The value.
+            what: How to refer to the link in a message.
+
+        Returns:
+            The encoding.
+
+        Raises:
+            UsageError: The value has no canonical encoding.
+        """
         for target in reached:
             if name in {i.name for i in types.classify(target.fn)}:
                 slot = next(s for s in values.slots(loaded, target, {name: value}) if s.name == name)
@@ -324,6 +503,21 @@ def _signature(
         return encode(value, what, name)  # `check` reports the parameter the targets lack
 
     def lower_each(param: str, e: decl.EachDecl, what: str, reached: list[decl.TaskDecl], link: str) -> ir.Each:
+        """Lower an `each`.
+
+        Args:
+            param: The parameter it sweeps.
+            e: The `each`.
+            what: How to refer to it in a message.
+            reached: The tasks the sweep's parameter belongs to.
+            link: The link's own name, which names a task or source that has no other name.
+
+        Returns:
+            The lowered sweep.
+
+        Raises:
+            UsageError: The `each` names something that isn't a task or source, or its values can't be encoded.
+        """
         arg = e.arg
         if isinstance(arg, decl.TaskDecl):
             return ir.Each(param, ir.EachKind.TASK, target=targets.key(arg, what, here, link))
@@ -339,6 +533,20 @@ def _signature(
         return ir.Each(param, ir.EachKind.LIST, values=encoded)
 
     def lower_link(param: str | None, n: decl.Needs, link: str) -> ir.Link:
+        """Lower a `needs` link.
+
+        Args:
+            param: The parameter whose default is the link; None for a decorator.
+            n: The link.
+            link: The link's own name, which names a task or source that has no other name.
+
+        Returns:
+            The lowered link.
+
+        Raises:
+            UsageError: The link names something that isn't a task or source, a value can't be encoded, or a
+                `choose` has no branches.
+        """
         what = f"needs(...) of `{task.name}`"
         fixed = []
         sweeps = []

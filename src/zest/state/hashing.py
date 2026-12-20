@@ -18,21 +18,40 @@ StatKey = tuple[int, int, int, int, int]
 
 
 class TreeFile(NamedTuple):
-    """A file below a directory that was walked: its path relative to the directory, its absolute path and
-    the `StatKey` of the file it names (a link is followed)."""
+    """A file below a directory that was walked."""
 
     rel: str
+    """The path relative to the directory."""
     path: str
+    """The absolute path."""
     stat: StatKey
+    """The stat of the file the path names; a link is followed."""
 
 
 def stat_key(info: os.stat_result) -> StatKey:
-    """The parts of a stat result that tell whether a file changed."""
+    """Pick the parts of a stat result that tell whether a file changed.
+
+    Args:
+        info: The result of `os.stat`.
+
+    Returns:
+        The size, modification time, change time, inode and device.
+    """
     return (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_dev)
 
 
 def digest_file(path: str) -> bytes:
-    """The sha256 digest of a file's content, read in chunks."""
+    """Hash a file's content, reading it in chunks.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The SHA-256 digest.
+
+    Raises:
+        OSError: The file can't be read.
+    """
     h = hashlib.sha256()
     buffer = bytearray(CHUNK)
     view = memoryview(buffer)
@@ -46,21 +65,46 @@ def digest_file(path: str) -> bytes:
 
 
 def digest_bytes(data: bytes) -> bytes:
+    """Hash some bytes.
+
+    Args:
+        data: The bytes.
+
+    Returns:
+        The SHA-256 digest.
+    """
     return hashlib.sha256(data).digest()
 
 
 def frame(*parts: bytes) -> bytes:
-    """`parts` joined so that no two different lists of parts give the same bytes."""
+    """Join byte strings so that no two different lists of parts give the same bytes.
+
+    Args:
+        *parts: The byte strings, each prefixed with its length in the result.
+
+    Returns:
+        The joined bytes.
+    """
     return b"".join(len(p).to_bytes(8, "big") + p for p in parts)
 
 
 def walk_tree(root: str, skip: Collection[str] = ()) -> list[TreeFile]:
-    """Every file below the directory `root`, sorted by relative name.
+    """List every file below a directory, sorted by relative name.
 
-    A link to a file counts as that file; a link to a directory is entered, unless the directory is one
-    that the walk is already inside, which would go round a loop. A link that leads nowhere is left out.
-    `skip` holds absolute paths that are left out with everything below, matched by name and by the file or
-    directory they are, so a path reached through a link is left out as well.
+    A link to a file counts as that file. A link to a directory is entered, unless the directory is one that the
+    walk is already inside, which would go round a loop. A link that leads nowhere is left out. `skip` holds
+    absolute paths that are left out with everything below, matched by name and by the file or directory they are,
+    so a path reached through a link is left out as well.
+
+    Args:
+        root: The directory.
+        skip: Absolute paths to leave out, with everything below.
+
+    Returns:
+        The files, sorted by relative name.
+
+    Raises:
+        OSError: `root` can't be read.
     """
     found: list[TreeFile] = []
     top = os.stat(root)
@@ -84,6 +128,15 @@ def _walk(
     skip: tuple[set[str], set[tuple[int, int]]],
     found: list[TreeFile],
 ) -> None:
+    """Add the files below a directory to a list, depth first.
+
+    Args:
+        directory: The directory to read; one that can't be read is skipped.
+        rel: The directory's path relative to the root of the walk; empty for the root.
+        ancestors: The (device, inode) of each directory the walk is inside, to avoid loops through links.
+        skip: The paths and the (device, inode) identities to leave out.
+        found: Where files are added.
+    """
     try:
         with os.scandir(directory) as scanned:
             entries = list(scanned)
@@ -114,7 +167,15 @@ def _walk(
 
 
 def tree_digest(files: list[TreeFile], digest_of: Callable[[TreeFile], bytes]) -> bytes:
-    """The digest of a listing: each file's relative name and content digest, in order of name."""
+    """Compute the digest of a listing: each file's relative name and content digest, in order of name.
+
+    Args:
+        files: The files, sorted by relative name.
+        digest_of: Gives a file's content digest.
+
+    Returns:
+        The SHA-256 digest of the framed names and digests.
+    """
     h = hashlib.sha256()
     for f in files:
         h.update(frame(f.rel.encode("utf-8", "surrogateescape"), digest_of(f)))
