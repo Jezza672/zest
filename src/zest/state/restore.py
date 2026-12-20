@@ -86,7 +86,7 @@ def _empty(
             try:
                 os.rmdir(entry.path)
             except OSError:
-                pass
+                pass  # the directory still holds files that are kept, so it stays
             continue
         if child in keep:
             continue
@@ -336,8 +336,7 @@ def _create(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
     try:
         if f.large is not None:
             adapter.clone_file(entries.large_path(entry, f.large), path)
-        else:
-            assert f.inline is not None, "a file is stored inline or apart"
+        elif f.inline is not None:
             offset, length = f.inline
             with open(path, "xb") as out:
                 out.write(entry.data[offset : offset + length])

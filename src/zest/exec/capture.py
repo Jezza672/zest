@@ -47,7 +47,6 @@ class Capture:
         self.log_path = log_path
         self.writer = logs.LogWriter(log_path)
         self.warnings: list[str] = []
-        self._saved: tuple[int, int] | None = None
 
     def __enter__(self) -> Self:
         global _current
@@ -79,8 +78,7 @@ class Capture:
             sys.stdout.flush()
             sys.stderr.flush()
         except OSError, ValueError:
-            pass
-        assert self._saved is not None
+            pass  # a stream that is closed or whose reader is gone has nothing left to flush
         os.dup2(self._saved[0], 1)
         os.dup2(self._saved[1], 2)
         os.close(self._saved[0])

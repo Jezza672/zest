@@ -50,13 +50,13 @@ class Summary(NamedTuple):
 
 RESTORE_THREADS = 4  # restores wait on the filesystem, so they run on threads of their own and need no run slot
 
-# Work that puts a run's outputs in place and returns its envelope, or None when the entry can't be used after
-# all and the run has to run. It may raise `UsageError` or `OSError`, which fail the run.
-Restoration = Callable[[], ResultEnvelope | None]
-
 
 class Start(NamedTuple):
     """The planner's answer for a run that has to run."""
+
+    replaces_entry: bool = False
+    """The run has a cache entry that can't be used, because the `local=` copies it needs are missing, so the
+    run stores its entry over it."""
 
 
 class UpToDate(NamedTuple):
@@ -64,6 +64,12 @@ class UpToDate(NamedTuple):
 
     envelope: ResultEnvelope
     """The run's result, from its cache entry."""
+
+
+Restoration = Callable[[], ResultEnvelope | Start]
+"""Work that puts a run's outputs in place and returns its envelope, or the `Start` that says the entry can't be
+used after all (it was evicted, or its `local=` copies are missing) and the run has to run. It may raise
+`UsageError` or `OSError`, which fail the run."""
 
 
 class Restore(NamedTuple):
@@ -92,12 +98,14 @@ class Planner(Protocol):
         """
         ...
 
-    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> WorkItem:
-        """The work item for a run that `plan` said has to run, built when a slot is free for it.
+    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], start: Start, /) -> WorkItem:
+        """The work item for a run that has to run, built when a slot is free for it.
 
         Args:
             run_id: The run.
             results: The envelope of each finished run.
+            start: The answer that said the run has to run: from `plan`, or from the restoration that found
+                nothing to restore.
 
         Returns:
             The work item to give the executor.
@@ -199,8 +207,10 @@ class Scheduler:
         self._held: list[tuple[int, RunId]] = []  # decided to run, and waiting for a slot
         self._running: dict[object, tuple[RunId, Follower, WorkItem]] = {}
         self._restoring: dict[Future, RunId] = {}
-        self._missed: set[RunId] = set()  # runs whose restoration found nothing to restore
-        self._pool: ThreadPoolExecutor | None = None
+        self._missed: dict[RunId, Start] = {}  # runs whose restoration found nothing to restore, with its answer
+        self._pool = ThreadPoolExecutor(
+            RESTORE_THREADS, thread_name_prefix="zest-restore"
+        )  # starts threads on first use
         self._failed = False
 
     def run(self) -> Summary:
@@ -230,8 +240,7 @@ class Scheduler:
                 self._status[run_id] = RunStatus.FAILED
             for run_id in self._restoring.values():
                 self._status[run_id] = RunStatus.FAILED
-            if self._pool is not None:
-                self._pool.shutdown(wait=True, cancel_futures=True)
+            self._pool.shutdown(wait=True, cancel_futures=True)
         return Summary(self._status, self._results, self._cause)
 
     # graph -----------------------------------------------------------------------------------------------
@@ -378,8 +387,10 @@ class Scheduler:
     # runs ------------------------------------------------------------------------------------------------
 
     def _start(self, run_id: RunId) -> None:
-        action: Start | UpToDate | Restore = Start()
-        if run_id not in self._missed:
+        action: Start | UpToDate | Restore
+        if run_id in self._missed:
+            action = self._missed[run_id]
+        else:
             try:
                 action = self.planner.plan(run_id, self._results)
             except (UsageError, OSError) as e:
@@ -389,15 +400,13 @@ class Scheduler:
             self._complete(run_id, action.envelope)
             return
         if isinstance(action, Restore):
-            if self._pool is None:
-                self._pool = ThreadPoolExecutor(RESTORE_THREADS, thread_name_prefix="zest-restore")
             self._status[run_id] = RunStatus.RUNNING
             self._restoring[self._pool.submit(action.job)] = run_id
             return
         if len(self._running) >= self.max_running:
             heapq.heappush(self._held, (self._rank[run_id], run_id))
             return
-        item = self.planner.item(run_id, self._results)
+        item = self.planner.item(run_id, self._results, action)
         handle = self.executor.start(item, {})
         self._status[run_id] = RunStatus.RUNNING
         self._running[handle] = (run_id, Follower(item.log), item)
@@ -409,10 +418,10 @@ class Scheduler:
         except (UsageError, OSError) as e:
             self._complete(run_id, _failed_envelope(run_id, "CacheFailed", e))
             return
-        if envelope is not None:
+        if isinstance(envelope, ResultEnvelope):
             self._complete(run_id, envelope)
             return
-        self._missed.add(run_id)
+        self._missed[run_id] = envelope
         self._status[run_id] = RunStatus.PENDING
         heapq.heappush(self._ready, (self._rank[run_id], run_id))
 

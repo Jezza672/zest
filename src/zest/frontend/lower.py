@@ -203,7 +203,7 @@ def _spec(
             creates=task.creates,
             modifies=task.modifies,
             local=tuple(str(p) for p in task.local),
-            fingerprint=getattr(task.fingerprint, "__name__", None) if task.fingerprint is not None else None,
+            fingerprint=None if task.fingerprint is None else task.fingerprint.__name__,
         ),
         version=None if task.version is None else str(task.version),
         key=key,
@@ -317,7 +317,8 @@ def _signature(
             if name in {i.name for i in types.classify(target.fn)}:
                 slot = next(s for s in values.slots(loaded, target, {name: value}) if s.name == name)
                 enc = values.default_encoding(slot, directory)
-                assert enc is not None, "a fixed value has an encoding"
+                if enc is None:
+                    break  # the parameter takes no default, so the value is encoded as given
                 cb.values.default_of(enc, slot, directory)
                 return enc
         return encode(value, what, name)  # `check` reports the parameter the targets lack

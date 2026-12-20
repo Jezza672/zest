@@ -18,7 +18,7 @@ import types
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from zest.state import atomic
+from zest.state import atomic, records
 from zest.state.layout import Layout
 
 FORMAT = 2
@@ -133,37 +133,54 @@ def _dump(analysis: Analysis) -> bytes:
 
 
 def _load(data: bytes) -> Analysis | None:
-    try:
-        raw = json.loads(data)
-        if raw["format"] != FORMAT:
-            return None
-        nodes = {
-            int(n): Node(bytes.fromhex(b), bytes.fromhex(f), tuple(r), tuple(s), tuple(br))
-            for n, (b, f, r, s, br) in raw["nodes"].items()
-        }
-        return Analysis({k: int(v) for k, v in raw["top"].items()}, nodes)
-    except ValueError, KeyError, TypeError:
+    """Parse a memoised pass.
+
+    Args:
+        data: The bytes of a file in `.zest/code/digests/`.
+
+    Returns:
+        The pass, or None when the bytes don't parse or are of another format.
+    """
+    raw = records.parse_json(data, FORMAT)
+    if raw is None:
         return None
+    nodes = {
+        int(n): Node(bytes.fromhex(b), bytes.fromhex(f), tuple(r), tuple(s), tuple(br))
+        for n, (b, f, r, s, br) in raw["nodes"].items()
+    }
+    return Analysis({k: int(v) for k, v in raw["top"].items()}, nodes)
 
 
 def analysis_of(layout: Layout | None, source: bytes) -> Analysis:
-    """The pass over `source`, from the memo in `.zest/code/digests/` when it holds one for this source."""
+    """The pass over `source`, from the memo in `.zest/code/digests/` when it holds one for this source.
+
+    Args:
+        layout: The `.zest/` directory, or None to neither read nor write a memo.
+        source: The file's source.
+
+    Returns:
+        The pass.
+
+    Raises:
+        SyntaxError: The source doesn't parse.
+    """
     name = hashlib.sha256(source).hexdigest()
     path = os.path.join(layout.code, "digests", f"{name}.json") if layout is not None else None
     if path is not None:
-        try:
-            with open(path, "rb") as f:
+        f = records.open_record(path)
+        if f is not None:
+            with f:
                 found = _load(f.read())
             if found is not None:
                 return found
-        except OSError:
-            pass
     analysis = analyse(source)
     if path is not None:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             atomic.write_atomic(path, _dump(analysis))
         except OSError:
+            # The memo only saves time on the next invocation, so a directory that can't be written (read-only
+            # checkout, full disk) costs nothing but that.
             pass
     return analysis
 

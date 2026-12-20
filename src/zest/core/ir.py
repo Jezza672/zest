@@ -102,6 +102,14 @@ class Each(NamedTuple):
     args: tuple[str, ...] = ()
     """The parameters the callback takes."""
 
+    def targets(self) -> tuple[str, ...]:
+        """The task the values come from.
+
+        Returns:
+            The task key of an `each` over a task, and nothing for the other kinds.
+        """
+        return () if self.target is None else (self.target,)
+
 
 class Choose(NamedTuple):
     """A dependency picked by the value of the parameter `param`."""
@@ -145,6 +153,16 @@ class Link(NamedTuple):
     each: tuple[Each, ...] = ()
     """One per swept parameter."""
     choose: Choose | None = None
+
+    def targets(self) -> tuple[str, ...]:
+        """The tasks the link can reach.
+
+        Returns:
+            Each branch of the link's choice, or the link's one target.
+        """
+        if self.choose is not None:
+            return tuple(task for _, task in self.choose.branches)
+        return () if self.target is None else (self.target,)
 
 
 class Outputs(NamedTuple):

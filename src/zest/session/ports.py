@@ -34,15 +34,26 @@ class CommandLine(Protocol):
     values: list[tuple[str, str]]
     passthrough: list[str]
 
-    def flag(self, key: str) -> str | bool:
-        """The value of a flag.
+    def flag(self, key: str) -> bool:
+        """Whether a flag was given.
 
         Args:
             key: The flag's key in the flag table.
 
         Returns:
-            The text a flag with a value was given, True for a flag without one, and False when it isn't
-            given.
+            True when the flag is given. A flag given an empty value counts as not given.
+        """
+        ...
+
+    def value(self, key: str) -> str | None:
+        """The text a flag was given.
+
+        Args:
+            key: The flag's key in the flag table.
+
+        Returns:
+            The text of a flag that takes a value, or of `--rerun` given names. None when the flag isn't
+            given, or is given without a value.
         """
         ...
 
@@ -129,7 +140,7 @@ def rerun_for(args: CommandLine, spec: TaskSpec) -> bool:
     Returns:
         True when `--rerun` is given without names, or lists the task by name.
     """
-    flag = args.flag("rerun")
-    if flag is True:
-        return True
-    return bool(flag) and spec.name in str(flag).split(",")
+    names = args.value("rerun")
+    if names is None:
+        return args.flag("rerun")
+    return spec.name in names.split(",")

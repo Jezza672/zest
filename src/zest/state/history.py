@@ -15,7 +15,7 @@ import time
 from enum import StrEnum
 from typing import NamedTuple
 
-from zest.state import atomic
+from zest.state import atomic, records
 from zest.state.layout import Layout
 
 FORMAT = 1
@@ -61,19 +61,25 @@ def write(layout: Layout, record: RunRecord) -> None:
 
 
 def read(layout: Layout, task_id: str, assignment: str) -> RunRecord | None:
-    """The latest record of a parameter assignment, or None when there is none or it can't be read."""
-    try:
-        with open(record_path(layout, task_id, assignment), "rb") as f:
-            raw = json.load(f)
-        if raw.pop("format") != FORMAT:
-            return None
-        raw["outcome"] = Outcome(raw["outcome"])
-        raw["values"] = tuple(tuple(v) for v in raw["values"])
-        raw["listings"] = tuple(raw["listings"])
-        raw["snapshots"] = tuple(raw["snapshots"])
-        return RunRecord(**raw)
-    except OSError, ValueError, KeyError, TypeError:
+    """The latest record of a parameter assignment.
+
+    Args:
+        layout: The `.zest/` directory.
+        task_id: The task's id.
+        assignment: The digest of the parameter assignment.
+
+    Returns:
+        The record, or None when there is none, or its bytes don't parse or are of another format.
+    """
+    raw = records.read_json(record_path(layout, task_id, assignment), FORMAT)
+    if raw is None:
         return None
+    del raw["format"]
+    raw["outcome"] = Outcome(raw["outcome"])
+    raw["values"] = tuple(tuple(v) for v in raw["values"])
+    raw["listings"] = tuple(raw["listings"])
+    raw["snapshots"] = tuple(raw["snapshots"])
+    return RunRecord(**raw)
 
 
 def listing_path(layout: Layout, digest: str) -> str:

@@ -6,8 +6,10 @@ import os
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from zest.state import atomic
+from zest.state import atomic, records
 from zest.state.layout import Layout
+
+FORMAT = 1
 
 
 class Used(NamedTuple):
@@ -29,19 +31,30 @@ def write(layout: Layout, invocation: str, used: Sequence[Used], stored: Sequenc
     directory = layout.sub("usage")
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, invocation)
-    raw = {"format": 1, "invocation": invocation, "used": [list(u) for u in used], "stored": [list(s) for s in stored]}
+    raw = {
+        "format": FORMAT,
+        "invocation": invocation,
+        "used": [list(u) for u in used],
+        "stored": [list(s) for s in stored],
+    }
     atomic.write_atomic(path, json.dumps(raw).encode())
     return path
 
 
 def read(path: str) -> UsageRecord | None:
-    try:
-        with open(path, "rb") as f:
-            raw = json.load(f)
-        return UsageRecord(
-            raw["invocation"],
-            tuple(Used(e, s) for e, s in raw["used"]),
-            tuple((e, int(n)) for e, n in raw["stored"]),
-        )
-    except OSError, ValueError, KeyError, TypeError:
+    """Read the record of an invocation.
+
+    Args:
+        path: The record's file, as `write` returned it.
+
+    Returns:
+        The record, or None when the file is missing, its bytes don't parse or it is of another format.
+    """
+    raw = records.read_json(path, FORMAT)
+    if raw is None:
         return None
+    return UsageRecord(
+        raw["invocation"],
+        tuple(Used(e, s) for e, s in raw["used"]),
+        tuple((e, int(n)) for e, n in raw["stored"]),
+    )

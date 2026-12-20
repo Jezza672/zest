@@ -11,6 +11,7 @@ from zest.core import decide, ir, keys
 from zest.exec import protocol, scheduler
 from zest.exec.runtime import Runtime
 from zest.frontend import types, values
+from zest.frontend.declarations import TaskDecl
 from zest.session import planning
 from zest.state import entries, facts, history, layout, logs, manifests
 
@@ -188,7 +189,7 @@ def test_output_digest_of_a_file_a_directory_and_a_link(tmp_path):
     (out / "sub" / "g.txt").write_text("more")
     (out / "l").symlink_to("f.txt")
     item: Any = SimpleNamespace(outs=(("out", str(out)),), creates=(), local=(), fingerprint=None)
-    outputs = Runtime(str(root.root))._hash_outputs(item, None)
+    outputs = Runtime(str(root.root))._hash_outputs(item, TaskDecl(lambda: None))
     assert outputs.digest.hex() == "644f9d30a30c191609b02ad65b3322ce963800d0494b1ccb4d6897ecda2eb94d"
 
 

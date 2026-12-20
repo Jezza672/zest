@@ -191,15 +191,9 @@ class Expander:
             spec = self.specs[tid]
             seen[tid] = spec
             for link in spec.links:
-                if link.choose is not None:
-                    todo.extend(t for _, t in link.choose.branches)
-                else:
-                    assert link.target is not None, "a link has a target or a choice"
-                    todo.append(link.target)
+                todo.extend(link.targets())
                 for each in link.each:
-                    if each.kind == EachKind.TASK:
-                        assert each.target is not None, "an `each` over a task has a target"
-                        todo.append(each.target)
+                    todo.extend(each.targets())
         return seen
 
     def _linked(self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, set[str]]:
@@ -208,10 +202,8 @@ class Expander:
         fixed: dict[TaskId, set[str]] = {}
         for spec in reachable.values():
             for link in spec.links:
-                targets = [t for _, t in link.choose.branches] if link.choose is not None else [link.target]
                 names = {n for n, _ in link.fixed} | {e.param for e in link.each}
-                for target in targets:
-                    assert target is not None, "a link has a target or a choice"
+                for target in link.targets():
                     fixed[target] = fixed[target] & names if target in fixed else set(names)
         for tid in requested:
             fixed[tid] = set()
@@ -261,10 +253,9 @@ class Expander:
         return self._converted[key]
 
     def _each_values(self, each: ir.Each, vals: Mapping[str, Encoded]) -> list[Encoded]:
-        if each.kind == EachKind.LIST:
+        if each.callback is None:  # a list of values; an `each` over a function names its callback
             return list(each.values)
         assignment = tuple((a, vals[a]) for a in each.args if a in vals)
-        assert each.callback is not None, "an `each` over a function names it"
         got = self.ask.each(each.callback, assignment)
         if isinstance(got, CallbackError):
             raise UsageError(got.message)
@@ -278,7 +269,7 @@ class Expander:
         self._stack.append(tid)
         try:
             vals: dict[str, Encoded] = {}
-            sweeps: list[tuple[ir.ParamSlot, list[Encoded] | None]] = []
+            sweeps: list[tuple[ir.ParamSlot, list[Encoded] | ir.Each]] = []  # an `Each` waits for its values
             for slot in spec.params:
                 if slot.role not in _VALUES:
                     continue
@@ -300,7 +291,7 @@ class Expander:
                     if slot.sweep is not None:
                         sweeps.append((slot, [vals[name]]))
                 elif slot.sweep is not None:
-                    sweeps.append((slot, None))
+                    sweeps.append((slot, slot.sweep))
                 elif slot.default is not None:
                     vals[name] = slot.default
                 else:
@@ -317,16 +308,17 @@ class Expander:
                         self._graph.given[(tid, name)] = text
             lists = []
             for slot, given in sweeps:
-                if given is None:
-                    assert slot.sweep is not None, "only a parameter with a sweep waits for its values"
-                    if slot.sweep.kind == EachKind.TASK:
-                        producer = self._producer(slot.sweep, vals)
+                if isinstance(given, ir.Each):
+                    if given.kind == EachKind.TASK:
+                        producer = self._producer(given, vals)
                         if producer not in self._supplied:
                             raise Awaiting(producer, spec.name, slot.name)
-                        given = self._supplied[producer]
+                        values = self._supplied[producer]
                     else:
-                        given = self._each_values(slot.sweep, vals)
-                lists.append(given)
+                        values = self._each_values(given, vals)
+                else:
+                    values = given
+                lists.append(values)
             swept = tuple(slot.name for slot, _ in sweeps)
             points = []
             for combo in itertools.product(*lists):
@@ -391,24 +383,24 @@ class Expander:
         return run_id
 
     def _producer(self, each: ir.Each, flow: Mapping[str, Encoded]) -> RunId:
-        assert each.target is not None, "an `each` over a task names it"
-        inst = self._instantiate(each.target, flow, {})
+        (target,) = each.targets()
+        inst = self._instantiate(target, flow, {})
         if len(inst.points) != 1 or inst.swept:
-            name = self.specs[each.target].name
+            name = self.specs[target].name
             raise UsageError(f"`each` can't take its values from `{name}`, because it runs more than once")
         return inst.points[0][1]
 
     def _plan_link(
         self, spec: ir.TaskSpec, link: ir.Link, vals: Mapping[str, Encoded]
     ) -> tuple[TaskId, tuple[ir.Each, ...], dict[str, Encoded], dict[str, list[Encoded]], bool]:
-        target = link.target
-        if link.choose is not None:
+        if link.choose is None:
+            (target,) = link.targets()
+        else:
             label = vals[link.choose.param].text
             branches = dict(link.choose.branches)
             if label not in branches:
                 raise UsageError(f"`{link.choose.param}` is `{label}`, but `{spec.name}` offers {', '.join(branches)}")
             target = branches[label]
-        assert target is not None, "a link has a target or a choice"
         fixed = dict(link.fixed)
         known = {e.param: self._each_values(e, vals) for e in link.each if e.kind != EachKind.TASK}
         waiting = any(e.kind == EachKind.TASK for e in link.each)

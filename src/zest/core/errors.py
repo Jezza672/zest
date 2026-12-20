@@ -1,7 +1,16 @@
 """The exceptions that set zest's exit code, which `surfaces/cli` exits with (J49), and `CallbackError`, which a callback
 returns when it can't give a value."""
 
-from typing import NamedTuple
+from typing import NamedTuple, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class HasExitCode(Protocol):
+    """What the errors that end an invocation have in common: `ZestError`, `state.errors.StateError` and
+    `platform.PlatformError`. The three live in layers that don't import each other, so none can subclass
+    another."""
+
+    exit_code: int
 
 
 class ZestError(Exception):

@@ -23,7 +23,7 @@ from enum import StrEnum
 from typing import BinaryIO, NamedTuple
 
 from zest.platform import adapter
-from zest.state import atomic
+from zest.state import atomic, records
 from zest.state.hashing import stat_key
 from zest.state.layout import Layout
 
@@ -318,22 +318,36 @@ def _discard(path: str) -> None:
 # reading ---------------------------------------------------------------------------------------------------
 
 
-def _open(path: str) -> BinaryIO:
-    """The entry file at `path`, which is the entry itself or `entry` inside a directory entry."""
+def _open(path: str) -> BinaryIO | None:
+    """The entry file at `path`, which is the entry itself or `entry` inside a directory entry.
+
+    Returns:
+        The open file, or None when there is no entry at `path`.
+    """
     try:
         return open(path, "rb")
     except IsADirectoryError:
-        return open(os.path.join(path, "entry"), "rb")
+        return records.open_record(os.path.join(path, "entry"))
+    except FileNotFoundError, NotADirectoryError:
+        return None
 
 
-def _read_header(f: BinaryIO) -> tuple[Header, dict]:
-    prefix = f.read(PREFIX.size)
-    if len(prefix) < PREFIX.size:
-        raise ValueError("short entry")
-    magic, version, length = PREFIX.unpack(prefix)
-    if magic != MAGIC or version != VERSION:
-        raise ValueError("not an entry of this format")
-    raw = json.loads(f.read(length))
+def _read_header(f: BinaryIO) -> tuple[Header, dict] | None:
+    """Read the header at the start of an open entry.
+
+    Args:
+        f: The open entry, at its start.
+
+    Returns:
+        The parsed header and the header's raw object, or None when the entry isn't of this format.
+
+    Raises:
+        KeyError: The header lacks a field that entries of this format have.
+        TypeError: A field has the wrong type.
+    """
+    raw = records.read_framed(f, PREFIX, MAGIC, VERSION)
+    if raw is None:
+        return None
     header = Header(
         raw["task"],
         raw["key"],
@@ -350,31 +364,56 @@ def _read_header(f: BinaryIO) -> tuple[Header, dict]:
 
 
 def read_header(layout: Layout, task_id: str, key: str) -> Header | None:
-    """The header of the entry for `key`, or None when there is none or it can't be read. Only the header is
-    read, so the cost doesn't grow with the size of the outputs."""
-    try:
-        with _open(entry_path(layout, task_id, key)) as f:
-            return _read_header(f)[0]
-    except OSError, ValueError, KeyError, TypeError:
+    """The header of the entry for `key`. Only the header is read, so the cost doesn't grow with the size of
+    the outputs.
+
+    Args:
+        layout: The `.zest/` directory.
+        task_id: The task's id.
+        key: The hex of the run's cache key.
+
+    Returns:
+        The header, or None when there is no entry, or its bytes don't parse or are of another format.
+    """
+    f = _open(entry_path(layout, task_id, key))
+    if f is None:
         return None
+    with f:
+        found = _read_header(f)
+    return None if found is None else found[0]
 
 
 def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entry | None:
-    """The whole entry for `key`, or None when there is none or it can't be read. Without `with_data` the
-    inline file data isn't read, which is enough for a run that is up to date."""
+    """The whole entry for `key`.
+
+    Args:
+        layout: The `.zest/` directory.
+        task_id: The task's id.
+        key: The hex of the run's cache key.
+        with_data: Read the inline file data too. Without it the data is empty, which is enough for a run that
+            is up to date.
+
+    Returns:
+        The entry, or None when there is none, or its bytes don't parse or are of another format.
+    """
     path = entry_path(layout, task_id, key)
-    try:
-        with _open(path) as f:
-            header, raw = _read_header(f)
-            sections = raw["sections"]
-            base = f.tell()
-            f.seek(base + sections["value"][0])
-            value = f.read(sections["value"][1]) if raw["has_value"] else None
-            f.seek(base + sections["meta"][0])
-            meta = json.loads(f.read(sections["meta"][1]))
-            f.seek(base + sections["data"][0])
-            data = f.read(sections["data"][1]) if with_data else b""
-    except OSError, ValueError, KeyError, TypeError:
+    f = _open(path)
+    if f is None:
+        return None
+    with f:
+        found = _read_header(f)
+        if found is None:
+            return None
+        header, raw = found
+        sections = raw["sections"]
+        base = f.tell()
+        f.seek(base + sections["value"][0])
+        value = f.read(sections["value"][1]) if raw["has_value"] else None
+        f.seek(base + sections["meta"][0])
+        meta = records.parse_json(f.read(sections["meta"][1]))
+        f.seek(base + sections["data"][0])
+        data = f.read(sections["data"][1]) if with_data else b""
+    if meta is None:
         return None
     outputs = []
     for loc in meta["outputs"]:
@@ -431,12 +470,20 @@ def large_path(entry: Entry, number: int) -> str:
 
 def unchanged(entry: Entry) -> bool:
     """Whether the entry at `entry.path` still has the header `entry` was read with, so that files taken from
-    its `large/` directory belong to the entry that was read and not to one that replaced it."""
-    try:
-        with _open(entry.path) as f:
-            return _read_header(f)[0] == entry.header
-    except OSError, ValueError, KeyError, TypeError:
+    its `large/` directory belong to the entry that was read and not to one that replaced it.
+
+    Args:
+        entry: An entry as `read` returned it.
+
+    Returns:
+        False when the entry is gone or has another header.
+    """
+    f = _open(entry.path)
+    if f is None:
         return False
+    with f:
+        found = _read_header(f)
+    return found is not None and found[0] == entry.header
 
 
 def touch(layout: Layout, task_id: str, key: str) -> None:
@@ -444,5 +491,5 @@ def touch(layout: Layout, task_id: str, key: str) -> None:
     now = time.time()
     try:
         os.utime(entry_path(layout, task_id, key), (now, now))
-    except OSError:
-        pass
+    except FileNotFoundError:
+        pass  # the entry was evicted since it was read; there is no use left to record

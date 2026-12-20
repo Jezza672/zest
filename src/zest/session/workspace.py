@@ -90,4 +90,7 @@ class Workspace:
             self.index.save()
             usage.write(self.layout, self.id, [usage.Used(e, t) for e, t in self.used], self.stored)
         except OSError:
-            pass  # the invocation's results are already out; a record that can't be written is only lost
+            # The invocation's results are already out. The file index only saves hashing next time and the usage
+            # record only feeds the tidy-up's totals, so a `.zest/` that can't be written (read-only or full
+            # filesystem) loses those and nothing else.
+            pass

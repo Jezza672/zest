@@ -42,7 +42,7 @@ class TaskDecl:
         self.kind = kind
         self.local: tuple = ()
         self.version: object = None
-        self.fingerprint = None
+        self.fingerprint: types.FunctionType | None = None
         self.creates: tuple[str, ...] = ()
         self.modifies: tuple[str, ...] = ()
         self.name = fn.__name__
@@ -338,7 +338,7 @@ def cached(
     *,
     local: Sequence[str] = (),
     version: object = None,
-    fingerprint: Callable[..., object] | None = None,
+    fingerprint: types.FunctionType | None = None,
 ) -> TaskDecl | Callable[[object], TaskDecl]:
     """Mark a task as cached, as `@cached`, `@cached(local=...)`, `@cached(version=2)` or
     `@cached(fingerprint=fn)`. A different `version` makes the task rerun; `fingerprint` is a function from an

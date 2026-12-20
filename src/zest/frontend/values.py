@@ -89,14 +89,25 @@ class Definition:
         return self.converter.choices()
 
 
-def definition(loaded: LoadedZestfile, name: str) -> Definition | None:
-    """The `@parameter` of this Zestfile called `name`, or None."""
-    decl = loaded.parameters.get(name)
-    if decl is None:
-        return None
+def definition_of(loaded: LoadedZestfile, decl: ParameterDecl) -> Definition:
+    """The definition of a `@parameter` of this Zestfile, built the first time it is asked for.
+
+    Args:
+        loaded: The Zestfile that defines the parameter.
+        decl: The parameter's declaration.
+
+    Returns:
+        The parameter's definition.
+    """
     if decl.definition is None:
         decl.definition = Definition(decl, loaded.module_name, loaded.directory)
     return decl.definition
+
+
+def definition(loaded: LoadedZestfile, name: str) -> Definition | None:
+    """The `@parameter` of this Zestfile called `name`, or None."""
+    decl = loaded.parameters.get(name)
+    return None if decl is None else definition_of(loaded, decl)
 
 
 def absolute(value: Any, directory: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
@@ -573,9 +584,8 @@ def warn_conflicts(loaded_files: Iterable[LoadedZestfile], warn: Callable[[str],
     """Warn about a `@parameter` that two of the Zestfiles define with different types."""
     seen: dict[str, dict[str, tuple[str, str]]] = {}
     for loaded in loaded_files:
-        for name in loaded.parameters:
-            defined = definition(loaded, name)
-            assert defined is not None
+        for name, decl in loaded.parameters.items():
+            defined = definition_of(loaded, decl)
             seen.setdefault(name, {}).setdefault(loaded.path, (defined.describe(), loaded.path))
     for name, where in seen.items():
         if len({described for described, _ in where.values()}) > 1:
@@ -638,9 +648,8 @@ def help_rows(resolved: Resolved) -> list[Row]:
 def shared_rows(loaded: LoadedZestfile) -> list[Row]:
     """A row for each `@parameter` the Zestfile defines, with its default."""
     rows = []
-    for name in loaded.parameters:
-        defined = definition(loaded, name)
-        assert defined is not None
+    for name, decl in loaded.parameters.items():
+        defined = definition_of(loaded, decl)
         choices = defined.choices()
         shown = callbacks.show_choices(choices) if choices else defined.converter.shown()
         if defined.default is MISSING:

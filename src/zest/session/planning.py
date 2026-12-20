@@ -160,7 +160,6 @@ class Planner:
         self._writes: dict[str, list[ir.Write]] = {}
         self._prep: dict[RunId, Prepared] = {}  # what `plan` learned making a key, for the runs about to start
         self._clashed: set[str] = set()  # output locations a hash-clash warning was shown for
-        self._stale: set[RunId] = set()  # runs whose entry needs `local=` copies that aren't there
         self._warned: set[str] = set()  # tasks whose f-string warnings were shown
 
     # decisions -------------------------------------------------------------------------------------------
@@ -174,8 +173,9 @@ class Planner:
 
         Returns:
             `UpToDate` with the run's envelope when its entry is in place, `Restore` with the job that puts the
-            entry's outputs back, and `Start` when the run has to run. The job returns None when the entry
-            can't be used after all: it was evicted meanwhile or the `local=` copies it needs aren't there.
+            entry's outputs back, and `Start` when the run has to run. The job returns a `Start` instead of
+            the envelope when the entry can't be used after all: it was evicted meanwhile, or the `local=`
+            copies it needs aren't there, which `Start.replaces_entry` says.
 
         Raises:
             UsageError: The key of a run can't be built.
@@ -186,50 +186,36 @@ class Planner:
         spec = self.zestfiles.specs[run.task]
         rerun = rerun_for(self.args, spec)
         prep = self.prepare(run_id, results) if cacheable(spec) else None
-        header = None
-        states: tuple[str, ...] = ()
         outputs = self.outputs(run_id)
         found = [p for _, p in outputs.outs] + [p for _, p in outputs.creates]
         read = {location: manifests.read(self.layout, location) for location in found}
         self._warn_clashes(spec, outputs.keyed, read)
-        if prep is not None:
-            self._prep[run_id] = prep
-            if not rerun:
-                header, states = self.entry_facts(spec, prep.key, found, outputs.keyed, read=read)
-        run_facts = decide.RunFacts(
-            kind=spec.kind,
-            flags=spec.flags,
-            rerun=rerun,
-            key=prep.key if prep is not None else None,
-            entry=header,
-            locations=states,
-            modifies=True if spec.outputs.modifies else None,
-        )
-        decision = decide.action_for(run_facts)
-        if decision.action not in (decide.Action.UP_TO_DATE, decide.Action.RESTORE) or prep is None or header is None:
+        if prep is None:
+            return Start()
+        self._prep[run_id] = prep
+        if rerun:
+            return Start()
+        header, states = self.entry_facts(spec, prep.key, found, outputs.keyed, read=read)
+        entry = self._read_entry(spec, prep.key.hex(), header)
+        if entry is None:
             return Start()
         key = prep.key.hex()
         name = entries.entry_id(spec.id, key)
-        entry = entries.read(self.layout, spec.id, key, with_data=False)
-        if entry is None:
-            return Start()
-        if decision.action == decide.Action.UP_TO_DATE:
+        run_facts = decide.RunFacts(kind=spec.kind, flags=spec.flags, key=prep.key, entry=entry, locations=states)
+        if decide.action_for(run_facts).action == decide.Action.UP_TO_DATE:
             if not restore.local_intact(entry, self.index):
-                self._stale.add(run_id)
-                return Start()
+                return Start(replaces_entry=True)
             entries.touch(self.layout, spec.id, key)
             self._prep.pop(run_id, None)
             return UpToDate(protocol.cached_envelope(run_id, entry, name))
 
-        def restoring() -> ResultEnvelope | None:
-            """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
-            the `local=` copies it needs aren't there."""
+        def restoring() -> ResultEnvelope | Start:
+            """Put the entry's outputs in place, or say that the run has to run instead."""
             stored = entries.read(self.layout, spec.id, key, with_data=True)
             if stored is None:
-                return None
+                return Start()
             if not restore.local_intact(stored, self.index):
-                self._stale.add(run_id)
-                return None
+                return Start(replaces_entry=True)
             try:
                 restore.restore(
                     self.layout,
@@ -238,10 +224,10 @@ class Planner:
                     name,
                     dict(outputs.keyed),
                     self.index,
-                    force=bool(self.args.flag("force")),
+                    force=self.args.flag("force"),
                 )
             except entries.EntryGone:
-                return None
+                return Start()
             except restore.RestoreBlocked as e:
                 raise UsageError(_blocked_message(spec.name, e.paths, self.zestfiles.project.cwd)) from e
             except OSError as e:
@@ -256,12 +242,13 @@ class Planner:
 
         return Restore(restoring)
 
-    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> WorkItem:
+    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], start: Start) -> WorkItem:
         """The work item for a run that `plan` said has to run.
 
         Args:
             run_id: The run.
             results: The envelope of each finished run, which holds the results of the run's dependencies.
+            start: The answer that said the run has to run, which says whether the run replaces its entry.
 
         Returns:
             The work item. A run that has a cache key carries it, with the facts the job checks after the run.
@@ -277,7 +264,7 @@ class Planner:
             history.store_listing(self.layout, digest, data)
         return item._replace(
             cached=True,
-            replace=rerun_for(self.args, spec) or run_id in self._stale,
+            replace=rerun_for(self.args, spec) or start.replaces_entry,
             key=prep.key.hex(),
             components=tuple(sorted(prep.components.items())),
             listings=tuple(prep.listings),
@@ -307,11 +294,10 @@ class Planner:
                 p not in results or results[p].status != protocol.Status.OK for p in edge.producers
             ):
                 return None
-        prep = self.prepare(run_id, results)
-        key = prep.key.hex()
+        key = self.prepare(run_id, results).key.hex()
         header = facts.lookup(self.layout, spec.id, spec.full_path, key, self.outputs(run_id).keyed)
-        entry = entries.read(self.layout, spec.id, key, with_data=False) if header is not None else None
-        if header is None or entry is None:
+        entry = self._read_entry(spec, key, header)
+        if entry is None:
             return None
         return protocol.cached_envelope(run_id, entry, entries.entry_id(spec.id, key))
 
@@ -440,9 +426,8 @@ class Planner:
             callbacks = self.zestfiles.callbacks
             loaded, decl = callbacks.tasks[key]
             extra = [s.shared.decl.fn.__name__ for s in callbacks.slots.get(key, {}).values() if s.shared is not None]
-            fingerprint = getattr(decl, "fingerprint", None)
-            if fingerprint is not None:
-                extra.append(fingerprint.__name__)
+            if decl.fingerprint is not None:
+                extra.append(decl.fingerprint.__name__)
             owned = decl.owner is not None
             self._code[key] = codedigest.task_code(
                 self.layout,
@@ -578,6 +563,22 @@ class Planner:
         )
 
     # facts -----------------------------------------------------------------------------------------------
+
+    def _read_entry(self, spec: ir.TaskSpec, key: str, header: entries.Header | None) -> entries.Entry | None:
+        """Read the cache entry whose header a lookup returned, without the inline data of its files.
+
+        Args:
+            spec: The task.
+            key: The hex of the run's cache key.
+            header: The entry's header as `facts.lookup` returned it, None when there is no entry for this task
+                and these values.
+
+        Returns:
+            The entry, or None when `header` is None or the entry was evicted since the header was read.
+        """
+        if header is None:
+            return None
+        return entries.read(self.layout, spec.id, key, with_data=False)
 
     def entry_facts(
         self,
