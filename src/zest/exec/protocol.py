@@ -165,6 +165,10 @@ class WorkItem(NamedTuple):
 
     The entry records those files by digest and doesn't store them.
     """
+    modifies: tuple[str, ...] = ()
+    """The `@modifies` patterns of the task, relative to `modifies_base`; empty for a task without any."""
+    modifies_base: str = ""
+    """The directory the `@modifies` patterns start from: the task's Zestfile's directory."""
 
 
 class ErrorInfo(NamedTuple):

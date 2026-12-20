@@ -162,6 +162,28 @@ def expand(
     return [Path(p) for p in found]
 
 
+def files_matching(patterns: Sequence[str], base: str) -> list[str]:
+    """List the files that `@modifies` patterns match now.
+
+    A pattern that matches nothing, and a name that isn't a file, adds no file and is no error: the files a task
+    edits can be missing before it runs.
+
+    Args:
+        patterns: The patterns, as given to `@modifies`. Relative ones start at `base`.
+        base: The directory relative patterns start at.
+
+    Returns:
+        The absolute normalised paths, each once, sorted.
+    """
+    found: set[str] = set()
+    for pattern in patterns:
+        try:
+            found.update(str(p) for p in expand([pattern], base, allow_empty=True))
+        except EvaluationError:
+            continue
+    return sorted(found)
+
+
 def covers(
     patterns: Sequence[str | os.PathLike[str]],
     base: str,

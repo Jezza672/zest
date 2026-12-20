@@ -453,6 +453,21 @@ def _write(
                 written[rel] = manifests.stat_of(path, os.lstat(path))
 
 
+def create_file(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
+    """Write one stored file or link of an entry to a path that doesn't exist yet.
+
+    Args:
+        entry: The entry the file belongs to, read with its data.
+        f: The file or link.
+        path: Where to create it.
+
+    Raises:
+        FileExistsError: Something is at `path`.
+        OSError: The file can't be written.
+    """
+    _create(entry, f, path)
+
+
 def _create(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
     """Create a file or link at a path that must not exist.
 

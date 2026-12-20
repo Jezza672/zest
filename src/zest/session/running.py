@@ -188,15 +188,9 @@ class Runner:
             The exit code: 0, or `RunFailed.exit_code` when a task or source failed.
 
         Raises:
-            UsageError: A task uses `@modifies`, or a result isn't what a fan-out was planned from.
+            UsageError: A result isn't what a fan-out was planned from.
         """
         specs = self.zestfiles.specs
-        for run in built.graph.runs.values():
-            if specs[run.task].outputs.modifies:
-                raise UsageError(
-                    f"`{specs[run.task].name}` uses `@modifies`, which this version of Zest can't run\n"
-                    "run it by hand, or declare the files it writes with `Out` or `@creates`"
-                )
         planner, events = self._parts(built.graph, built.typed)
         planner.refuse_unusable()
         sched = Scheduler(

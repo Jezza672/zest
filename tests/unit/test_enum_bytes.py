@@ -40,6 +40,10 @@ def test_decision_and_location_words_are_plain_strings():
         "RESTORE": "restore",
         "RUN": "run",
         "UNKNOWN": "unknown",
+        "RESTORE_AFTER": "restore-after",
+        "SKIP": "skip",
+        "COMPLETE": "complete",
+        "STOP": "stop",
     }
     assert _members(decide.Reason) == {
         "SOURCE": "source",
@@ -48,11 +52,16 @@ def test_decision_and_location_words_are_plain_strings():
         "RERUN": "rerun",
         "ALWAYS": "always",
         "NOT_CACHED": "not-cached",
-        "MODIFIES": "modifies",
         "PENDING": "pending",
         "NO_ENTRY": "no-entry",
         "UP_TO_DATE": "up-to-date",
         "RESTORE": "restore",
+        "NEW_CONTENT": "new-content",
+        "BEFORE_STATE": "before-state",
+        "AFTER_STATE": "after-state",
+        "MIXED_STATE": "mixed-state",
+        "AFTER_EVICTED": "after-evicted",
+        "AMBIGUOUS_STATE": "ambiguous-state",
     }
     assert _members(planning.Phase) == {"PLAN": "plan", "EXECUTE": "execute"}
     assert "phase" not in decide.RunFacts._fields

@@ -333,9 +333,9 @@ def test_a_static_source_whose_pattern_matches_a_created_file_says_how_to_list_i
     assert "separate invocations" not in error
 
 
-def test_a_static_source_over_a_modified_directory_doesnt_suggest_excluding_it():
-    writer = _run("w", [ir.Write("/p/gen", ir.WriteKind.MODIFIES)], name="fmt")
-    error = str(static_source_conflict(_run("s", name="rtl"), "/p/gen", writer, writer.writes[0], "**/*.sv", "/p"))
+def test_a_static_source_over_a_modified_file_doesnt_suggest_excluding_it():
+    writer = _run("w", [ir.Write("/p/gen/a.sv", ir.WriteKind.MODIFIES)], name="fmt")
+    error = str(static_source_conflict(_run("s", name="rtl"), "/p/gen/a.sv", writer, writer.writes[0], "**/*.sv", "/p"))
     first, second = error.split("\n")
     assert "which `fmt (block=w)` modifies" in first
     assert "exclude" not in error

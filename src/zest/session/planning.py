@@ -21,13 +21,13 @@ from zest.core.ir import RunId, TaskSpec
 from zest.exec import protocol
 from zest.exec.protocol import ResultEnvelope, WorkItem
 from zest.exec.scheduler import Restore, Start, UpToDate
-from zest.frontend import codedigest
+from zest.frontend import codedigest, globbing
 from zest.session.graphing import Evaluation, run_location, run_paths
 from zest.session.items import Outputs, WorkItems
 from zest.session.loading import Zestfiles, relative
 from zest.session.ports import CommandLine, Terminal, rerun_for
 from zest.session.workspace import Workspace
-from zest.state import entries, facts, hashing, history, manifests, restore
+from zest.state import entries, facts, hashing, history, manifests, modifies, restore
 
 
 class Phase(StrEnum):
@@ -140,15 +140,12 @@ def cacheable(spec: TaskSpec) -> bool:
         spec: The task.
 
     Returns:
-        False for a source, a task that isn't cached, an `@always` or `@interactive` task, and one that uses
-        `@modifies`.
+        False for a source, a task that isn't cached, and an `@always` or `@interactive` task. A task that uses
+        `@modifies` has a key that leaves out its files; its entries are those of the file states it saw.
     """
     flags = spec.flags
     return bool(
-        spec.kind != ir.Kind.SOURCE
-        and flags & ir.Flag.CACHED
-        and not flags & (ir.Flag.ALWAYS | ir.Flag.INTERACTIVE)
-        and not spec.outputs.modifies
+        spec.kind != ir.Kind.SOURCE and flags & ir.Flag.CACHED and not flags & (ir.Flag.ALWAYS | ir.Flag.INTERACTIVE)
     )
 
 
@@ -232,6 +229,8 @@ class Planner:
         self._prep[run_id] = prep
         if rerun:
             return Start()
+        if spec.outputs.modifies:
+            return self._plan_modifies(run_id, spec, prep)
         entry, states = self.entry_facts(spec, prep.key, found, outputs.keyed, read=read)
         if entry is None:
             return Start()
@@ -287,6 +286,98 @@ class Planner:
 
         return Restore(restoring)
 
+    def _plan_modifies(self, run_id: RunId, spec: TaskSpec, prep: Prepared) -> Start | UpToDate | Restore:
+        """Decide a run of a `@modifies` task from the states recorded under its key (wiki Architecture §6).
+
+        Args:
+            run_id: The run.
+            spec: The run's task.
+            prep: The run's key and what was learned computing it.
+
+        Returns:
+            `UpToDate` when the files already have the change, `Restore` with the job that puts the recorded
+            *after* files in place, and `Start` when the task has to run.
+
+        Raises:
+            UsageError: The files are a mix of recorded states that can't be completed safely.
+        """
+        layout = self.layout
+        key = prep.key.hex()
+        directory = self.zestfiles.files[spec.locator.zestfile].directory
+        current = modifies.snapshot(self.index, globbing.files_matching(spec.outputs.modifies, directory))
+        found = modifies.read_records(layout, spec.id, key)
+        state = decide.ModifiesState(
+            modifies.listing(current),
+            tuple(
+                decide.ModifiesRecord(r.id, r.before, r.after, modifies.is_stored(layout, spec.id, key, r.after_digest))
+                for r in found
+            ),
+        )
+        decision = decide.action_for(decide.RunFacts(kind=spec.kind, flags=spec.flags, key=prep.key, modifies=state))
+        start = self.zestfiles.project.cwd
+        if decision.action == decide.Action.STOP:
+            raise UsageError(_stop_message(spec.name, decision.reason, list(decision.detail), start))
+        if decision.action == decide.Action.RUN:
+            return Start()
+        chosen = next(r for r in found if r.id == decision.detail[0])
+        name = entries.entry_id(spec.id, modifies.entry_key(key, chosen.after_digest))
+        after_key = modifies.entry_key(key, chosen.after_digest)
+        if decision.action == decide.Action.SKIP:
+            self._prep.pop(run_id, None)
+            entry = entries.read(layout, spec.id, after_key, with_data=False)
+            if entry is None:
+                return UpToDate(ResultEnvelope(run_id, protocol.Status.OK, result_digest=chosen.result, restored=True))
+            entries.touch(layout, spec.id, after_key)
+            return UpToDate(protocol.cached_envelope(run_id, entry, name))
+        completing = decision.action == decide.Action.COMPLETE
+        wanted = dict(chosen.after)
+        now = dict(state.current)
+        changing = sorted(p for p in now.keys() | wanted.keys() if now.get(p) != wanted.get(p))
+
+        def putting_back() -> ResultEnvelope | Start:
+            """Put the files of the recorded *after* state in place.
+
+            Returns:
+                The envelope to use as the run's result; a `Start` when the files aren't stored, which is only
+                the answer for a state that was restored whole.
+
+            Raises:
+                UsageError: Putting the files back would replace or remove a file Zest has no copy of, the files
+                    that complete a mixed state are no longer stored, or a file can't be written.
+            """
+            stored = entries.read(layout, spec.id, after_key, with_data=True)
+            if stored is None:
+                if completing:
+                    raise UsageError(_stop_message(spec.name, decide.Reason.AFTER_EVICTED, changing, start))
+                return Start()
+            try:
+                modifies.put_back(
+                    stored,
+                    now,
+                    wanted,
+                    self.index,
+                    modifies.is_stored(layout, spec.id, key, chosen.id),
+                    force=self.args.flag("force"),
+                )
+            except entries.EntryGone as e:
+                raise UsageError(
+                    f"`{spec.name}`'s recorded files were removed from the cache while they were being restored\n"
+                    "run the task again with `--rerun`"
+                ) from e
+            except restore.RestoreBlocked as e:
+                raise UsageError(_blocked_message(spec.name, e.paths, start)) from e
+            except OSError as e:
+                raise UsageError(
+                    f"`{spec.name}` couldn't be restored from the cache: "
+                    f"{f'{e.strerror}: {e.filename}' if e.strerror and e.filename else e}\n"
+                    "free the file it names, or run the task again with `--rerun`"
+                ) from e
+            entries.touch(layout, spec.id, after_key)
+            self._prep.pop(run_id, None)
+            return protocol.cached_envelope(run_id, stored, name)
+
+        return Restore(putting_back)
+
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], start: Start) -> WorkItem:
         """Build the work item for a run that has to run.
 
@@ -333,7 +424,7 @@ class Planner:
             applies, it waits for something other than the sources in `results`, or no entry exists.
         """
         spec = self.zestfiles.specs[self.graph.runs[run_id].task]
-        if not self.workspace.exists or not cacheable(spec) or rerun_for(self.args, spec):
+        if not self.workspace.exists or not cacheable(spec) or spec.outputs.modifies or rerun_for(self.args, spec):
             return None
         for edge in self.graph.edges.get(run_id, ()):
             if edge.node is not None or any(
@@ -442,9 +533,10 @@ class Planner:
             run_id: The run.
 
         Returns:
-            Its output directory and `@creates` paths, as absolute paths.
+            Its output directory, `@creates` paths and the files its `@modifies` patterns match, as absolute paths.
         """
-        if run_id not in self._writes:
+        modifying = bool(self.zestfiles.specs[self.graph.runs[run_id].task].outputs.modifies)
+        if run_id not in self._writes or modifying:  # the files a `@modifies` pattern matches change as runs finish
             found = run_paths(self.zestfiles, self.graph, [run_id], False)
             self._writes[run_id] = list(found[0].writes) if found else []
         return self._writes[run_id]
@@ -566,6 +658,12 @@ class Planner:
             # An entry holds no content for these files, so another policy needs another entry.
             comps["local"] = hashing.frame(*(str(x).encode() for x in sorted(spec.outputs.local)))
         writes = self.writes(run_id)
+        starts: dict[str, list[str]] = {}
+        for pattern in spec.outputs.modifies:
+            directory = self.zestfiles.files[spec.locator.zestfile].directory
+            starts.setdefault(locations.modifies_start(directory, pattern), []).append(pattern)
+        for start, patterns in starts.items():
+            comps[f"location:modifies:{start}"] = hashing.frame(*(p.encode() for p in patterns))
         for w in writes:
             if w.kind == ir.WriteKind.OUT:
                 comps["location:out"] = w.path.encode()
@@ -693,6 +791,38 @@ def _blocked_message(task: str, paths: list[str], start: str) -> str:
     )
 
 
+def _stop_message(task: str, reason: decide.Reason, paths: list[str], start: str) -> str:
+    """Word the error for a `@modifies` task whose files can't be put right without applying its change twice.
+
+    Args:
+        task: The name of the task.
+        reason: `Reason.AFTER_EVICTED` when the files that complete the change are no longer stored, otherwise
+            `Reason.AMBIGUOUS_STATE`.
+        paths: The files that differ from the state the change would complete.
+        start: The directory the file names are shown relative to.
+
+    Returns:
+        The message, which names up to three files and says what the user can do.
+    """
+    shown = ", ".join(f"`{relative(p, start)}`" for p in paths[:3])
+    if len(paths) > 3:
+        shown += f" and {len(paths) - 3} more"
+    if reason == decide.Reason.AMBIGUOUS_STATE:
+        what = (
+            f"the files of `{task}` are a mix of states it recorded that could be completed in more than one way, "
+            f"and {shown} differ between them"
+        )
+    else:
+        what = (
+            f"`{task}` has changed some of its files already, but the files that complete the change ({shown}) "
+            "are no longer in the cache"
+        )
+    return (
+        f"{what}, so running it would apply its change twice to the files that already have it\n"
+        "restore the files to their content before the change, or run the task again with `--rerun`"
+    )
+
+
 _REASONS: dict[decide.Reason, str] = {
     decide.Reason.SOURCE: "evaluated on every invocation",
     decide.Reason.INTERACTIVE: "interactive",
@@ -700,10 +830,15 @@ _REASONS: dict[decide.Reason, str] = {
     decide.Reason.RERUN: "--rerun",
     decide.Reason.ALWAYS: "always runs",
     decide.Reason.NOT_CACHED: "not cached",
-    decide.Reason.MODIFIES: "modifies files",
     decide.Reason.NO_ENTRY: "no entry yet",
     decide.Reason.UP_TO_DATE: "up to date",
     decide.Reason.RESTORE: "restore",
+    decide.Reason.NEW_CONTENT: "its files have content it hasn't seen",
+    decide.Reason.BEFORE_STATE: "its files are in a state it changed before",
+    decide.Reason.AFTER_STATE: "its files already have its change",
+    decide.Reason.MIXED_STATE: "some of its files have its change",
+    decide.Reason.AFTER_EVICTED: "the files that hold its change were removed from the cache",
+    decide.Reason.AMBIGUOUS_STATE: "its files could be completed in more than one way",
 }
 
 

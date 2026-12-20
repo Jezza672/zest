@@ -439,7 +439,8 @@ def run_location(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> str:
 def run_paths(zestfiles: Zestfiles, graph: Graph, run_ids: Sequence[RunId], reads: bool = True) -> list[RunPaths]:
     """Find what each of the runs writes and, when `reads`, the `Path` values it receives.
 
-    A source writes nothing, and is left out when it receives no `Path`.
+    A source writes nothing, and is left out when it receives no `Path`. A task that declares `@modifies`
+    writes each file its patterns match now.
 
     Args:
         zestfiles: The loaded Zestfiles.
@@ -468,6 +469,10 @@ def run_paths(zestfiles: Zestfiles, graph: Graph, run_ids: Sequence[RunId], read
             for template in spec.outputs.creates:
                 rendered = locations.render_template(template, assignment, run.keyed)
                 writes.append(ir.Write(locations.templated_location(directory, rendered), ir.WriteKind.CREATES))
+            writes.extend(
+                ir.Write(path, ir.WriteKind.MODIFIES)
+                for path in globbing.files_matching(spec.outputs.modifies, directory)
+            )
         read = [p for _, enc in run.own for p in paths_in(enc)] if reads else []
         if spec.kind == ir.Kind.SOURCE and not read:
             continue
@@ -691,7 +696,7 @@ class Growth(FanOut):
             """
             found = []
             for r, w in writes:
-                pattern = source.covering(w.path, w.kind != ir.WriteKind.CREATES)
+                pattern = source.covering(w.path, w.kind == ir.WriteKind.OUT)
                 if pattern is not None:
                     found.append(static_source_conflict(source_label, w.path, r, w, pattern, source.base))
             return found

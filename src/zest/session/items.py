@@ -268,6 +268,8 @@ class WorkItems:
             scratch_dir=os.path.abspath(os.environ["ZEST_SCRATCH_DIR"]) if os.environ.get("ZEST_SCRATCH_DIR") else None,
             fingerprint=bool(spec.outputs.fingerprint),
             local=tuple(spec.outputs.local),
+            modifies=tuple(spec.outputs.modifies),
+            modifies_base=loaded.directory if spec.outputs.modifies else "",
             snapshots=(loaded.digest,),
             **extra,
         )

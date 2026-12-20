@@ -376,14 +376,15 @@ def test_a_task_with_pending_inputs_is_unknown():
     assert result == decide.Decision(decide.Action.UNKNOWN, decide.Reason.PENDING, ("r1",))
 
 
-def test_a_modifies_task_runs():
-    result = decide.action_for(decide.RunFacts(flags=CACHED, key=b"k", entry=object(), modifies=1))
-    assert result == decide.Decision(decide.Action.RUN, decide.Reason.MODIFIES, ())
+def test_a_modifies_task_is_decided_from_its_recorded_states():
+    state = decide.ModifiesState((("/p/a", "d1"),))
+    result = decide.action_for(decide.RunFacts(flags=CACHED, key=b"k", modifies=state))
+    assert result == decide.Decision(decide.Action.RUN, decide.Reason.NEW_CONTENT, ())
 
 
-def test_a_modifies_task_runs_before_a_pending_input_is_considered():
-    facts_ = decide.RunFacts(flags=CACHED, modifies=1, pending="r1")
-    assert decide.action_for(facts_) == decide.Decision(decide.Action.RUN, decide.Reason.MODIFIES, ())
+def test_a_modifies_task_with_a_pending_input_is_unknown():
+    facts_ = decide.RunFacts(flags=CACHED, modifies=decide.ModifiesState(()), pending="r1")
+    assert decide.action_for(facts_) == decide.Decision(decide.Action.UNKNOWN, decide.Reason.PENDING, ("r1",))
 
 
 def test_each_rule_wins_over_the_next_when_both_apply():
@@ -393,8 +394,8 @@ def test_each_rule_wins_over_the_next_when_both_apply():
         (decide.RunFacts(downstream_of_interactive=True, rerun=True), decide.Reason.DOWNSTREAM_OF_INTERACTIVE),
         (decide.RunFacts(rerun=True, flags=ir.Flag.ALWAYS), decide.Reason.RERUN),
         (decide.RunFacts(flags=ir.Flag.ALWAYS), decide.Reason.ALWAYS),
-        (decide.RunFacts(flags=ir.Flag(0), modifies=1), decide.Reason.NOT_CACHED),
-        (decide.RunFacts(flags=CACHED, modifies=1, pending="r1"), decide.Reason.MODIFIES),
+        (decide.RunFacts(flags=ir.Flag(0), modifies=decide.ModifiesState(())), decide.Reason.NOT_CACHED),
+        (decide.RunFacts(flags=CACHED, modifies=decide.ModifiesState(()), pending="r1"), decide.Reason.PENDING),
         (decide.RunFacts(flags=CACHED, pending="r1", key=None), decide.Reason.PENDING),
         (decide.RunFacts(flags=CACHED, key=None, locations=(HOLD,)), decide.Reason.NO_ENTRY),
         (decide.RunFacts(flags=CACHED, key=b"k", entry=object(), locations=(HOLD,)), decide.Reason.UP_TO_DATE),
