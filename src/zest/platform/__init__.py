@@ -26,6 +26,9 @@ def unsupported(platform: str, operation: str) -> PlatformError:
     Args:
         platform: The platform's name, as shown to the user.
         operation: What the operation does, as a phrase such as "cloning a file".
+
+    Returns:
+        The error, saying the operation isn't supported on the platform.
     """
     return PlatformError(f"{operation} isn't supported on {platform}")
 

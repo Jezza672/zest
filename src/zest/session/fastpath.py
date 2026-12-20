@@ -19,6 +19,9 @@ def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str
     Args:
         specs: The specs of the Zestfile's tasks.
         show_all: Include hidden tasks.
+
+    Returns:
+        One `(name, description, cached)` tuple for each task.
     """
     return [
         (
@@ -34,10 +37,14 @@ def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str
 
 
 def shared_parameters(zestfiles: Zestfiles) -> list[tuple[str, str, str, str]]:
-    """List the `@parameter`s of the nearest Zestfile as (name, type or choices, description, default).
+    """List the `@parameter`s of the nearest Zestfile.
 
     Args:
         zestfiles: The loaded Zestfiles.
+
+    Returns:
+        One `(name, type or choices, description, default)` tuple for each parameter; empty when there is no
+        Zestfile.
     """
     loaded = zestfiles.nearest_loaded()
     return [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
@@ -95,6 +102,9 @@ def task_help(plan: Plan, resolved: list[values.Resolved], index: int, locations
         resolved: The resolved runs of `plan`.
         index: The request in `plan` to describe.
         locations: The output directories of the task's runs, which are known when no value is missing.
+
+    Returns:
+        The help for the task.
     """
     root = resolved[index]
     spec = root.request.spec

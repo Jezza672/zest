@@ -37,7 +37,7 @@ class CommandLine(Protocol):
     passthrough: list[str]
 
     def flag(self, key: str) -> str | bool:
-        """The value of a flag.
+        """Look up the value of a flag.
 
         Args:
             key: The flag's key in the flag table.
@@ -138,7 +138,7 @@ class Terminal(Protocol):
 
 
 def will_execute(args: CommandLine) -> bool:
-    """Whether the command will run tasks.
+    """Say whether the command will run tasks.
 
     Args:
         args: The parsed command line.
@@ -150,7 +150,7 @@ def will_execute(args: CommandLine) -> bool:
 
 
 def rerun_for(args: CommandLine, spec: TaskSpec) -> bool:
-    """Whether `--rerun` applies to the runs of a task.
+    """Say whether `--rerun` applies to the runs of a task.
 
     Args:
         args: The parsed command line.

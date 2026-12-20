@@ -65,10 +65,13 @@ def _parents() -> dict[int, int]:
 
 
 def descendants(pid: int) -> list[int]:
-    """List every process below a process, found through the parent ids in /proc.
+    """Find every process below a process, through the parent ids in /proc.
 
     Args:
         pid: The process id.
+
+    Returns:
+        The ids of the children, grandchildren and so on; empty when the process has none.
     """
     parents = _parents()
     children: dict[int, list[int]] = {}
@@ -94,21 +97,27 @@ def stop_tree(pid: int, grace: float = 3.0, proc: subprocess.Popen | None = None
 
 
 def boot_id() -> str:
-    """The identifier of this boot of the machine, which changes when it restarts."""
+    """Identify this boot of the machine, which changes when it restarts."""
     with open("/proc/sys/kernel/random/boot_id") as f:
         return f.read().strip()
 
 
 def pid_namespace() -> str:
-    """The identifier of the PID namespace of this process."""
+    """Identify the PID namespace of this process."""
     return os.readlink("/proc/self/ns/pid")
 
 
 def process_start_time(pid: int) -> int:
-    """The process's start time in clock ticks since boot, field 22 of /proc/<pid>/stat.
+    """Read when a process started, which tells a process from a later one that reuses its id.
 
     Args:
         pid: The process id.
+
+    Returns:
+        The start time in clock ticks since boot, from field 22 of /proc/<pid>/stat.
+
+    Raises:
+        OSError: The process doesn't exist.
     """
     with open(f"/proc/{pid}/stat", "rb") as f:
         data = f.read().decode(errors="replace")

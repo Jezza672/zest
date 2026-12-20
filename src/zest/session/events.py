@@ -73,8 +73,10 @@ class RunEvents:
     def collecting_check_failures(self) -> Generator[None]:
         """Keep the access check's failures of sources in `check_failures` instead of reporting them.
 
-        This is for sources that are evaluated before any task runs and whose failure is raised as a check
-        error.
+        This is for sources that are evaluated before any task runs and whose failure is raised as a check error.
+
+        Yields:
+            Nothing. The failures that arise inside the `with` block are collected.
         """
         self._collecting = True
         try:
@@ -169,15 +171,18 @@ class RunEvents:
         )
 
     def _names(self, chain: list[RunId]) -> tuple[str, ...]:
-        """The names of the tasks of a chain, leaving out its last run, which is the failed one.
+        """Name the tasks of a chain, leaving out its last run, which is the failed one.
 
         Args:
             chain: Run ids from a requested run down to the failed run.
+
+        Returns:
+            The task names, from the requested run down.
         """
         return tuple(self.zestfiles.specs[self.graph.runs[r].task].name for r in chain[:-1])
 
     def _rerun(self, typed: str, given: tuple[str, ...], passthrough: bool = False) -> Rerun:
-        """The facts of a command that runs a task again.
+        """Make the facts of a command that runs a task again.
 
         Args:
             typed: The task as it is named on the command line.
@@ -196,11 +201,14 @@ class RunEvents:
         )
 
     def _from_command_line(self, run_id: RunId, linked: set[str]) -> dict[str, str]:
-        """The parameters of a run that take their value from the command line, with the text they were given.
+        """Find the parameters of a run that take their value from the command line.
 
         Args:
             run_id: The run.
             linked: The parameters whose value a link fixes, which the command line doesn't give.
+
+        Returns:
+            The text each of those parameters was given on the command line, by parameter name.
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
@@ -215,13 +223,16 @@ class RunEvents:
         return found
 
     def _again(self, run_id: RunId) -> Rerun:
-        """The command that reruns a failed run.
+        """Build the command that reruns a failed run.
 
         It is the task as typed for a requested run, else the task itself with its values. When a value fixed by
         a link can't be written on the command line, it is the command for the task that links it.
 
         Args:
             run_id: The failed run.
+
+        Returns:
+            The parts of the command.
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
@@ -248,13 +259,16 @@ class RunEvents:
         return self._rerun(self.zestfiles.typed_name(spec), given)
 
     def _rerun_requested(self, run_id: RunId) -> Rerun:
-        """The command that runs a requested task again.
+        """Build the command that runs a requested task again.
 
         It has the task as it was typed, and the `key=value` pairs and `--` arguments that some run it needs
         takes.
 
         Args:
             run_id: The requested run.
+
+        Returns:
+            The parts of the command.
         """
         specs = self.zestfiles.specs
         owners = [
@@ -263,11 +277,15 @@ class RunEvents:
         ]
 
         def taken(key: str, text: str) -> bool:
-            """Whether a command-line value reaches a parameter of one of the runs' tasks.
+            """Say whether a command-line value reaches a parameter of one of the runs' tasks.
 
             Args:
                 key: The name on the command line, possibly prefixed by a task name.
                 text: The value.
+
+            Returns:
+                True when a task of one of the runs has a parameter by that name with that text, and the prefix, if any,
+                names the task.
             """
             owner, dot, name = key.rpartition(".")
             return any(found.get(name) == text and (not dot or spec.name == owner) for spec, found in owners)

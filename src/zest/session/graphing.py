@@ -179,7 +179,7 @@ class _StaticSource(NamedTuple):
 
 
 def label(name: str, own: Sequence[tuple[str, Encoded]]) -> str:
-    """A run as shown in an error message: its task and the first values it receives.
+    """Describe a run for an error message: its task and the first values it receives.
 
     Args:
         name: The task's name.
@@ -195,7 +195,7 @@ def label(name: str, own: Sequence[tuple[str, Encoded]]) -> str:
 
 
 def expand(zestfiles: Zestfiles, specs: list[TaskSpec]) -> Plan:
-    """The requested tasks and what they `needs`, each run once, dependencies before dependants.
+    """Expand the requested tasks and what they `needs` into requests, each run once, dependencies before dependants.
 
     This is the declared shape of the tasks, for `--help`: it doesn't sweep values or pick the branch of a
     `choose`, so every branch is a dependency.
@@ -225,6 +225,9 @@ def expand(zestfiles: Zestfiles, specs: list[TaskSpec]) -> Plan:
 
         Args:
             target: The task object a Zestfile gave to `needs`.
+
+        Returns:
+            The task's spec.
 
         Raises:
             UsageError: The object isn't a task of the Zestfiles in this invocation.
@@ -270,6 +273,9 @@ def expand(zestfiles: Zestfiles, specs: list[TaskSpec]) -> Plan:
 
             Args:
                 link: The dependency.
+
+            Returns:
+                The request index of each task the link depends on.
             """
             target = link.target
             targets = list(target.branches.values()) if isinstance(target, ChooseDecl) else [target]
@@ -339,8 +345,10 @@ def expand_graph(
     """Expand the requested tasks into a graph of runs, evaluating sources, and check it.
 
     `evaluate` says which sources are evaluated, on local workers, while the graph is built (wiki
-    Architecture §1, *Lifecycle of an invocation*). Without `--keep-going`, a source that fails is reported, `outcome.failed` is set, and the graph is returned
-    after the check of what its runs write and read but before the structural check.
+    Architecture §1, *Lifecycle of an invocation*).
+
+    Without `--keep-going`, a source that fails is reported and `outcome.failed` is set. The graph is then returned
+    after the check of what its runs write and read, but before the structural check.
 
     Args:
         zestfiles: The loaded Zestfiles.
@@ -405,7 +413,7 @@ def expand_graph(
 
 
 def run_location(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> str:
-    """The absolute output directory of a run, from its parameter values alone.
+    """Find the absolute output directory of a run, from its parameter values alone.
 
     Args:
         zestfiles: The loaded Zestfiles.
@@ -429,7 +437,7 @@ def run_location(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> str:
 
 
 def run_paths(zestfiles: Zestfiles, graph: Graph, run_ids: Sequence[RunId], reads: bool = True) -> list[RunPaths]:
-    """What each of the runs writes and, when `reads`, the `Path` values it receives.
+    """Find what each of the runs writes and, when `reads`, the `Path` values it receives.
 
     A source writes nothing, and is left out when it receives no `Path`.
 
@@ -480,7 +488,7 @@ def run_paths(zestfiles: Zestfiles, graph: Graph, run_ids: Sequence[RunId], read
 
 
 def locations_of(zestfiles: Zestfiles, graph: Graph, spec: TaskSpec) -> list[str]:
-    """The output directories and `@creates` paths of the requested runs of a task.
+    """Find the output directories and `@creates` paths of the requested runs of a task.
 
     Args:
         zestfiles: The loaded Zestfiles.
@@ -516,7 +524,7 @@ class FanOut:
         self.graph = graph
 
     def fan_out(self, node: Deferred, results: Mapping[RunId, ResultEnvelope]) -> dict[str, list[Encoded]]:
-        """The values of each awaited parameter of a deferred node, from its producers' results.
+        """Find the values of each awaited parameter of a deferred node, from its producers' results.
 
         Args:
             node: The deferred fan-out.
@@ -542,7 +550,7 @@ class FanOut:
         return found
 
     def check_added(self, runs: Sequence[RunId]) -> str | None:
-        """The error for runs that a fan-out added to the graph.
+        """Check the runs that a fan-out added to the graph.
 
         Args:
             runs: The runs the fan-out added.
@@ -553,7 +561,7 @@ class FanOut:
         return None
 
     def check_source(self, run_id: RunId, envelope: ResultEnvelope) -> str | None:
-        """The error for a source that finished and lists a path another run writes.
+        """Check a source that finished for a path it lists that another run writes.
 
         Args:
             run_id: The source run.
@@ -602,7 +610,7 @@ class Growth(FanOut):
             raise CheckError(format_errors(errors))
 
     def check_added(self, runs: Sequence[RunId]) -> str | None:
-        """The error for runs that expansion added, checked against everything in the graph.
+        """Check the runs that expansion added against everything in the graph.
 
         Runs that fail the check aren't kept in the set of writes and reads.
 
@@ -624,7 +632,7 @@ class Growth(FanOut):
         return None
 
     def check_source(self, run_id: RunId, envelope: ResultEnvelope) -> str | None:
-        """Find the error for a source that finished and lists a path another run writes without being ordered against it.
+        """Find the error for a source that lists a path another run writes, with nothing ordering them.
 
         Args:
             run_id: The source run.
@@ -677,6 +685,9 @@ class Growth(FanOut):
                 source_label: The source's paths for messages.
                 source: What the source's patterns cover.
                 writes: The writes to check, each with its run.
+
+            Returns:
+                One error for each write the source covers.
             """
             found = []
             for r, w in writes:

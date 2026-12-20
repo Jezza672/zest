@@ -215,7 +215,7 @@ class Runner:
         return RunFailed.exit_code if self.outcome.failed else 0
 
     def _parts(self, graph: Graph, typed: Mapping[str, str]) -> tuple[Planner, RunEvents]:
-        """The planner and the event sink for one run of the scheduler over `graph`.
+        """Make the planner and the event sink for one run of the scheduler over `graph`.
 
         Args:
             graph: The graph the scheduler runs.
@@ -280,11 +280,14 @@ class Runner:
                 evaluation.unusable.add(run_id)
 
     def _ok(self, evaluation: Evaluation, run_id: RunId) -> bool:
-        """Whether a run finished while sources were evaluated and succeeded.
+        """Say whether a run finished while sources were evaluated and succeeded.
 
         Args:
             evaluation: Where the evaluated results are kept.
             run_id: The run.
+
+        Returns:
+            True when the run has a result and its status is OK.
         """
         found = evaluation.results.get(run_id)
         return found is not None and found.status == protocol.Status.OK

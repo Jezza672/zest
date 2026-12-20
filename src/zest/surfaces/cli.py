@@ -70,6 +70,10 @@ def _run(argv: list[str]) -> int:
 
     Returns:
         The exit code.
+
+    Raises:
+        UsageError: The command line or a Zestfile is wrong. `main` reports it and returns its exit code. The
+            same holds for the other errors of Zest that have an exit code.
     """
     # Imported here so that `__complete` doesn't pay for them (J43).
     from zest.surfaces import args as argmod
@@ -125,6 +129,10 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
 
     Returns:
         The exit code.
+
+    Raises:
+        UsageError: `--log` or `--where` is given without a task, or the tasks can't be resolved or built. `main`
+            reports it and returns its exit code.
     """
     # Imported here for the same reason as in `_run`: only the commands that reach this point need them (J43).
     from zest.session import fastpath, graphing
@@ -148,6 +156,9 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
 
             Args:
                 evaluate: Which sources to evaluate while expanding.
+
+            Returns:
+                The graph with what building it left behind.
             """
             return graphing.expand_graph(zestfiles, args, console, outcome, evaluate, evaluator)
 

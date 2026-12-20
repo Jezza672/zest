@@ -28,10 +28,15 @@ def reap(pid: int) -> None:
 
 
 def is_alive(pid: int) -> bool:
-    """Say whether a process is running. An exited child of ours is collected first, as `reap` does.
+    """Say whether a process is running.
+
+    An exited child of ours is collected first, as `reap` does.
 
     Args:
         pid: The process id.
+
+    Returns:
+        True when the process exists, including one that this user may not signal.
     """
     reap(pid)
     try:
@@ -96,7 +101,7 @@ def stop_tree(
     root_gone = False
 
     def root_alive() -> bool:
-        """Whether `pid` is still running, remembering once it isn't."""
+        """Say whether `pid` is still running, remembering once it isn't."""
         nonlocal root_gone
         if not root_gone:
             root_gone = proc.poll() is not None if proc is not None else not is_alive(pid)

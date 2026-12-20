@@ -24,15 +24,18 @@ FLAG_HELP = """\
 
 
 def usage() -> str:
-    """The text of a bare `--help`: the usage line and the flags."""
+    """Word a bare `--help`: the usage line and the flags."""
     return f"{USAGE}\n\nFlags:\n{FLAG_HELP}\n"
 
 
 def _rows(rows: list[tuple[str, str, str, str]]) -> list[str]:
-    """Align parameter rows into lines: `name = shown  doc  status`.
+    """Align parameter rows into lines of the form `name = shown  doc  status`.
 
     Args:
         rows: One (name, shown value, description, where the value came from) tuple for each parameter.
+
+    Returns:
+        One line for each row, with the columns padded to the widest cell; empty when there are no rows.
     """
     if not rows:
         return []
@@ -59,6 +62,9 @@ def task_list(
         rows: One (name, one-line description) or (name, description, cached) tuple for each task.
         parameters: The shared parameters as (name, type or choices, description, default), shown in a section of
             their own.
+
+    Returns:
+        The text, ending in a newline.
     """
     if not rows:
         text = "Tasks\n  (none)\n"
@@ -93,6 +99,9 @@ def task_help(
         outputs: The output directories.
         passthrough: The names of parameters that collect the arguments after `--`.
         needs: For each dependency, its name and the names of what it depends on.
+
+    Returns:
+        The text, ending in a newline.
     """
     summary, _, rest = doc.partition("\n")
     head = f"{name} \u2014 {summary}" if summary else name
@@ -117,6 +126,9 @@ def plan(rows: Sequence[tuple[str, str, str, str]]) -> str:
 
     Args:
         rows: One (task, number of runs or "?", outcome, reason) tuple for each task.
+
+    Returns:
+        The table, one line for each task, ending in a newline.
     """
     labels = [f"{name} \u00d7 {count}" if count != "1" else name for name, count, _, _ in rows]
     width = max((len(label) for label in labels), default=0)
@@ -128,7 +140,7 @@ def plan(rows: Sequence[tuple[str, str, str, str]]) -> str:
 
 
 def run_label(task: str, own: Sequence[tuple[str, Encoded]]) -> str:
-    """A run as a line names it: its task and every value it receives.
+    """Describe a run on one line: its task and every value it receives.
 
     Args:
         task: The task's name.
@@ -142,7 +154,7 @@ def run_label(task: str, own: Sequence[tuple[str, Encoded]]) -> str:
 
 
 def chain_text(chain: Sequence[str], label: str) -> str:
-    """The chain from a requested task to the failed run, as the failure line shows it.
+    """Word the chain from a requested task to the failed run, as the failure line shows it.
 
     Args:
         chain: The names of the tasks from the requested one down to the one the failed run belongs to.
@@ -155,7 +167,7 @@ def chain_text(chain: Sequence[str], label: str) -> str:
 
 
 def rerun_command(task: str, given: Sequence[str], directory: str, passthrough: Sequence[str]) -> str:
-    """The command that runs a task again.
+    """Word the command that runs a task again.
 
     Args:
         task: The task as it is named on the command line.
@@ -181,7 +193,7 @@ def rerun_command(task: str, given: Sequence[str], directory: str, passthrough: 
 
 
 def not_run_lines(chains: Sequence[Sequence[str]], label: str) -> list[str]:
-    """The lines that name the requested tasks that couldn't run because of a failure.
+    """List the lines that name the requested tasks that couldn't run because of a failure.
 
     Args:
         chains: For each such task, the names of the tasks from it down to the one the failed run belongs to.

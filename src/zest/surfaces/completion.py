@@ -144,6 +144,9 @@ def _named(zestfiles: Zestfiles, tasks: list[tuple[str | None, str]]) -> list[_N
     Args:
         zestfiles: The loaded Zestfiles.
         tasks: The tasks named, as (path or None, task name).
+
+    Returns:
+        One entry for each task in the dependency closure of the named tasks.
     """
     # Imported here so that flag completion doesn't load the Zestfile frontend (J43).
     from zest.frontend import values
@@ -172,6 +175,9 @@ def _parameters(named: list[_Named]) -> list[tuple[str, str]]:
 
     Args:
         named: The tasks already named.
+
+    Returns:
+        (name, shown type or choices) pairs, in the order the parameters were first seen.
     """
     seen: dict[str, str] = {}
     for task in named:
@@ -213,6 +219,9 @@ def _files(partial: str) -> list[str]:
 
     Args:
         partial: The text typed after `=`, relative to the current directory.
+
+    Returns:
+        The paths, with a trailing `/` on each directory; empty when the directory can't be read.
     """
     directory, _, stem = partial.rpartition("/")
     base = directory + "/" if directory or partial.startswith("/") else ""

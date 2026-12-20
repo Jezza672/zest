@@ -88,7 +88,7 @@ def boot_id() -> str:
 
 
 def pid_namespace() -> str:
-    """The identifier of the PID namespace, which is empty because macOS has none."""
+    """Identify the PID namespace, which is empty because macOS has none."""
     return ""  # macOS has no PID namespaces
 
 
@@ -102,7 +102,7 @@ def process_start_time(pid: int) -> int:
 
 
 def clone_file(src: str, dst: str) -> None:
-    """Copy-on-write clone with `clonefile`, or a plain copy when the filesystem can't clone.
+    """Clone a file copy-on-write with `clonefile`, or copy it when the filesystem can't clone.
 
     Args:
         src: The file to copy.

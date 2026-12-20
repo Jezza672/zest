@@ -55,19 +55,25 @@ class Args:
         self.passthrough: list[str] = []
 
     def flag(self, key: str) -> str | bool:
-        """The value of a flag, or False when it wasn't given.
+        """Look up a flag.
 
         Args:
             key: The flag's key from `FLAGS`, such as `keep_going`.
+
+        Returns:
+            The flag's value, or False when it wasn't given.
         """
         return self.flags.get(key, False)
 
 
 def classify(token: str) -> str:
-    """Say what kind of command-line token this is: 'flag', 'value' (`key=value`), 'path-task' (`path:task`) or 'task'.
+    """Say what kind of command-line token a token is.
 
     Args:
         token: One element of the command line.
+
+    Returns:
+        'flag', 'value' (`key=value`), 'path-task' (`path:task`) or 'task'.
     """
     if token.startswith("-") and len(token) > 1:
         return "flag"

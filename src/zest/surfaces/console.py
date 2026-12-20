@@ -115,6 +115,9 @@ class Console:
 
         Args:
             text: The text to show.
+
+        Returns:
+            The text, with each arrow replaced when the error stream's encoding can't hold it.
         """
         try:
             "\u2192".encode(getattr(self.err, "encoding", None) or "ascii")
@@ -123,7 +126,7 @@ class Console:
         return text
 
     def failure(self, name: str, error: ErrorInfo, rerun: str) -> None:
-        """Show a failed task: its traceback, or only its message for `TaskFailed`, then the rerun command.
+        """Show a failed task: its traceback when it has one, otherwise only its message, then the rerun command.
 
         Args:
             name: The failed run, with the tasks that led to it.
@@ -207,6 +210,9 @@ def _duration(seconds: float) -> str:
 
     Args:
         seconds: The length in seconds.
+
+    Returns:
+        The wording.
     """
     total = max(0, round(seconds))
     if total < 60:
@@ -221,6 +227,9 @@ def _ago(started: float) -> str:
 
     Args:
         started: The start time as seconds since the epoch.
+
+    Returns:
+        The wording, in the largest unit that fits.
     """
     seconds = max(0, round(time.time() - started))
     for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):

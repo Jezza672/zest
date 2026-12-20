@@ -42,7 +42,10 @@ class Invocation:
         """Whether a task or source has failed, which decides the exit code."""
 
     def run(self) -> int:
-        """Run the tasks the command line names (lifecycle steps 3 to 9).
+        """Run the tasks the command line names.
+
+        It loads the Zestfiles, builds and checks the graph, executes it and finishes (wiki Architecture §1,
+        *Lifecycle of an invocation*).
 
         Returns:
             0 when everything succeeded, `RunFailed.exit_code` when a task or source failed.
@@ -59,7 +62,7 @@ class Invocation:
             return RunFailed.exit_code if built is None else runner.execute(built)
 
     def plan(self) -> list[PlanRow] | None:
-        """What a run would do, for `--plan` (lifecycle step 8).
+        """Work out what a run would do, for `--plan` (wiki Architecture §1, *Lifecycle of an invocation*).
 
         Sources are evaluated while the graph is built, so that the number of runs is known. A source that
         fails is reported. Without `--keep-going` there is no plan. With it, the plan shows the source as failed
@@ -89,7 +92,14 @@ class Invocation:
         return workspace.executor
 
     def load(self) -> Zestfiles:
-        """Execute the Zestfiles the command needs and collect their declarations (lifecycle step 3)."""
+        """Execute the Zestfiles the command needs and collect their declarations.
+
+        Returns:
+            The loaded Zestfiles.
+
+        Raises:
+            UsageError: A Zestfile can't be loaded or lowered, or a `path:task` names no Zestfile.
+        """
         return loading.load(self.project, self.args)
 
     def build(self, zestfiles: Zestfiles, runner: Runner) -> Built:

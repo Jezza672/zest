@@ -66,10 +66,13 @@ class Workspace:
 
     @cached_property
     def executor(self) -> LocalExecutor:
-        """The local executor.
+        """Start the local executor on first use.
 
         The first use creates `.zest/`, registers this invocation as live and starts the first worker, so that
-        its start-up overlaps whatever the invocation does next.
+        its start-up overlaps whatever the invocation does next. The executor is closed when the workspace exits.
+
+        Returns:
+            The executor.
 
         Raises:
             StateError: `.zest/` can't be created, or its filesystem fails the probe.

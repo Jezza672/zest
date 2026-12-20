@@ -10,7 +10,7 @@ from zest.state.logs import LogRecord
 
 
 def logs_of(zestfiles: Zestfiles, graph: Graph) -> list[tuple[str, list[LogRecord]]]:
-    """The log of each requested run.
+    """Find the log of each requested run.
 
     A run's log is the one of the entry that its output location holds, found through the location's
     manifest, and otherwise the log of the latest run of its parameter assignment, from history.
