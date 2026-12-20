@@ -33,6 +33,8 @@ class Origin(StrEnum):
     """Where a parameter's value came from."""
 
     COMMAND_LINE = "command line"
+    PRESET = "preset"
+    LOCAL = "zest.local.toml"
     DEFAULT = "default"
     BOUND = "bind"
     LINKED = "link"
@@ -202,6 +204,52 @@ class Slot(NamedTuple):
     """Origin.BOUND when `bind` gave the value, Origin.LINKED when the `needs` link that reaches the task did."""
     settable: bool
     """Whether a command-line value can set the parameter."""
+    supplied: Origin = Origin.DEFAULT
+    """Where `default` comes from when it isn't the default in the code: a preset or `zest.local.toml`."""
+
+
+def _personal(loaded: LoadedZestfile, found: list[Slot], preset: str) -> list[Slot]:
+    """Replace the defaults of the parameters that a preset or the `zest.local.toml` next to the Zestfile sets.
+
+    The preset wins over `zest.local.toml`, and both win over the default in the code. A parameter that `bind` or a
+    link fixes keeps its value, and a dependency, an output or the pass-through arguments take none.
+
+    Args:
+        loaded: The Zestfile that owns the task.
+        found: The task's parameters.
+        preset: The name of the chosen preset; empty when none is chosen.
+
+    Returns:
+        The parameters, with the defaults replaced.
+
+    Raises:
+        UsageError: A value can't be read as the parameter's type or can't be encoded.
+    """
+    chosen = loaded.presets.get(preset, {})
+    result = []
+    for slot in found:
+        if slot.name in chosen:
+            given, origin = chosen[slot.name], Origin.PRESET
+        elif slot.name in loaded.local:
+            given, origin = loaded.local[slot.name], Origin.LOCAL
+        else:
+            result.append(slot)
+            continue
+        if not slot.settable or slot.role not in (ir.Role.VALUE, ir.Role.INTERACTIVE):
+            result.append(slot)
+            continue
+        where = f"preset `{preset}`" if origin == Origin.PRESET else "zest.local.toml"
+        if isinstance(given, str):
+            try:
+                given = slot.converter.convert(given, loaded.directory)
+            except ConvertError as e:
+                raise UsageError(f"can't use `{given}` for `{slot.name}` from {where}: {e.message}") from e
+        try:
+            encode(absolute(given, loaded.directory))
+        except NotEncodable as e:
+            raise UsageError(f"the value of `{slot.name}` in {where}: {e}") from e
+        result.append(slot._replace(default=given, supplied=origin))
+    return result
 
 
 def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
@@ -285,17 +333,21 @@ def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
     return found
 
 
-def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None) -> list[Slot]:
+def slots(
+    loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None, preset: str = ""
+) -> list[Slot]:
     """Work out the parameters of a task, with `@parameter` definitions applied and `bind` values fixed.
 
     A `choose` adds the parameter it picks by, and a function given to `each` adds the parameters it asks for.
     A task or source that no Zestfile owns uses its own type hints, whichever Zestfile's `@parameter`
-    definitions are loaded.
+    definitions are loaded. The defaults of the Zestfile's chosen preset and `zest.local.toml` replace the ones in
+    the code (see `_personal`).
 
     Args:
         loaded: The Zestfile that owns the task.
         decl: The task.
         link_fixed: The values that the `needs` link which reaches the task fixes.
+        preset: The name of the chosen preset; empty when none is chosen.
 
     Returns:
         One slot for each parameter, the function's own first.
@@ -341,7 +393,9 @@ def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] 
             )
         )
     found.extend(_implicit(decl, {s.name for s in found}))
-    return found
+    if decl.owner is None:
+        return found
+    return _personal(loaded, found, preset)
 
 
 def type_ref(slot: Slot) -> str:
@@ -516,9 +570,9 @@ def _check_names(requests: Sequence[Request], table: Mapping[int, list[Slot]], r
         if raw.prefix is None:
             chosen = list(range(len(requests)))
         else:
-            chosen = [i for i, r in enumerate(requests) if r.spec.name == raw.prefix]
+            chosen = [i for i, r in enumerate(requests) if raw.prefix in r.spec.prefixes]
             if not chosen:
-                names = sorted({r.spec.name for r in requests})
+                names = sorted({p for r in requests for p in r.spec.prefixes})
                 close = types.closest(raw.prefix, names)
                 hint = f" Did you mean `{close[0]}`?" if close else ""
                 raise UsageError(
@@ -685,6 +739,7 @@ def resolve(
     passthrough: Sequence[str],
     cwd: str,
     *,
+    preset: str = "",
     allow_missing: bool = False,
     warn: Callable[[str], None] | None = None,
 ) -> list[Resolved]:
@@ -700,6 +755,7 @@ def resolve(
         values: The `(key, text)` pairs from the command line.
         passthrough: The arguments after `--`.
         cwd: The directory `zest` was run from.
+        preset: The name of the chosen preset; empty when none is chosen.
         allow_missing: Report a required parameter without a value instead of raising.
         warn: Receives warnings; None to discard them.
 
@@ -711,7 +767,7 @@ def resolve(
             can't be converted, a failing `@parameter` function, a missing required value, or arguments after `--`
             that no task takes.
     """
-    table = {i: slots(r.loaded, r.decl, r.fixed) for i, r in enumerate(requests)}
+    table = {i: slots(r.loaded, r.decl, r.fixed, preset) for i, r in enumerate(requests)}
     raws = _split(values)
     _check_names(requests, table, raws)
     if warn is not None:
@@ -741,7 +797,7 @@ def resolve(
                     arg_texts.append(text)
                 found.append(Value(slot.name, slot.role, MISSING, None, None, Origin.DEFAULT, False))
                 continue
-            raw = _pick(raws, task, slot.name) if slot.settable else None
+            raw = _pick(raws, request.spec.prefixes, slot.name) if slot.settable else None
             if raw is not None:
                 typed = _convert_text(slot, raw.text, cwd, task, cache)
                 value, encoded = _finish(slot, typed, directory, cache)
@@ -761,7 +817,7 @@ def resolve(
                     raise UsageError(_missing(slot, task))
                 found.append(Value(slot.name, slot.role, MISSING, None, None, Origin.REQUIRED, slot.keyed))
             else:
-                origin = slot.fixed or Origin.DEFAULT
+                origin = slot.fixed or slot.supplied
                 value, encoded = _finish(slot, slot.default, directory, cache)
                 if slot.shared is None and not slot.fixed and encoded.tag.startswith("unencodable:"):
                     value = MISSING  # the task takes this default from its own signature
@@ -778,29 +834,28 @@ def resolve(
     return resolved
 
 
-def _pick(raws: list[_Raw], task: str, name: str) -> _Raw | None:
+def _pick(raws: list[_Raw], prefixes: Sequence[str], name: str) -> _Raw | None:
     """Pick the command-line value for a parameter.
 
-    A prefixed value for the task beats an unprefixed one, and a later one beats an earlier.
+    A value prefixed with the task's name beats one prefixed with its Zestfile's name, and that beats an
+    unprefixed one. A later value beats an earlier one with the same prefix.
 
     Args:
         raws: The command-line values.
-        task: The task's name.
+        prefixes: The prefixes that reach the task (`TaskSpec.prefixes`), the task's own first.
         name: The parameter's name.
 
     Returns:
         The value; None when the command line gives none.
     """
-    chosen = None
-    for raw in raws:
-        if raw.name == name and raw.prefix == task:
-            chosen = raw
-    if chosen is not None:
-        return chosen
-    for raw in raws:
-        if raw.name == name and raw.prefix is None:
-            chosen = raw
-    return chosen
+    for prefix in (*prefixes, None):
+        chosen = None
+        for raw in raws:
+            if raw.name == name and raw.prefix == prefix:
+                chosen = raw
+        if chosen is not None:
+            return chosen
+    return None
 
 
 def _missing(slot: Slot, task: str) -> str:

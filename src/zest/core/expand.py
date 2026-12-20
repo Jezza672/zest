@@ -100,12 +100,37 @@ class Callbacks(Protocol):
         ...
 
 
+class _Flowing(NamedTuple):
+    """A value a task passes down to its dependencies, with the parameter it is the value of."""
+
+    value: Encoded
+    """The value the task resolved."""
+    slot: ir.ParamSlot
+    """The task's parameter."""
+
+
+def _same_parameter(consumer: ir.ParamSlot, dependency: ir.ParamSlot) -> bool:
+    """Say whether a value of one task's parameter can be the value of a dependency's parameter of the same name.
+
+    Two parameters that different `@parameter` definitions or type hints give meaning to aren't the same
+    parameter. Each Zestfile converts a command-line value for its own tasks, and its defaults apply to its own tasks.
+
+    Args:
+        consumer: The parameter of the task that passes its value down.
+        dependency: The parameter of the dependency.
+
+    Returns:
+        True when they have the same type, or neither is a `@parameter`.
+    """
+    return consumer.type_ref == dependency.type_ref or not (consumer.shared or dependency.shared)
+
+
 class _Pending(NamedTuple):
     """A link that waits for the result of a source before it can be expanded."""
 
     target: TaskId
     """The task the link depends on."""
-    flow: dict[str, Encoded]
+    flow: dict[str, _Flowing]
     """The values passed through from the consumer."""
     fixed: dict[str, Encoded]
     """The values the link fixes."""
@@ -315,9 +340,9 @@ class Expander:
             prefix, dot, name = given.rpartition(".")
             if not dot:
                 prefix, name = None, given
-            chosen = {tid: spec for tid, spec in reachable.items() if prefix is None or spec.name == prefix}
+            chosen = {tid: spec for tid, spec in reachable.items() if prefix is None or prefix in spec.prefixes}
             if not chosen:
-                names = sorted({spec.name for spec in reachable.values()})
+                names = sorted({p for spec in reachable.values() for p in spec.prefixes})
                 close = difflib.get_close_matches(prefix or "", names, n=3)
                 hint = f" Did you mean `{close[0]}`?" if close else ""
                 raise UsageError(
@@ -344,12 +369,15 @@ class Expander:
         Args:
             spec: The task the parameter belongs to.
             name: The parameter's name.
-            prefixed: Look for the value prefixed with the task's name; otherwise for the unprefixed one.
+            prefixed: Look for the value with a prefix that names the task or its Zestfile, the task's own first;
+                otherwise for the unprefixed one.
 
         Returns:
             The text, or None when the command line has none.
         """
-        return self.raw.get(f"{spec.name}.{name}") if prefixed else self.raw.get(name)
+        if not prefixed:
+            return self.raw.get(name)
+        return next((self.raw[k] for p in spec.prefixes if (k := f"{p}.{name}") in self.raw), None)
 
     def _convert(self, tid: TaskId, spec: ir.TaskSpec, name: str, text: str) -> Encoded:
         """Convert command-line text to a parameter's value, once for each distinct text.
@@ -395,7 +423,7 @@ class Expander:
             raise UsageError(got.message)
         return list(got)
 
-    def _instantiate(self, tid: TaskId, flow: Mapping[str, Encoded], fixed: Mapping[str, Encoded]) -> Instance:
+    def _instantiate(self, tid: TaskId, flow: Mapping[str, _Flowing], fixed: Mapping[str, Encoded]) -> Instance:
         """Make the runs one request of a task needs, one for each point of its own sweeps.
 
         Args:
@@ -432,8 +460,8 @@ class Expander:
                     vals[name] = self._convert(tid, spec, name, prefixed)
                     if slot.sweep is not None:
                         sweeps.append((slot, [vals[name]]))
-                elif name in flow:
-                    vals[name] = flow[name]
+                elif name in flow and _same_parameter(flow[name].slot, slot):
+                    vals[name] = flow[name].value
                 elif plain is not None:
                     vals[name] = self._convert(tid, spec, name, plain)
                     if slot.sweep is not None:
@@ -458,7 +486,7 @@ class Expander:
             for slot, given in sweeps:
                 if isinstance(given, ir.Each):
                     if given.kind == EachKind.TASK:
-                        producer = self._producer(given, vals)
+                        producer = self._producer(given, _flowing(spec, vals))
                         if producer not in self._supplied:
                             raise Awaiting(producer, spec.name, slot.name)
                         values = self._supplied[producer]
@@ -492,18 +520,19 @@ class Expander:
         if memo_key in self._memo:
             return self._memo[memo_key]
         graph = self._graph
+        flow = _flowing(spec, vals)
         entries = list(own)
         seen = {(n, e.tag, e.data) for n, e, _ in own}
         links: list[tuple[ir.Link, _Resolved | _Pending]] = []
         for link in spec.links:
             target, each_args, fixed, known, waiting = self._plan_link(spec, link, vals)
             if waiting:
-                awaiting = tuple((e.param, self._producer(e, vals)) for e in each_args if e.kind == EachKind.TASK)
-                pending = _Pending(target, dict(vals), fixed, each_args, known, awaiting)
+                awaiting = tuple((e.param, self._producer(e, flow)) for e in each_args if e.kind == EachKind.TASK)
+                pending = _Pending(target, flow, fixed, each_args, known, awaiting)
                 links.append((link, pending))
                 continue
             lists = [known[e.param] for e in each_args]
-            res = self._expand_link(link.param, target, vals, fixed, each_args, lists)
+            res = self._expand_link(link.param, target, flow, fixed, each_args, lists)
             links.append((link, res))
             skip = set(res.swept) | set(fixed)
             for producer in res.producers:
@@ -540,7 +569,7 @@ class Expander:
         graph.edges[run_id] = placed
         return run_id
 
-    def _producer(self, each: ir.Each, flow: Mapping[str, Encoded]) -> RunId:
+    def _producer(self, each: ir.Each, flow: Mapping[str, _Flowing]) -> RunId:
         """Find the run whose result an `each` over a task sweeps.
 
         Args:
@@ -594,7 +623,7 @@ class Expander:
         self,
         param: str | None,
         target: TaskId,
-        flow: Mapping[str, Encoded],
+        flow: Mapping[str, _Flowing],
         fixed: dict[str, Encoded],
         each_args: tuple[ir.Each, ...],
         lists: list[list[Encoded]],
@@ -627,6 +656,19 @@ class Expander:
                 points.append((*combo, *sweep_values))
         swept = (*(e.param for e in each_args), *inner)
         return _Resolved(param, tuple(producers), swept, tuple(points), fixed)
+
+
+def _flowing(spec: ir.TaskSpec, vals: Mapping[str, Encoded]) -> dict[str, _Flowing]:
+    """Collect the values a task passes down to its dependencies.
+
+    Args:
+        spec: The task.
+        vals: The task's values, by parameter name.
+
+    Returns:
+        Each value with the parameter it belongs to.
+    """
+    return {s.name: _Flowing(vals[s.name], s) for s in spec.params if s.name in vals}
 
 
 def _why_not(slot: ir.ParamSlot, task: str, linked: bool) -> str:

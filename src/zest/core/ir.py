@@ -234,6 +234,16 @@ class TaskSpec(NamedTuple):
         return self.key or self.id
 
     @property
+    def prefixes(self) -> tuple[str, ...]:
+        """The prefixes that reach this task's parameters from the command line.
+
+        They are the task's name, then the name of its included Zestfile when the task is reached through an
+        include: `cmodel.build` takes `cmodel.build.top=x` and `cmodel.top=x`.
+        """
+        scope = self.name.rpartition(".")[0]
+        return (self.name, scope) if scope else (self.name,)
+
+    @property
     def hidden(self) -> bool:
         """Whether the task is left out of listings."""
         return bool(self.flags & Flag.HIDDEN)

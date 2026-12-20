@@ -25,7 +25,6 @@ _LATER = (
     "why",
     "what",
     "on",
-    "preset",
     "cache",
     "clear",
     "completions",

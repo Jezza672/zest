@@ -1,24 +1,59 @@
 """Reads the settings of a project (wiki Architecture §3, *Settings*).
 
-A setting is looked for in a command-line flag, then in the `ZEST_*` environment variable named after it, then in the
-`[tool.zest]` table of `zest.local.toml` at the project root, then in the same table of `pyproject.toml`. The first
-place that sets it wins. Settings are read when a command asks for one, and each file is read once.
+A setting is looked for in five places, and the first that sets it wins: a command-line flag, the `ZEST_*`
+environment variable named after it, the `[tool.zest]` table of `zest.local.toml` at the project root,
+`settings(...)` in the Zestfile at the project root, and the same table of `pyproject.toml` at the project root.
+Only the project root is read, so a setting in a Zestfile or a `zest.local.toml` anywhere else is ignored.
 
-This module reads two settings, `cpus` and `local-resources`, from the flags, the environment and the two TOML
-files.
+Settings are read when a command asks for one, and each file is read once. The root Zestfile is executed for its
+declarations only when no place above it sets what is asked for (wiki Architecture §2, *Finding them*).
 """
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 
 from zest.core.errors import UsageError
+from zest.core.locations import DEFAULT_OUTPUT_DIR
+from zest.frontend import loader, types
+
+SETTING_NAMES = ("cache-size", "cpus", "executor", "local-resources", "output-dir", "scratch-dir")
+"""The settings, spelled as in `pyproject.toml`."""
 
 FLAG_NAMES = {"cpus": "-j"}
 """The command-line flag that sets each setting, as the user types it."""
 
 CPUS_FORM = "a whole number of at least 1"
 LOCAL_RESOURCES_FORM = "a table of whole numbers of at least 0, such as `{ mem_gb = 16 }`"
+SIZE_FORM = 'a size such as `"500MB"` or `"20GB"`, or a number of bytes'
+PATH_FORM = "a path"
+
+DEFAULT_CACHE_SIZE = 5_000_000_000
+"""The size the cache is kept under when no setting gives one, in bytes."""
+
+_UNITS = {"B": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4}
+_SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*")
+
+
+def parse_size(text: str) -> int | None:
+    """Read a size written as `500MB`, `20GB` or a plain number of bytes.
+
+    The units are `B`, `KB`, `MB`, `GB` and `TB`, in powers of 1000, in any case. A plain number means bytes.
+
+    Args:
+        text: The size as written.
+
+    Returns:
+        The size in bytes; None when `text` isn't a size.
+    """
+    found = _SIZE.fullmatch(text)
+    if found is None:
+        return None
+    unit = _UNITS.get(found[2].upper() or "B")
+    if unit is None:
+        return None
+    return round(float(found[1]) * unit)
 
 
 class Settings:
@@ -28,7 +63,8 @@ class Settings:
         """Prepare to read settings.
 
         Args:
-            root: The project root, where `zest.local.toml` and `pyproject.toml` are.
+            root: The project root, where `zest.local.toml`, the Zestfile and `pyproject.toml` that hold
+                settings are.
             flags: The text given to each setting's command-line flag, by setting name (`cpus` for `-j`).
             environ: The environment variables.
         """
@@ -72,12 +108,68 @@ class Settings:
             raise UsageError(f"`local-resources` has to be {LOCAL_RESOURCES_FORM}, not {found!r}")
         return found
 
-    def _find(self, name: str, form: str) -> object | None:
+    def cache_size(self) -> int:
+        """Find the size the cache is kept under.
+
+        Returns:
+            The `cache-size` setting in bytes; 5 GB when none sets it.
+
+        Raises:
+            UsageError: The setting isn't a size.
+        """
+        found = self._find("cache-size", SIZE_FORM, textual=True)
+        if found is None:
+            return DEFAULT_CACHE_SIZE
+        size = None
+        if isinstance(found, str):
+            size = parse_size(found)
+        elif isinstance(found, int) and not isinstance(found, bool) and found >= 0:
+            size = found
+        if size is None:
+            raise UsageError(f"`cache-size` has to be {SIZE_FORM}, not {found!r}")
+        return size
+
+    def output_dir(self) -> str:
+        """Find where default output directories go.
+
+        Returns:
+            The `output-dir` setting as written: a relative path is taken next to each Zestfile, and an absolute
+            one gets each Zestfile's path within the project added beneath it. `zest-out` when none sets it.
+
+        Raises:
+            UsageError: The setting isn't text.
+        """
+        found = self._find("output-dir", PATH_FORM, textual=True)
+        if found is None:
+            return DEFAULT_OUTPUT_DIR
+        if not isinstance(found, str) or not found:
+            raise UsageError(f"`output-dir` has to be {PATH_FORM}, not {found!r}")
+        return found
+
+    def scratch_dir(self) -> str | None:
+        """Find where `Scratch` directories go.
+
+        Returns:
+            The `scratch-dir` setting as an absolute path; None when none sets it, which means the temp directory.
+
+        Raises:
+            UsageError: The setting isn't text.
+        """
+        found = self._find("scratch-dir", PATH_FORM, textual=True)
+        if found is None:
+            return None
+        if not isinstance(found, str) or not found:
+            raise UsageError(f"`scratch-dir` has to be {PATH_FORM}, not {found!r}")
+        return os.path.abspath(found)
+
+    def _find(self, name: str, form: str, textual: bool = False) -> object | None:
         """Find where a setting is set and read its value.
 
         Args:
             name: The setting's name, with hyphens.
             form: What a value has to be, worded for an error message.
+            textual: Whether text from a flag or an environment variable is the value itself. Otherwise it is
+                read as a TOML value, so that a table can be written as an inline table.
 
         Returns:
             The value from the first place that sets it; None when none does.
@@ -92,15 +184,44 @@ class Settings:
         else:
             variable = f"`{FLAG_NAMES.get(name, '--' + name)}`"
         if text is not None:
+            if textual:
+                return text.strip()
             try:
                 return tomllib.loads(f"value = {text}")["value"]
             except tomllib.TOMLDecodeError as e:
                 raise UsageError(f"{variable} isn't a valid value: {text!r} ({e}); give {form}") from e
-        for file in ("zest.local.toml", "pyproject.toml"):
-            table = self._table(file)
-            if name in table:
-                return table[name]
-        return None
+        local = self._table("zest.local.toml")
+        if name in local:
+            return local[name]
+        declared = self._zestfile()
+        if name in declared:
+            return declared[name]
+        return self._table("pyproject.toml").get(name)
+
+    def _zestfile(self) -> Mapping[str, object]:
+        """Read what the Zestfile at the project root gave to `settings(...)`.
+
+        Returns:
+            The settings, by name with hyphens; empty when the root has no Zestfile or it sets none.
+
+        Raises:
+            UsageError: The Zestfile can't be loaded, or names a setting that doesn't exist.
+        """
+        key = "Zestfile.py"
+        if key not in self._tables:
+            found: dict[str, object] = {}
+            for given, value in loader.declared_settings(self.root).items():
+                name = given.replace("_", "-")
+                if name not in SETTING_NAMES:
+                    close = types.closest(given, [n.replace("-", "_") for n in SETTING_NAMES])
+                    hint = f" Did you mean `{close[0]}`?" if close else ""
+                    known = ", ".join(f"`{n.replace('-', '_')}`" for n in SETTING_NAMES)
+                    raise UsageError(
+                        f"`settings(...)` in the project's Zestfile has no setting `{given}`.{hint}\nthe settings are: {known}"
+                    )
+                found[name] = value
+            self._tables[key] = found
+        return self._tables[key]
 
     def _table(self, file: str) -> Mapping[str, object]:
         """Read the `[tool.zest]` table of a file at the project root.

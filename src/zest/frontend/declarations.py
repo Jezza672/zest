@@ -7,7 +7,7 @@ importing a Zestfile stays cheap. The loader and the planner read the records la
 import os
 import sys
 import types
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,12 @@ _NO_FLAGS = ir.Flag(0)
 
 POOLS = "__zest_pools__"
 """The attribute of a Zestfile's module that holds the pools it declares."""
+
+SETTINGS = "__zest_settings__"
+"""The attribute of a Zestfile's module that holds what it gave to `settings(...)`."""
+
+PRESETS = "__zest_presets__"
+"""The attribute of a Zestfile's module that holds the presets it declares."""
 
 
 class TaskFailed(Exception):
@@ -902,6 +908,73 @@ def pools(**limits: int) -> None:
     if owner is None:
         raise UsageError("`pools(...)` has to be called at the top level of a Zestfile, which owns the pools")
     vars(sys.modules[owner]).setdefault(POOLS, {}).update(limits)
+
+
+def settings(**values: object) -> None:
+    """Set Zest's own settings for the whole project, such as the size the cache is kept under.
+
+    Only the Zestfile at the project root is read for settings. A flag, an environment variable or a
+    `zest.local.toml` that sets the same setting wins over it, and it wins over `[tool.zest]` in
+    `pyproject.toml`. A setting is written with underscores, `cache_size`, where `pyproject.toml` has `cache-size`.
+    Sizes are written like `"500MB"` or `"20GB"`, and a plain number means bytes. Call it at the top level of a
+    Zestfile.
+
+    Args:
+        **values: The value of each setting: `cache_size`, `cpus`, `executor`, `local_resources`, `output_dir`
+            or `scratch_dir`. A name that isn't a setting is reported when the settings are read.
+
+    Raises:
+        UsageError: It is called outside the top level of a Zestfile.
+
+    Examples:
+        ```python
+        settings(cache_size="20GB", cpus=8)
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#settings.
+    """
+    owner = ownership.current_owner()
+    if owner is None:
+        raise UsageError("`settings(...)` has to be called at the top level of a Zestfile")
+    vars(sys.modules[owner]).setdefault(SETTINGS, {}).update(values)
+
+
+def presets(**named: Mapping[str, object]) -> None:
+    """Declare named sets of parameter values, which `--preset <name>` applies.
+
+    A preset sets a parameter of the tasks of the Zestfile that declares it, and of the tasks that Zestfile's
+    tasks depend on, the way a `key=value` on the command line does, except that a `key=value` wins over it.
+    A preset wins over `zest.local.toml` and over the default in the code. Call it at the top level of a
+    Zestfile.
+
+    Args:
+        **named: The values of each preset, by the preset's name. A value written as text is read with the
+            parameter's type, as it would be on the command line.
+
+    Raises:
+        TypeError: A preset isn't a mapping from parameter names to values.
+        UsageError: It is called outside the top level of a Zestfile.
+
+    Examples:
+        ```python
+        presets(
+            small=dict(width=8, depth=4),
+            large=dict(width=64, depth=32),
+        )
+        ```
+        ```console
+        $ zest synth --preset small width=16
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#presets-and-personal-defaults.
+    """
+    for name, values in named.items():
+        if not isinstance(values, Mapping):
+            raise TypeError(f"presets() takes `{name}` as a mapping from parameter names to values, e.g. dict(width=8)")
+    owner = ownership.current_owner()
+    if owner is None:
+        raise UsageError("`presets(...)` has to be called at the top level of a Zestfile")
+    vars(sys.modules[owner]).setdefault(PRESETS, {}).update({n: dict(v) for n, v in named.items()})
 
 
 def always(fn: object) -> TaskDecl:

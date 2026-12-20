@@ -66,3 +66,18 @@ def test_a_flag_given_an_empty_value_counts_as_not_given():
     given = args.parse(["-C", ""])
     assert given.flag("directory") is False
     assert given.value("directory") is None
+
+
+def test_preset_takes_a_value_in_both_spellings():
+    assert args.parse(["--preset", "small"]).value("preset") == "small"
+    assert args.parse(["--preset=small"]).value("preset") == "small"
+    assert args.parse(["synth"]).value("preset") is None
+
+
+def test_a_path_task_may_go_up_and_have_dots_and_dashes():
+    assert args.parse(["../my-lib.v2/sub:build"]).tasks == [("../my-lib.v2/sub", "build")]
+    assert args.parse(["./cores/cpu:build"]).tasks == [("./cores/cpu", "build")]
+
+
+def test_a_prefix_may_name_nested_includes():
+    assert args.parse(["outer.inner.top=alu"]).values == [("outer.inner.top", "alu")]

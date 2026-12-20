@@ -331,6 +331,7 @@ def resolve(
         args.values,
         args.passthrough,
         zestfiles.project.cwd,
+        preset=args.value("preset") or "",
         allow_missing=allow_missing,
         warn=console.warning,
     )
@@ -432,13 +433,14 @@ def run_location(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> str:
     spec = zestfiles.specs[run.task]
     directory = zestfiles.files[spec.locator.zestfile].directory
     task = spec.full_path.rpartition(":")[2]
+    output_dir = locations.output_root(directory, zestfiles.project.root, zestfiles.settings.output_dir())
     template = next(
         (s.default.text for s in spec.params if s.role == ir.Role.OUT and s.default is not None),
         None,
     )
     if template is None:
-        return locations.default_location(directory, task, run.location_hash)
-    return locations.run_location(directory, task, template, dict(run.assignment), run.keyed)
+        return locations.default_location(directory, task, run.location_hash, output_dir)
+    return locations.run_location(directory, task, template, dict(run.assignment), run.keyed, output_dir)
 
 
 def run_paths(zestfiles: Zestfiles, graph: Graph, run_ids: Sequence[RunId], reads: bool = True) -> list[RunPaths]:

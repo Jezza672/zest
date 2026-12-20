@@ -227,13 +227,16 @@ class WorkItems:
             outputs: The run's output locations.
 
         Returns:
-            The work item. Its Zestfile snapshot is stored in `.zest/` when it isn't there yet.
+            The work item. The snapshots of its Zestfile and the Zestfiles that one includes are stored in `.zest/` when
+            they aren't there yet.
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
         loaded = self.zestfiles.files[spec.locator.zestfile]
-        layout.store_snapshot(self.state, loaded.digest, loaded.source)
-        snapshot = protocol.Snapshot(loaded.module_name, loaded.path, loaded.digest)
+        group = [loaded, *loaded.included_files()]
+        for member in group:
+            layout.store_snapshot(self.state, member.digest, member.source)
+        snapshots = tuple(protocol.Snapshot(m.module_name, m.path, m.digest) for m in group)
         python = self.zestfiles.callbacks.values.python
         values, args = self.values(run_id)
         inputs = {}
@@ -256,7 +259,7 @@ class WorkItems:
         return protocol.WorkItem(
             invocation=self.invocation,
             run=run_id,
-            task=protocol.TaskRef(spec.full_path, spec.locator, (snapshot,)),
+            task=protocol.TaskRef(spec.full_path, spec.locator, snapshots),
             log=os.path.join(self.state.run_dir(self.invocation), f"{run_id}.log"),
             values=values,
             args=args,
@@ -265,11 +268,11 @@ class WorkItems:
             scratch=scratch,
             creates=outputs.creates,
             keyed=outputs.keyed,
-            scratch_dir=os.path.abspath(os.environ["ZEST_SCRATCH_DIR"]) if os.environ.get("ZEST_SCRATCH_DIR") else None,
+            scratch_dir=self.zestfiles.settings.scratch_dir(),
             fingerprint=bool(spec.outputs.fingerprint),
             local=tuple(spec.outputs.local),
             modifies=tuple(spec.outputs.modifies),
             modifies_base=loaded.directory,
-            snapshots=(loaded.digest,),
+            snapshots=tuple(m.digest for m in group),
             **extra,
         )

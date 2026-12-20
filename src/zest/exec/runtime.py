@@ -68,11 +68,15 @@ class Runtime:
         """
         locator = item.task.locator
         loaded = None
+        sources = {}
+        for snap in item.task.snapshots:
+            if snap.digest not in self._loaded:
+                sources[snap.digest] = state_layout.read_snapshot(self.layout, snap.digest)
+                loader.pin_snapshot(self.root, snap.path, snap.digest, sources[snap.digest])
         for snap in item.task.snapshots:
             found = self._loaded.get(snap.digest)
             if found is None:
-                source = state_layout.read_snapshot(self.layout, snap.digest)
-                found = loader.load_snapshot(self.root, snap.path, snap.digest, source)
+                found = loader.load_snapshot(self.root, snap.path, snap.digest, sources[snap.digest])
                 self._loaded[snap.digest] = found
             if snap.module == locator.module:
                 loaded = found
