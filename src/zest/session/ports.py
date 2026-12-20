@@ -102,11 +102,35 @@ class Terminal(Protocol):
         """
         ...
 
-    def record(self, record: LogRecord) -> None:
-        """Show one log record of a task.
+    def run_started(self, run_id: str, task: str, own: Sequence[tuple[str, Encoded]], named: bool) -> None:
+        """Take in a run that begins to execute.
+
+        Its output is shown as it happens when `named`, and held back until the run ends otherwise.
 
         Args:
+            run_id: The run's id, which names it in the calls that follow.
+            task: The task's name.
+            own: The values the run receives.
+            named: Whether the command line named the run's task.
+        """
+        ...
+
+    def record(self, run_id: str, record: LogRecord) -> None:
+        """Show one log record of a run.
+
+        Args:
+            run_id: The run that wrote the record.
             record: The record.
+        """
+        ...
+
+    def run_ended(self, run_id: str, failed: bool) -> None:
+        """Take in a run that ended, which is shown the output that was held back when it failed.
+
+        Args:
+            run_id: The run, as `run_started` was given it. A run that never started, such as one restored from
+                the cache, is ignored.
+            failed: Whether the run failed.
         """
         ...
 

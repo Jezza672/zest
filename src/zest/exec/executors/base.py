@@ -1,7 +1,9 @@
 """The internal executor interface (wiki Architecture §7)."""
 
+from collections.abc import Mapping
 from typing import NamedTuple, Protocol
 
+from zest.core.resources import Capacity
 from zest.exec.protocol import ResultEnvelope, WorkItem
 
 
@@ -39,11 +41,14 @@ class Executor(Protocol):
 
     Attributes:
         name: The executor's name, as shown to the user.
+        capacity: What the executor can give at once. The scheduler only starts a run on it when the run's
+            amounts fit in what is left.
     """
 
     name: str
+    capacity: Capacity
 
-    def start(self, item: WorkItem, amounts: dict) -> Handle:
+    def start(self, item: WorkItem, amounts: Mapping[str, int]) -> Handle:
         """Start running an item.
 
         Args:

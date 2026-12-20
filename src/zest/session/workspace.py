@@ -14,6 +14,7 @@ from functools import cached_property
 from types import TracebackType
 from typing import Self
 
+from zest.core.resources import Capacity
 from zest.exec import procs
 from zest.exec.executors.local import LocalExecutor
 from zest.state import layout, live, usage
@@ -27,13 +28,15 @@ class Workspace:
     made), closes the executor, removes the invocation's run directory and drops its live record.
     """
 
-    def __init__(self, root: str) -> None:
+    def __init__(self, root: str, capacity: Capacity) -> None:
         """Describe the `.zest/` of a project without creating anything.
 
         Args:
             root: The project root.
+            capacity: What the local executor can give, which it is made with.
         """
         self.root = root
+        self.capacity = capacity
         self.layout = layout.Layout(root)
         self.index = FileIndex(self.layout)
         self.id = layout.new_invocation_id()
@@ -83,7 +86,7 @@ class Workspace:
         os.makedirs(run_dir, exist_ok=True)
         self._stack.callback(shutil.rmtree, run_dir, ignore_errors=True)
         procs.subreap()
-        executor = LocalExecutor(self.layout, self.id, self.root)
+        executor = LocalExecutor(self.layout, self.id, self.root, self.capacity)
         self._stack.callback(procs.stop_orphans)
 
         def close_executor(exc_type: type[BaseException] | None, *_: object) -> None:

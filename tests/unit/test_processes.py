@@ -6,10 +6,13 @@ import subprocess
 import sys
 import time
 
+from zest.core.resources import CPUS, Capacity
 from zest.exec import procs, scheduler
 from zest.exec.executors import local
 from zest.platform import PlatformError, adapter
 from zest.platform import _posix as posix
+
+ONE_CPU = Capacity({CPUS: 1})
 
 
 def test_stopping_a_popen_keeps_its_exit_status():
@@ -85,7 +88,7 @@ def test_a_dead_worker_reports_the_end_of_its_error_output(tmp_path):
     from zest.state.layout import Layout
 
     layout = Layout(str(tmp_path))
-    executor = local.LocalExecutor(layout, "inv", str(tmp_path), python=sys.executable)
+    executor = local.LocalExecutor(layout, "inv", str(tmp_path), ONE_CPU, python=sys.executable)
     worker = executor._spawn()
     with open(worker.err_path, "w") as f:
         f.write("x" * 10000 + "\nthe real reason\n")
@@ -213,7 +216,7 @@ def test_closing_the_local_executor_stops_a_child_of_an_idle_worker(tmp_path):
         f"#!/bin/sh\nsleep 120 &\necho $! > {pid_file}.tmp\nmv {pid_file}.tmp {pid_file}\ncat > /dev/null\n"
     )
     fake.chmod(0o755)
-    executor = local.LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path), python=str(fake))
+    executor = local.LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path), ONE_CPU, python=str(fake))
     executor.prestart()
     deadline = time.monotonic() + 5
     while not pid_file.exists() and time.monotonic() < deadline:
@@ -239,7 +242,7 @@ def _pid_gone(pid: int) -> bool:
 def test_an_interrupt_while_closing_stops_every_worker(tmp_path):
     from zest.state.layout import Layout
 
-    executor = local.LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path))
+    executor = local.LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path), ONE_CPU)
     first = executor._spawn()
     second = executor._spawn()
     pids = [first.proc.pid, second.proc.pid]
@@ -266,7 +269,7 @@ def test_start_replaces_an_idle_worker_that_died(tmp_path):
     from zest.exec.protocol import TaskRef, WorkItem
     from zest.state.layout import Layout
 
-    executor = local.LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path))
+    executor = local.LocalExecutor(Layout(str(tmp_path)), "inv", str(tmp_path), ONE_CPU)
     dead = executor._spawn()
     dead_pid = dead.proc.pid
 
@@ -280,7 +283,7 @@ def test_start_replaces_an_idle_worker_that_died(tmp_path):
         task=TaskRef("p:t", Locator("p", "m", "t"), ()),
         log=str(tmp_path / "l"),
     )
-    handle = executor.start(item)
+    handle = executor.start(item, {})
     assert dead not in executor._workers
     assert len(executor._workers) == 1
     new = executor._workers[0]
@@ -313,7 +316,7 @@ def test_closing_the_workspace_removes_the_run_state_when_closing_the_executor_f
     monkeypatch.setattr(procs, "subreap", lambda: False)
     monkeypatch.setattr(procs, "stop_orphans", lambda *a, **k: steps.append("orphans"))
     monkeypatch.setattr(live, "unregister", lambda token: steps.append("unregister"))
-    workspace = session_workspace.Workspace(str(tmp_path))
+    workspace = session_workspace.Workspace(str(tmp_path), ONE_CPU)
     run_dir = workspace.layout.run_dir(workspace.id)
     try:
         with workspace:

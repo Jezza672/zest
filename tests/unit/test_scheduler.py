@@ -8,6 +8,7 @@ from zest.core.encoding import encode
 from zest.core.errors import UsageError
 from zest.core.expand import Expander
 from zest.core.ir import Each, Link, ParamSlot, TaskSpec
+from zest.core.resources import Capacity, Demand
 from zest.exec import protocol, scheduler
 from zest.exec.executors.base import End, Handle
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
@@ -48,6 +49,7 @@ class FakeExecutor:
     """Runs nothing: `outcomes` maps a task name to the result it reports, or to an ErrorInfo for a failure."""
 
     name = "fake"
+    capacity = Capacity({"cpus": 1})
 
     def __init__(self, graph, table, outcomes):
         self.graph = graph
@@ -104,6 +106,12 @@ class FakePlanner:
             return scheduler.Start()
         return scheduler.UpToDate(found._replace(run=run_id))
 
+    def demand(self, run_id):
+        return Demand({"cpus": 1}, {})
+
+    def typical_duration(self, run_id):
+        return 0.0
+
     def item(self, run_id, results, start):
         self.starts[self.table[self.graph.runs[run_id].task].name] = start
         self.given[self.table[self.graph.runs[run_id].task].name] = dict(results)
@@ -145,12 +153,13 @@ class FakeGrowth:
 class FakeEvents:
     """The event interface: `finish` maps a task name to an exception `finished` raises."""
 
-    def __init__(self, graph, table, finish, failures, finished_runs):
+    def __init__(self, graph, table, finish, failures, finished_runs, started_runs):
         self.graph = graph
         self.table = table
         self.finish = finish
         self.failures = failures
         self.finished_runs = finished_runs
+        self.started_runs = started_runs
 
     def finished(self, run_id, envelope):
         name = self.table[self.graph.runs[run_id].task].name
@@ -158,7 +167,10 @@ class FakeEvents:
         if name in self.finish:
             raise self.finish[name]
 
-    def record(self, record):
+    def started(self, run_id):
+        self.started_runs.append(self.table[self.graph.runs[run_id].task].name)
+
+    def record(self, run_id, record):
         pass
 
     def failed(self, run_id, error):
@@ -167,17 +179,18 @@ class FakeEvents:
 
 class Fakes:
     """The three interfaces a scheduler is given, with what they were asked kept in `failures`, `finished_runs`
-    and `given` (the results each run's work item was built with, by task name)."""
+    `started_runs` and `given` (the results each run's work item was built with, by task name)."""
 
     def __init__(
         self, graph, table, source_problems=None, added_problem=None, cache=None, finish=None, planner=FakePlanner
     ):
         self.failures: list[tuple[str, str]] = []
         self.finished_runs: list[str] = []
+        self.started_runs: list[str] = []
         self.given: dict[str, dict] = {}
         self.planner = planner(graph, table, cache or {}, self.given)
         self.growth = FakeGrowth(graph, table, source_problems or {}, added_problem)
-        self.events = FakeEvents(graph, table, finish or {}, self.failures, self.finished_runs)
+        self.events = FakeEvents(graph, table, finish or {}, self.failures, self.finished_runs, self.started_runs)
 
     @property
     def parts(self):
@@ -198,7 +211,7 @@ def schedule(specs, requested, outcomes, raw=None, keep_going=False, **problems)
     graph = expander([ir.task_id(r) for r in requested])
     executor = FakeExecutor(graph, table, outcomes)
     hooks = Fakes(graph, table, **problems)
-    sched = scheduler.Scheduler(graph, table, expander, executor, *hooks.parts, keep_going=keep_going)
+    sched = scheduler.Scheduler(graph, table, expander, [executor], *hooks.parts, keep_going=keep_going)
     summary = sched.run()
     names = {run_id: table[run.task].name for run_id, run in graph.runs.items()}
     return Result(summary, executor, hooks, graph, names)
@@ -347,7 +360,7 @@ def test_a_worker_that_dies_is_a_failure():
     expander = Expander(table, {}, Ask())
     graph = expander([ir.task_id("a")])
     hooks = Fakes(graph, table)
-    summary = scheduler.Scheduler(graph, table, expander, Dying(graph, table, {}), *hooks.parts).run()
+    summary = scheduler.Scheduler(graph, table, expander, [Dying(graph, table, {})], *hooks.parts).run()
     assert list(summary.status.values()) == [scheduler.RunStatus.FAILED]
     assert "killed by signal 9" in hooks.failures[0][1]
 
@@ -542,7 +555,7 @@ def test_restorations_dont_take_a_run_slot():
     graph = expander([ir.task_id("broken"), ir.task_id("independent")])
     executor = Release(graph, table, {})
     hooks = Fakes(graph, table, cache={"broken": slow})
-    summary = scheduler.Scheduler(graph, table, expander, executor, *hooks.parts, max_running=1).run()
+    summary = scheduler.Scheduler(graph, table, expander, [executor], *hooks.parts).run()
     assert made == ["started"]
     assert opened == [True], "the other run started while the restoration was still waiting"
     assert executor.started == ["independent"]
@@ -579,8 +592,313 @@ def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
             return super().plan(run_id, results)
 
     hooks = Fakes(graph, table, cache={"hit": restoring}, planner=Counting)
-    summary = scheduler.Scheduler(graph, table, expander, executor, *hooks.parts, max_running=1).run()
+    summary = scheduler.Scheduler(graph, table, expander, [executor], *hooks.parts).run()
     assert executor.polls < 200, "the restoration ran while the only slot was taken"
     assert executor.started == ["running", "waiting"]
     assert decided.count("waiting") == 2, "a run that waits for a slot is decided again just before it starts"
     assert set(summary.status.values()) == {scheduler.RunStatus.DONE}
+
+
+# placement over executors, resources and ordering ---------------------------------------------------------
+
+
+class PlacingExecutor:
+    """Keeps each item for `lag[task]` polls (one by default), and notes how many items were running at its start."""
+
+    def __init__(self, name, capacity, graph, table, outcomes=None, lag=None):
+        self.name = name
+        self.capacity = capacity
+        self.graph = graph
+        self.table = table
+        self.outcomes = outcomes or {}
+        self.lag = lag or {}
+        self.started: list[str] = []
+        self.running_at_start: dict[str, int] = {}
+        self._pending: list[list] = []
+
+    def start(self, item, amounts):
+        name = self.table[self.graph.runs[item.run].task].name
+        self.running_at_start[name] = len(self._pending)
+        self.started.append(name)
+        outcome = self.outcomes.get(name)
+        if isinstance(outcome, ErrorInfo):
+            envelope = ResultEnvelope(item.run, protocol.Status.FAILED, error=outcome)
+        else:
+            envelope = ResultEnvelope(item.run, protocol.Status.OK, value=pickle.dumps(outcome))
+        handle = Handle(len(self.started), item)
+        self._pending.append([handle, envelope, self.lag.get(name, 1)])
+        return handle
+
+    def poll(self, timeout):
+        for entry in self._pending:
+            entry[2] -= 1
+        ended = [End(handle, envelope) for handle, envelope, left in self._pending if left <= 0]
+        self._pending = [entry for entry in self._pending if entry[2] > 0]
+        return ended
+
+    def cancel(self, handle):
+        pass
+
+    def close(self):
+        pass
+
+
+def sized(demands, durations):
+    """A planner class whose runs use `demands[task name]` and typically take `durations[task name]` seconds."""
+
+    class Sized(FakePlanner):
+        def demand(self, run_id):
+            return demands.get(self.table[self.graph.runs[run_id].task].name, Demand({"cpus": 1}, {}))
+
+        def typical_duration(self, run_id):
+            return durations.get(self.table[self.graph.runs[run_id].task].name, 0.0)
+
+    return Sized
+
+
+class Placed(NamedTuple):
+    summary: object
+    executors: list
+    hooks: Fakes
+
+
+def place(specs, requested, capacities, demands=None, durations=None, outcomes=None, lag=None, keep_going=False):
+    table = {s.id: s for s in specs}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id(r) for r in requested])
+    executors = [
+        PlacingExecutor(f"e{i}", capacity, graph, table, outcomes, lag) for i, capacity in enumerate(capacities)
+    ]
+    hooks = Fakes(graph, table, planner=sized(demands or {}, durations or {}))
+    summary = scheduler.Scheduler(graph, table, expander, executors, *hooks.parts, keep_going=keep_going).run()
+    return Placed(summary, executors, hooks)
+
+
+def cpus(n, **more):
+    return Demand({"cpus": n, **more}, {})
+
+
+def test_a_run_goes_to_the_first_executor_with_room():
+    one = Capacity({"cpus": 1})
+    placed = place([spec("t1"), spec("t2"), spec("t3")], ["t1", "t2", "t3"], [one, one])
+    first, second = placed.executors
+    assert first.started == ["t1", "t3"] and second.started == ["t2"]
+    assert set(placed.summary.status.values()) == {scheduler.RunStatus.DONE}
+
+
+def test_a_run_that_doesnt_fit_the_first_executor_goes_to_the_next_one_that_has_room():
+    placed = place(
+        [spec("wide"), spec("narrow")],
+        ["wide", "narrow"],
+        [Capacity({"cpus": 2}), Capacity({"cpus": 4})],
+        demands={"wide": cpus(3)},
+    )
+    first, second = placed.executors
+    assert second.started == ["wide"] and first.started == ["narrow"]
+
+
+def test_a_run_waits_when_its_amounts_exceed_what_is_left_on_every_executor():
+    placed = place(
+        [spec("a"), spec("b"), spec("c")],
+        ["a", "b", "c"],
+        [Capacity({"cpus": 4, "mem_gb": 16})],
+        demands={n: cpus(1, mem_gb=8) for n in "abc"},
+    )
+    (only,) = placed.executors
+    assert only.started == ["a", "b", "c"]
+    assert only.running_at_start == {"a": 0, "b": 1, "c": 0}, "two fit in 16 GB, the third waited"
+
+
+def test_an_executor_takes_no_more_runs_than_its_max_jobs():
+    placed = place([spec("a"), spec("b"), spec("c")], ["a", "b", "c"], [Capacity({"cpus": 8}, max_jobs=2)])
+    assert placed.executors[0].running_at_start == {"a": 0, "b": 1, "c": 0}
+
+
+def test_a_run_too_large_for_every_executor_runs_alone_on_the_first_and_takes_nothing_new_until_it_started():
+    placed = place(
+        [spec("early"), spec("big"), spec("late")],
+        ["early", "big", "late"],
+        [Capacity({"cpus": 2})],
+        demands={"big": cpus(8)},
+        lag={"early": 3},
+    )
+    (only,) = placed.executors
+    assert only.started == ["early", "big", "late"]
+    # `late` would fit next to `early` (1 + 1 of 2 CPUs), but `big` was waiting for the executor to empty
+    assert only.running_at_start == {"early": 0, "big": 0, "late": 0}
+    assert set(placed.summary.status.values()) == {scheduler.RunStatus.DONE}
+
+
+def test_a_run_too_large_for_every_executor_takes_all_of_the_first_executors_cpus():
+    placed = place(
+        [spec("big"), spec("next")], ["big", "next"], [Capacity({"cpus": 4})], demands={"big": cpus(9)}, lag={"big": 3}
+    )
+    (only,) = placed.executors
+    assert only.started == ["big", "next"] and only.running_at_start["next"] == 0
+
+
+def test_a_run_too_large_for_the_first_executor_only_goes_to_the_one_it_fits():
+    placed = place([spec("wide")], ["wide"], [Capacity({"cpus": 2}), Capacity({"cpus": 8})], demands={"wide": cpus(6)})
+    first, second = placed.executors
+    assert first.started == [] and second.started == ["wide"]
+
+
+def test_a_pool_admits_a_run_only_while_its_use_stays_within_the_limit():
+    pooled = Demand({"cpus": 1, "licence": 1}, {"licence": 2})
+    placed = place(
+        [spec("a"), spec("b"), spec("c")],
+        ["a", "b", "c"],
+        [Capacity({"cpus": 8})],
+        demands={"a": pooled, "b": pooled, "c": pooled},
+    )
+    assert placed.executors[0].running_at_start == {"a": 0, "b": 1, "c": 0}
+
+
+def test_each_run_is_held_to_the_limit_of_its_own_pool_while_the_use_is_counted_together():
+    holder = Demand({"cpus": 1, "licence": 5}, {"licence": 6})
+    gpu = Demand({"cpus": 1, "licence": 1}, {"licence": 4})
+    cpu = Demand({"cpus": 1, "licence": 1}, {"licence": 6})
+    placed = place(
+        [spec("hold"), spec("gpu_job"), spec("cpu_job")],
+        ["hold", "gpu_job", "cpu_job"],
+        [Capacity({"cpus": 8})],
+        demands={"hold": holder, "gpu_job": gpu, "cpu_job": cpu},
+        lag={"hold": 3},
+    )
+    assert placed.executors[0].started == ["hold", "cpu_job", "gpu_job"]
+    assert placed.executors[0].running_at_start["cpu_job"] == 1, "6 of 6 licences, which its limit allows"
+    assert placed.executors[0].running_at_start["gpu_job"] == 0, "5 + 1 is over its limit of 4, so it waited"
+
+
+def test_ready_runs_start_in_the_order_of_the_work_behind_them():
+    chain_specs = [
+        spec("lone"),
+        spec("head"),
+        spec("middle", [needs("x")], [Link("x", ir.task_id("head"))]),
+        spec("tail", [needs("y")], [Link("y", ir.task_id("middle"))]),
+    ]
+    placed = place(
+        chain_specs,
+        ["lone", "tail"],
+        [Capacity({"cpus": 1})],
+        durations={"lone": 5.0, "head": 2.0, "middle": 2.0, "tail": 2.0},
+    )
+    # `head` has 6 seconds behind it, `lone` has 5
+    assert placed.executors[0].started == ["head", "lone", "middle", "tail"]
+
+
+def test_runs_with_equal_work_behind_them_start_in_the_order_of_the_graph():
+    placed = place([spec("a"), spec("b"), spec("c")], ["c", "a", "b"], [Capacity({"cpus": 1})])
+    assert placed.executors[0].started == ["c", "a", "b"]
+
+
+def test_without_keep_going_the_runs_already_started_finish_and_are_stored_and_no_other_starts():
+    placed = place(
+        [spec("bad"), spec("slow"), spec("later")],
+        ["bad", "slow", "later"],
+        [Capacity({"cpus": 2})],
+        outcomes={"bad": BROKEN},
+        lag={"slow": 3},
+    )
+    (only,) = placed.executors
+    assert only.started == ["bad", "slow"]
+    assert placed.hooks.finished_runs == ["bad", "slow"], "the run that was going finished and was taken in"
+    assert placed.hooks.failures == [("bad", "the-broken-reason")]
+    counts = list(placed.summary.status.values())
+    assert counts.count(scheduler.RunStatus.DONE) == 1 and counts.count(scheduler.RunStatus.PENDING) == 1
+
+
+def test_with_keep_going_a_failure_doesnt_stop_the_runs_that_wait_for_room():
+    placed = place(
+        [spec("bad"), spec("slow"), spec("later")],
+        ["bad", "slow", "later"],
+        [Capacity({"cpus": 2})],
+        outcomes={"bad": BROKEN},
+        lag={"slow": 3},
+        keep_going=True,
+    )
+    assert placed.executors[0].started == ["bad", "slow", "later"]
+
+
+def test_held_runs_start_in_the_order_of_the_work_behind_them():
+    placed = place(
+        [spec("first"), spec("b"), spec("c")],
+        ["first", "b", "c"],
+        [Capacity({"cpus": 1})],
+        durations={"first": 9.0, "c": 5.0, "b": 1.0},
+        lag={"first": 3},
+    )
+    assert placed.executors[0].started == ["first", "c", "b"]
+
+
+def test_the_longest_chain_behind_a_run_counts_and_the_chains_of_its_consumers_are_not_added_up():
+    specs = [
+        spec("lone"),
+        spec("head"),
+        spec("one", [needs("x")], [Link("x", ir.task_id("head"))]),
+        spec("two", [needs("x")], [Link("x", ir.task_id("head"))]),
+    ]
+    placed = place(
+        specs, ["one", "two", "lone"], [Capacity({"cpus": 1})], durations={"lone": 5.0, "one": 3.0, "two": 3.0}
+    )
+    # `head` has 3 seconds behind it (the longer of its two consumers), not 6, so `lone` goes first
+    assert placed.executors[0].started[:2] == ["lone", "head"]
+
+
+def test_runs_that_use_no_cpus_still_start_no_more_than_the_max_jobs_of_the_executor():
+    names = [f"t{i}" for i in range(8)]
+    placed = place(
+        [spec(n) for n in names],
+        names,
+        [Capacity({"cpus": 2}, max_jobs=2)],
+        demands={n: cpus(0) for n in names},
+        lag={n: 2 for n in names},
+    )
+    assert max(placed.executors[0].running_at_start.values()) == 1
+    assert set(placed.summary.status.values()) == {scheduler.RunStatus.DONE}
+
+
+def test_a_run_that_no_executor_has_room_for_fails_instead_of_waiting_for_ever():
+    placed = place(
+        [spec("fits"), spec("greedy"), spec("after", [needs("x")], [Link("x", ir.task_id("greedy"))])],
+        ["fits", "after"],
+        [Capacity({"cpus": 4, "gpu": 0})],
+        demands={"greedy": cpus(1, gpu=1)},
+        keep_going=True,
+    )
+    status = {
+        placed.hooks.planner.table[r.task].name: placed.summary.status[i]
+        for i, r in placed.hooks.planner.graph.runs.items()
+    }
+    assert status == {
+        "fits": scheduler.RunStatus.DONE,
+        "greedy": scheduler.RunStatus.FAILED,
+        "after": scheduler.RunStatus.NOT_RUN,
+    }
+    [(name, message)] = placed.hooks.failures
+    assert name == "greedy" and "`greedy` can't start: no executor has room for what it uses" in message
+
+
+def test_a_run_whose_amounts_cant_be_worked_out_fails_with_the_error():
+    class Broken(FakePlanner):
+        def demand(self, run_id):
+            raise UsageError("`t` can't work out how much `cpus` it uses: boom")
+
+    r = schedule([spec("t")], ["t"], {}, planner=Broken)
+    assert r.executor.started == []
+    assert r.hooks.failures == [("t", "`t` can't work out how much `cpus` it uses: boom")]
+
+
+def test_only_runs_that_execute_are_announced_as_started():
+    def restoring():
+        return ResultEnvelope("", protocol.Status.OK, value=pickle.dumps(1), restored=True)
+
+    cached = ResultEnvelope("", protocol.Status.OK, value=pickle.dumps(1))
+    r = schedule(
+        [spec("runs"), spec("hit"), spec("restored")],
+        ["runs", "hit", "restored"],
+        {},
+        cache={"hit": cached, "restored": restoring},
+    )
+    assert r.hooks.started_runs == ["runs"]
+    assert r.executor.started == ["runs"]

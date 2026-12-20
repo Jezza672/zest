@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from zest.core.errors import UsageError
 from zest.core.ir import TaskSpec
+from zest.core.resources import PoolLimits
 from zest.frontend import loader, locate, lower
 from zest.frontend.callbacks import Callbacks
 from zest.frontend.loader import LoadedZestfile
@@ -101,6 +102,9 @@ class Zestfiles:
         self.files = files
         self.public = public
         self.linked = linked
+        self.pools = PoolLimits({path: loaded.pools for path, loaded in files.items()}, {})
+        """The limits of the pools the Zestfiles declare. Every loaded Zestfile is named on its own, none through
+        an include, so each takes its limits from itself."""
         found = {spec.table_key: spec for specs in public.values() for spec in specs.values()}
         self.specs = {**linked, **found}
         """Every loaded task spec, by key. A task's key is the id of the task its Zestfile binds to the
