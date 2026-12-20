@@ -67,8 +67,6 @@ class TestPresets:
         assert (event["width"], event["depth"]) == (16, 4)
 
     def test_preset_values_reach_dependencies(self, project):
-        # ASSUMPTION: a preset's values join the invocation's one set of values, like values
-        # given on the command line, so they reach dependencies too.
         project.zestfile(SYNTH)
         r = project.zest("report", "--preset", "small")
         assert r.ok, r
@@ -127,8 +125,6 @@ class TestLocalToml:
 
     def test_a_file_that_isnt_next_to_the_zestfile_is_ignored(self, project):
         """ "Personal defaults go in a `zest.local.toml` next to the Zestfile." """
-        # ASSUMPTION: only the file in the Zestfile's own directory is read, not one in a parent
-        # directory or in the directory zest was started from.
         project.zestfile(SYNTH, dir="proj")
         project.write("zest.local.toml", "jobs = 16\n")
         project.write("proj/sub/zest.local.toml", "jobs = 32\n")
@@ -183,9 +179,6 @@ class TestPrecedence:
 class TestHelpShowsWhereEachValueCameFrom:
     """ "`--help` shows where each value came from." """
 
-    # ASSUMPTION: each parameter's line names its source: the command line (e.g. "command line"
-    # or "cli"), the preset ("preset"), the file ("zest.local.toml" or "local"), or the code
-    # default.
     CLI = re.compile(r"command[- ]line|\bcli\b", re.IGNORECASE)
     PRESET = re.compile(r"preset", re.IGNORECASE)
     LOCAL = re.compile(r"zest\.local\.toml|\blocal\b", re.IGNORECASE)

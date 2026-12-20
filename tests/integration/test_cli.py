@@ -34,12 +34,8 @@ def _param_line(output: str, name: str) -> str:
 def _complete(project, *words: str, cwd=None) -> set[str]:
     """Tab-completion candidates for `zest WORDS...`, where the last word is the one being completed.
 
-    ASSUMPTION: the doc doesn't say how the completion script gets candidates from Zest. We
-    assume the script runs `zest __complete WORD...` with the words typed after `zest` (the last
-    one possibly empty), and Zest prints one candidate per line, optionally followed by a tab and
-    a description. `__complete` can't clash with a task, because names starting with `_` aren't
-    tasks. A candidate for a `key=value` word may be printed with or without `key=`, so both
-    forms are returned.
+    The completion script runs `zest __complete WORD...` (wiki Details, Command line). A candidate for a
+    `key=value` word may be printed with or without `key=`, so both forms are returned.
     """
     r = project.zest("__complete", *words, cwd=cwd)
     assert r.ok, r
@@ -88,8 +84,6 @@ def test_synopsis(project):
         def lint(strict: bool = False):
             record("lint", strict=strict)
     """)
-    # ASSUMPTION: with several tasks, the arguments after `--` go to the tasks that take `*args`,
-    # and the others don't mind.
     r = project.zest("sim", "lint", "seed=3", "strict=yes", "-j", "2", "--", "--verbose")
     assert r.ok, r
     [sim] = project.events("sim")
@@ -156,7 +150,6 @@ class TestHelpFlag:
         assert "low" in line and "high" in line, line
 
     def test_where_the_value_comes_from(self, project):
-        # ASSUMPTION: a value given on the command line is shown, and marked as coming from it.
         project.zestfile(HELP_PROJECT)
         r = project.zest("check_timing", "width=16", "--help")
         assert r.ok, r
@@ -359,7 +352,6 @@ class TestWhyFlag:
         assert re.search(r"\bgen\b", r.output), r
 
     def test_names_the_code(self, project):
-        # ASSUMPTION: a code change is reported with the word "code".
         self._setup(project)
         project.zestfile(WHY_PROJECT.replace('record("build")', 'record("build", edited=True)'))
         r = project.zest("build", "--why")
@@ -527,7 +519,6 @@ class TestWhatFlag:
 
     def test_a_file_zest_didnt_produce_is_an_error(self, project):
         """`--what` answers for "a file or directory" that a task produced; for any other file there's no answer."""
-        # ASSUMPTION: asking about a file no task produced fails, rather than printing nothing and succeeding.
         project.zestfile(self.ZESTFILE)
         project.write("notes.txt", "mine")
         r = project.zest("--what", "notes.txt")
@@ -846,8 +837,6 @@ class TestForceFlag:
 
     def test_with_it_the_restore_removes_files_zest_has_no_copy_of(self, project):
         """ "replace or remove files that Zest has no copy of\""""
-        # ASSUMPTION: a file you added to an output directory that a restore has to replace counts as
-        # a file Zest has no copy of, so the restore stops without `--force` and removes it with it.
         project.zestfile("""
             from zest import Out
             from zest_testing import record
@@ -981,9 +970,8 @@ class TestDirectoryFlag:
 class TestCompletionsFlag:
     """ "| `--completions <shell>` | Prints a tab-completion script for bash, zsh or fish. |" """
 
-    # ASSUMPTION: the script is meant to be loaded into the shell (e.g. `source <(zest
-    # --completions bash)` or `eval "$(zest --completions zsh)"`), and registers completion for
-    # the `zest` command when it is.
+    # The script is meant to be loaded into the shell (e.g. `source <(zest --completions bash)` or
+    # `eval "$(zest --completions zsh)"`), and registers completion for the `zest` command when it is.
     REGISTERED: ClassVar[dict[str, list[str]]] = {
         "bash": ["bash", "--norc", "--noprofile", "-c", 'source "$1" >/dev/null && complete -p zest', "_"],
         "zsh": [

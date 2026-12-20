@@ -24,12 +24,8 @@ def _param_line(output: str, name: str) -> str:
 def _complete(project, *words: str, cwd=None) -> set[str]:
     """Tab-completion candidates for `zest WORDS...`, where the last word is the one being completed.
 
-    ASSUMPTION: the doc doesn't say how the completion script gets candidates from Zest. We
-    assume the script runs `zest __complete WORD...` with the words typed after `zest` (the last
-    one possibly empty), and Zest prints one candidate per line, optionally followed by a tab and
-    a description. `__complete` can't clash with a task, because names starting with `_` aren't
-    tasks. A candidate for a `key=value` word may be printed with or without `key=`, so both
-    forms are returned.
+    The completion script runs `zest __complete WORD...` (wiki Details, Command line). A candidate for a
+    `key=value` word may be printed with or without `key=`, so both forms are returned.
     """
     r = project.zest("__complete", *words, cwd=cwd)
     assert r.ok, r
@@ -122,8 +118,6 @@ class TestConversion:
         assert project.count("place") == 0
 
     def test_an_exception_from_the_function_is_reported(self, project):
-        # ASSUMPTION: an exception raised by the @parameter function fails the invocation with
-        # its message, like any other value that can't be converted, and no task runs.
         project.zestfile("""
             from typing import Literal
             from zest import parameter
@@ -256,7 +250,6 @@ class TestChoicesFunction:
         assert "mod38" in _complete(project, "synth", "top=mod3")
 
     def test_did_you_mean(self, project):
-        # ASSUMPTION: a value that isn't one of the listed choices is rejected, as for `Literal`.
         project.zestfile(self.ZESTFILE)
         r = project.zest("synth", "top=uatr")
         assert not r.ok, r
@@ -377,8 +370,6 @@ class TestConflictingDefinitions:
         return any(re.search(r"warn", line, re.IGNORECASE) and "width" in line for line in output.splitlines())
 
     def test_different_types_warn(self, project):
-        # ASSUMPTION: a "type" here is the type of the argument and of the returned value; both
-        # differ in this test. The warning doesn't stop the invocation.
         project.zestfile(self.ROOT)
         project.zestfile(self.LIB.format(type="str", default='"8"'), dir="lib")
         r = project.zest("top_task", "width=4")

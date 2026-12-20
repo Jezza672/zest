@@ -215,7 +215,6 @@ class TestOptions:
         assert project.events("got")[0]["value"] == ""
 
     def test_shell_chooses_the_shell(self, project):
-        # ASSUMPTION: the shell is run as `<shell> -c <command>`, so a wrapper script can prove it was used.
         wrapper = project.write(
             "my-shell",
             """
@@ -302,7 +301,6 @@ class TestOutputHandling:
         assert project.events("quiet")[0]["out"] == "QUIET-OUTPUT-2"
 
     def test_quiet_output_is_still_in_the_log(self, project):
-        # ASSUMPTION: "also captured in the task's log" holds for quiet commands too.
         project.zestfile(self.ZESTFILE)
         assert project.zest("quiet").ok
         r = project.zest("quiet", "--log")
@@ -349,7 +347,6 @@ class TestTemplateStrings:
         assert received(project) == ["a", "", "b"]
 
     def test_non_string_values(self, project):
-        # ASSUMPTION: numbers and paths are passed as their text form.
         project.zestfile(argv_zestfile('t"fake-tool argv {n} {p}"', 'n = 42\np = Path("x y/z.txt")'))
         assert project.zest("t").ok
         assert received(project) == ["42", "x y/z.txt"]
@@ -370,7 +367,6 @@ class TestTemplateStrings:
         assert received(project) == ["t1", "t 2", "g1", "g 2", "d k"]
 
     def test_empty_list_expands_to_nothing(self, project):
-        # ASSUMPTION: an empty iterable contributes no arguments.
         project.zestfile(argv_zestfile('t"fake-tool argv a {items} b"', "items = []"))
         assert project.zest("t").ok
         assert received(project) == ["a", "b"]

@@ -146,7 +146,7 @@ class TestSourcesAreHidden:
 
     def test_static_source_isnt_listed_but_is_listed_with_all(self, project):
         """ "which includes all sources\""""
-        # ASSUMPTION: a static `source(...)` is a source too, named by the variable it is assigned to.
+        # A static `source(...)` is a source too, named by the variable it is assigned to.
         project.write("config.toml", "a = 1\n")
         project.zestfile("""
             from zest import source
@@ -165,7 +165,7 @@ class TestSourcesAreHidden:
 
     def test_a_source_named_with_an_underscore_or_no_name_is_usable_but_neither_listed_nor_runnable(self, project):
         """ "Functions whose names start with `_` are not tasks." and sources are used in `needs(...)`"""
-        # ASSUMPTION: a source bound to a `_` name, or to no name, can be needed but not listed or run by name.
+        # A source bound to a `_` name, or to no name, can be needed but not listed or run by name.
         project.write("config.toml", "a = 1\n")
         project.zestfile("""
             from zest import needs, source
@@ -188,7 +188,7 @@ class TestSourcesAreHidden:
 
     def test_static_source_can_be_run(self, project):
         """ "Tasks marked `@hidden`, which includes all sources, can still be run\""""
-        # ASSUMPTION: running a static source by name evaluates it and succeeds.
+        # Running a static source by name evaluates it and succeeds.
         project.write("config.toml", "a = 1\n")
         project.zestfile("""
             from zest import source
