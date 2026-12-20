@@ -167,12 +167,16 @@ def analysis_of(layout: Layout | None, source: bytes) -> Analysis:
     name = hashlib.sha256(source).hexdigest()
     path = os.path.join(layout.code, "digests", f"{name}.json") if layout is not None else None
     if path is not None:
-        f = records.open_record(path)
-        if f is not None:
-            with f:
-                found = _load(f.read())
-            if found is not None:
-                return found
+        try:
+            f = records.open_record(path)
+            found = None
+            if f is not None:
+                with f:
+                    found = _load(f.read())
+        except OSError:
+            found = None  # an unreadable memo costs only the pass it saves
+        if found is not None:
+            return found
     analysis = analyse(source)
     if path is not None:
         try:

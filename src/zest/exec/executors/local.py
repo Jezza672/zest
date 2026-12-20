@@ -72,8 +72,10 @@ class LocalExecutor:
             worker.stdin.write(data)
             worker.stdin.flush()
             return True
-        except BrokenPipeError:
-            return False  # the worker exited, so nothing reads the pipe; the caller finds out from its exit
+        except OSError:
+            # Normally a BrokenPipeError: the worker exited, so nothing reads the pipe. Other platforms report
+            # that with another errno. The caller finds out from the worker's exit.
+            return False
 
     def start(self, item: WorkItem, amounts: dict | None = None) -> Handle:
         worker = next(

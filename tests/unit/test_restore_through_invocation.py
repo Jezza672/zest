@@ -106,8 +106,8 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
     spec = SimpleNamespace(id="tid", full_path="t")
     key = bytes.fromhex("ab" * 32)
     args = (spec, key, [str(out)], ())
-    header, planned = planner.entry_facts(*args, phase=Phase.PLAN)  # ty: ignore[invalid-argument-type]
-    assert header is not None and planned == (facts.LocationState.HOLDS,)
+    entry, planned = planner.entry_facts(*args, phase=Phase.PLAN)  # ty: ignore[invalid-argument-type]
+    assert entry is not None and planned == (facts.LocationState.HOLDS,)
     _, executing = planner.entry_facts(*args)  # ty: ignore[invalid-argument-type]
     assert executing == (facts.LocationState.OTHER,)
     _, given = planner.entry_facts(*args, read={str(out): None})  # ty: ignore[invalid-argument-type]
@@ -220,3 +220,43 @@ def test_a_task_without_a_cache_key_warns_about_a_hash_clash(tmp_path):
     second = zest(tmp_path, "join", "a=12", "b=3")
     assert second.returncode == 0, second.stderr
     assert "hash clash" in second.stderr
+
+
+def test_an_entry_evicted_before_the_restore_reads_it_is_a_miss_and_the_task_runs(tmp_path, monkeypatch, capfd):
+    project, counter = _restorable(tmp_path)
+    read = entries.read
+
+    def evicted(layout, task_id, key, with_data=True):
+        return read(layout, task_id, key, with_data) if not with_data else None
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(entries, "read", evicted)
+    capfd.readouterr()
+    assert cli.main(["-C", str(project), "gen"]) == 0
+    monkeypatch.undo()
+    assert counter.read_text() == "xxx"
+
+
+def _restorable(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text("")
+    counter = tmp_path / "counter"
+    (project / "Zestfile.py").write_text(ZESTFILE.replace("@COUNTER@", str(counter)))
+    for text in ("v1\n", "v2\n"):
+        (project / "spec.txt").write_text(text)
+        assert zest(project, "gen").returncode == 0
+    (project / "spec.txt").write_text("v1\n")
+    return project, counter
+
+
+def test_an_up_to_date_run_whose_local_copies_are_gone_runs_and_replaces_its_entry(tmp_path, monkeypatch, capfd):
+    project, counter, _ = local_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(restore, "local_intact", lambda entry, index: False)
+    capfd.readouterr()
+    assert cli.main(["-C", str(project), "sim"]) == 0
+    monkeypatch.undo()
+    assert counter.read_text() == "xx", "the run found its local copies missing, so it ran"
+    assert zest(project, "sim").returncode == 0
+    assert counter.read_text() == "xx", "the run replaced the entry, so the next one is up to date"

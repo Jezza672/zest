@@ -179,6 +179,9 @@ class Planner:
 
         Raises:
             UsageError: The key of a run can't be built.
+
+        A run that has no cache key (`cacheable`) or that `--rerun` names has to run, so `plan` answers `Start`
+        for those before it asks the decision function, which then chooses between up to date and restore.
         """
         if not self.workspace.exists:
             return Start()
@@ -195,8 +198,7 @@ class Planner:
         self._prep[run_id] = prep
         if rerun:
             return Start()
-        header, states = self.entry_facts(spec, prep.key, found, outputs.keyed, read=read)
-        entry = self._read_entry(spec, prep.key.hex(), header)
+        entry, states = self.entry_facts(spec, prep.key, found, outputs.keyed, read=read)
         if entry is None:
             return Start()
         key = prep.key.hex()
@@ -295,8 +297,7 @@ class Planner:
             ):
                 return None
         key = self.prepare(run_id, results).key.hex()
-        header = facts.lookup(self.layout, spec.id, spec.full_path, key, self.outputs(run_id).keyed)
-        entry = self._read_entry(spec, key, header)
+        entry = facts.lookup_entry(self.layout, spec.id, spec.full_path, key, self.outputs(run_id).keyed)
         if entry is None:
             return None
         return protocol.cached_envelope(run_id, entry, entries.entry_id(spec.id, key))
@@ -564,22 +565,6 @@ class Planner:
 
     # facts -----------------------------------------------------------------------------------------------
 
-    def _read_entry(self, spec: ir.TaskSpec, key: str, header: entries.Header | None) -> entries.Entry | None:
-        """Read the cache entry whose header a lookup returned, without the inline data of its files.
-
-        Args:
-            spec: The task.
-            key: The hex of the run's cache key.
-            header: The entry's header as `facts.lookup` returned it, None when there is no entry for this task
-                and these values.
-
-        Returns:
-            The entry, or None when `header` is None or the entry was evicted since the header was read.
-        """
-        if header is None:
-            return None
-        return entries.read(self.layout, spec.id, key, with_data=False)
-
     def entry_facts(
         self,
         spec: ir.TaskSpec,
@@ -588,7 +573,7 @@ class Planner:
         keyed: entries.Values,
         phase: Phase = Phase.EXECUTE,
         read: Mapping[str, manifests.Manifest | None] | None = None,
-    ) -> tuple[entries.Header | None, tuple[str, ...]]:
+    ) -> tuple[entries.Entry | None, tuple[str, ...]]:
         """Looks up the cache entry for a run and checks its output locations against it.
 
         Args:
@@ -602,15 +587,15 @@ class Planner:
                 read again.
 
         Returns:
-            The entry header, or None when there is no entry for this task and these values, and the state of
-            each output location against the entry (empty when there is no entry).
+            The entry, without its inline file data, or None when there is no entry for this task and these
+            values, and the state of each output location against the entry (empty when there is no entry).
         """
         layout = self.layout
-        header = facts.lookup(layout, spec.id, spec.full_path, key.hex(), keyed)
-        if header is None:
+        entry = facts.lookup_entry(layout, spec.id, spec.full_path, key.hex(), keyed)
+        if entry is None:
             return None, ()
         name = entries.entry_id(spec.id, key.hex())
-        return header, facts.location_states(layout, locations, name, phase != Phase.PLAN, read)
+        return entry, facts.location_states(layout, locations, name, phase != Phase.PLAN, read)
 
 
 def _values_behind(run: Run, template: str | None) -> tuple[tuple[str, str, str], ...]:

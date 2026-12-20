@@ -65,7 +65,7 @@ class Args:
             given, or is given without a value.
         """
         found = self.flags.get(key)
-        return found if isinstance(found, str) else None
+        return found if isinstance(found, str) and found else None
 
 
 def classify(token: str) -> str:

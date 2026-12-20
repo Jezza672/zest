@@ -200,3 +200,44 @@ def test_code_digest_loader():
     assert codedigest._load(json.dumps({"format": codedigest.FORMAT + 1}).encode()) is None
     with pytest.raises(KeyError):
         codedigest._load(json.dumps({"format": codedigest.FORMAT}).encode())
+
+
+def test_an_entry_without_a_body_field_is_a_bug_that_propagates(layout):
+    path = stored(layout)
+    rewrite_header(path, lambda raw: raw.pop("sections"))
+    assert entries.read_header(layout, "tid", "ab" * 32) is not None
+    with pytest.raises(KeyError):
+        entries.read(layout, "tid", "ab" * 32)
+
+
+def test_an_entry_header_field_of_the_wrong_type_is_a_bug_that_propagates(layout):
+    path = stored(layout)
+    rewrite_header(path, lambda raw: raw.update(values=3))
+    with pytest.raises(TypeError):
+        entries.read_header(layout, "tid", "ab" * 32)
+
+
+def test_a_record_field_of_the_wrong_type_is_a_bug_that_propagates(layout, tmp_path):
+    location = str(tmp_path / "out")
+    write_bytes(
+        manifests.path_of(layout, location),
+        json.dumps(
+            {
+                "format": manifests.FORMAT,
+                "identity": "i",
+                "state": "written",
+                "run": "r",
+                "entry": None,
+                "values": 3,
+                "files": {},
+            }
+        ).encode(),
+    )
+    with pytest.raises(TypeError):
+        manifests.read(layout, location)
+    path = str(tmp_path / "u")
+    write_bytes(path, json.dumps({"format": usage.FORMAT, "invocation": "i", "used": 7, "stored": []}).encode())
+    with pytest.raises(TypeError):
+        usage.read(path)
+    with pytest.raises(TypeError):
+        codedigest._load(json.dumps({"format": codedigest.FORMAT, "nodes": {"1": 3}, "top": {}}).encode())

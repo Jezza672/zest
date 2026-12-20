@@ -1,5 +1,5 @@
 """Reads the records Zest keeps under `.zest/`, and tells a record that isn't there from a bug (wiki
-Architecture §6, *Which are versioned*).
+Implementation, *Which are versioned*).
 
 A reader of a record treats three cases as "no record": the file is missing, its bytes don't parse, or it has
 another format version. Everything else is a failure the reader doesn't hide. A key a record of the right

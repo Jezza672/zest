@@ -318,7 +318,7 @@ def _signature(
                 slot = next(s for s in values.slots(loaded, target, {name: value}) if s.name == name)
                 enc = values.default_encoding(slot, directory)
                 if enc is None:
-                    break  # the parameter takes no default, so the value is encoded as given
+                    break  # a parameter whose role has no default (`needs`, scratch, args) takes the value as given
                 cb.values.default_of(enc, slot, directory)
                 return enc
         return encode(value, what, name)  # `check` reports the parameter the targets lack

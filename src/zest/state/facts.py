@@ -36,6 +36,31 @@ def lookup(layout: Layout, task_id: str, task: str, key: str, values: entries.Va
     return header
 
 
+def lookup_entry(layout: Layout, task_id: str, task: str, key: str, values: entries.Values) -> entries.Entry | None:
+    """The entry for `key`, without its inline file data, if there is one and it is for this task and these values.
+
+    Reads the entry once, so a caller that needs more than the header doesn't open the file twice. An entry whose
+    task, key or values differ is a hash clash and counts as a miss.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        task: The task's full path, which the entry records.
+        key: The hex of the run's cache key.
+        values: The values the output locations' hashes depend on, which the entry records.
+
+    Returns:
+        The entry, or None when there is no entry for this key or it belongs to another task or other values.
+    """
+    entry = entries.read(layout, task_id, key, with_data=False)
+    if entry is None:
+        return None
+    header = entry.header
+    if header.task != task or header.key != key or header.values != values:
+        return None
+    return entry
+
+
 def location_state(layout: Layout, location: str, entry: str | None, check_files: bool) -> LocationState:
     """How `location` stands against the entry named `entry`.
 

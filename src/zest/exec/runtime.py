@@ -264,15 +264,15 @@ class Runtime:
                 continue
             try:
                 now = hashing.stat_key(os.stat(path))
-            except FileNotFoundError, NotADirectoryError:
-                now = None  # a file that is gone differs from the stat it had
+            except OSError:
+                now = None  # a file that is gone or can't be read differs from the stat it had
             if now != (tuple(then) if then is not None else None):
                 found.append(path)
         for path, listing in item.watch_dirs:
             try:
                 now = tuple((f.rel, f.stat) for f in hashing.walk_tree(path, skip))
-            except FileNotFoundError, NotADirectoryError:
-                now = None  # a directory that is gone, or that a run replaced by a file, differs from its listing
+            except OSError:
+                now = None  # a directory that is gone, can't be read or was replaced by a file differs from its listing
             if now != tuple((rel, tuple(st)) for rel, st in listing):
                 found.append(path)
         for location, identity in item.watch_locations:

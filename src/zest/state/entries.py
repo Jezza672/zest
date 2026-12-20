@@ -321,6 +321,9 @@ def _discard(path: str) -> None:
 def _open(path: str) -> BinaryIO | None:
     """The entry file at `path`, which is the entry itself or `entry` inside a directory entry.
 
+    Args:
+        path: Where the entry is kept, as `entry_path` gives it.
+
     Returns:
         The open file, or None when there is no entry at `path`.
     """
@@ -487,9 +490,15 @@ def unchanged(entry: Entry) -> bool:
 
 
 def touch(layout: Layout, task_id: str, key: str) -> None:
-    """Record a use of the entry: its modification time is its last use."""
+    """Record a use of the entry: its modification time is its last use.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        key: The hex of the run's cache key.
+    """
     now = time.time()
     try:
         os.utime(entry_path(layout, task_id, key), (now, now))
-    except FileNotFoundError:
-        pass  # the entry was evicted since it was read; there is no use left to record
+    except OSError:
+        pass  # the time only steers eviction, so an entry that is gone or a `.zest/` that can't be written costs nothing
