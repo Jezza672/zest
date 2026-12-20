@@ -31,4 +31,4 @@ class Error(NamedTuple):
     """What a callback returns when it can't give a value."""
 
     message: str
-    """For the user."""
+    """The message shown to the user."""

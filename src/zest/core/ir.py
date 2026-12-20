@@ -163,7 +163,7 @@ class Write(NamedTuple):
     """A place a run writes."""
 
     path: str
-    """Absolute."""
+    """An absolute path."""
     kind: WriteKind = WriteKind.OUT
     hashed: bool = False
     """The path comes from a hash of the run's keyed values (the default directory, or `{hash}`)."""

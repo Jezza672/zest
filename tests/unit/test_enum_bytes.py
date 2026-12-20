@@ -110,6 +110,7 @@ def test_a_manifest_is_written_with_the_state_and_kind_words(tmp_path):
     assert {rel: item[0] for rel, item in raw["files"].items()} == {"": "dir", "f.txt": "file", "d": "dir", "l": "link"}
     read = manifests.read(root, str(out))
     assert read is not None and read.state is manifests.ManifestState.WRITTEN
+    assert {rel: stat.kind for rel, stat in read.files.items()}["f.txt"] is entries.FileKind.FILE
 
 
 def test_an_entry_records_file_kinds_as_words(tmp_path):
@@ -149,8 +150,8 @@ def test_history_records_the_outcome_as_a_word(tmp_path):
     history.write(root, record)
     raw = json.loads(Path(history.record_path(root, "id", "a")).read_bytes())
     assert raw["outcome"] == "failed"
-    assert history.read(root, "id", "a") == record
     read = history.read(root, "id", "a")
+    assert read == record
     assert read is not None and read.outcome is history.Outcome.FAILED
 
 

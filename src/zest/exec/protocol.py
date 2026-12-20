@@ -59,7 +59,7 @@ class TaskRef(NamedTuple):
     full_path: str
     locator: Locator
     snapshots: tuple
-    """Of Snapshot, the Zestfile and anything it includes."""
+    """The Zestfile and the files it includes."""
 
 
 class WorkItem(NamedTuple):
