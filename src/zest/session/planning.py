@@ -4,12 +4,12 @@ The planner says, for a run whose dependencies have finished, whether to run it,
 it. It computes the run's component map and key just before the run would start, which is when the inputs have
 to be hashed: another run in the invocation may have changed them before. Hashing goes through the file index,
 so unchanged files aren't read again. The facts it gathers from `state` go to `core.decide`, which makes the
-decision. `--plan` and `--why` use the same decision, through `plan_rows`.
+decision. `--plan` and `--why` use the same decision, through `Planner.forecast` and `plan_rows`.
 """
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import NamedTuple
 
@@ -24,6 +24,7 @@ from zest.exec.protocol import ResultEnvelope, WorkItem
 from zest.exec.scheduler import Restore, Start, UpToDate
 from zest.frontend import codedigest, globbing
 from zest.session.demands import Demands
+from zest.session.explain import Explainer
 from zest.session.graphing import Evaluation, run_location, run_paths
 from zest.session.items import Outputs, WorkItems
 from zest.session.loading import Zestfiles, relative
@@ -39,14 +40,6 @@ class Phase(StrEnum):
     EXECUTE = "execute"
 
 
-class ContentKind(StrEnum):
-    """What a `Path` given to a run turned out to be. The words are hashed into content components."""
-
-    MISSING = "missing"
-    FILE = "file"
-    DIR = "dir"
-
-
 class Content(NamedTuple):
     """What a `Path` stands for as an input.
 
@@ -54,7 +47,7 @@ class Content(NamedTuple):
     doesn't exist.
     """
 
-    kind: ContentKind
+    kind: keys.ContentKind
     """Whether the path is missing, a file or a directory."""
     digest: bytes
     """The file's content digest, the digest of the directory's listing, or empty when the path is missing."""
@@ -130,9 +123,26 @@ class PlanRow(NamedTuple):
     count: str
     """The number of runs, or "?" for a fan-out that waits for a result."""
     outcome: str
-    """What a run does: a `decide.Action` value, "failed" or "not run"."""
+    """What a run does: "evaluate", "restored", "run", "unknown", "skip", "complete", "stop", "failed" or "not
+    run"."""
     reason: str
     """Why the run does that, in words."""
+
+
+class Forecast(NamedTuple):
+    """What one run would do, as `--plan` and `--why` show it."""
+
+    decision: decide.Decision
+    """The decision function's answer for the run, from the facts that are known before anything runs."""
+    changes: tuple[str, ...] = ()
+    """What differs from the earlier run the inputs were compared with, one phrase for each difference.
+
+    It is set for a run that has to run because no entry matches its key, when history has an earlier run.
+    """
+    since: str = ""
+    """Names the earlier run that `changes` is relative to, such as "since the last run with these parameters"."""
+    unchanged: str = ""
+    """Says why the run has to run when `changes` is empty and the decision's reason doesn't say enough."""
 
 
 def cacheable(spec: TaskSpec) -> bool:
@@ -328,18 +338,7 @@ class Planner:
         """
         layout = self.layout
         key = prep.key.hex()
-        directory = self.zestfiles.files[spec.locator.zestfile].directory
-        current = modifies.snapshot(self.index, globbing.files_matching(spec.outputs.modifies, directory))
-        found = modifies.read_records(layout, spec.id, key)
-        state = decide.ModifiesState(
-            modifies.listing(current),
-            tuple(
-                decide.ModifiesRecord(
-                    r.id, r.before, r.after, modifies.run_stored(layout, spec.id, key, r.id, r.after_digest)
-                )
-                for r in found
-            ),
-        )
+        found, state = self._modifies_state(spec, key)
         decision = decide.action_for(decide.RunFacts(kind=spec.kind, flags=spec.flags, key=prep.key, modifies=state))
         start = self.zestfiles.project.cwd
         if decision.action == decide.Action.STOP:
@@ -465,6 +464,223 @@ class Planner:
             return protocol.cached_envelope(run_id, stored, name)
 
         return Restore(putting_back)
+
+    def _modifies_state(self, spec: TaskSpec, key: str) -> tuple[list[modifies.Record], decide.ModifiesState]:
+        """Read the files a `@modifies` task changes, and the states recorded under its key.
+
+        Args:
+            spec: The task.
+            key: The hex of the run's cache key.
+
+        Returns:
+            The records under the key, and the facts about them that the decision function takes.
+        """
+        layout = self.layout
+        directory = self.zestfiles.files[spec.locator.zestfile].directory
+        current = modifies.snapshot(self.index, globbing.files_matching(spec.outputs.modifies, directory))
+        found = modifies.read_records(layout, spec.id, key)
+        state = decide.ModifiesState(
+            modifies.listing(current),
+            tuple(
+                decide.ModifiesRecord(
+                    r.id, r.before, r.after, modifies.run_stored(layout, spec.id, key, r.id, r.after_digest)
+                )
+                for r in found
+            ),
+        )
+        return found, state
+
+    def forecast(self, known: Mapping[RunId, ResultEnvelope]) -> dict[RunId, Forecast]:
+        """Decide every run of the graph before anything runs, for `--plan` and `--why`.
+
+        It asks the decision function the question execution asks, with the facts that are known by now. A run
+        whose dependencies would be restored or found up to date has its key computed from their cached results,
+        so the cache is consulted for it too. A run that has to run, or whose inputs depend on one that does, is
+        decided without a key. The runs go in the order of the graph, so a run is decided after what it needs.
+
+        Args:
+            known: The envelopes of the sources evaluated while the graph was built, failed ones included.
+
+        Returns:
+            What each run of the graph would do.
+
+        Raises:
+            UsageError: The key of a run can't be built.
+            NotEncodable: A value that counts towards a cache key can't be encoded.
+        """
+        results = {run_id: envelope for run_id, envelope in known.items() if envelope.status == protocol.Status.OK}
+        explainer = Explainer(self.zestfiles, self.graph, self.layout)
+        return {run_id: self._forecast_run(run_id, results, explainer) for run_id in self.graph.order}
+
+    def _forecast_run(self, run_id: RunId, results: dict[RunId, ResultEnvelope], explainer: Explainer) -> Forecast:
+        """Decide one run for `forecast`.
+
+        Args:
+            run_id: The run.
+            results: The envelopes of the runs that are finished or would be restored. A run that would be
+                restored or found up to date is added.
+            explainer: Compares a run's inputs with the earlier run.
+
+        Returns:
+            What the run would do.
+        """
+        run = self.graph.runs[run_id]
+        spec = self.zestfiles.specs[run.task]
+        base = decide.RunFacts(kind=spec.kind, flags=spec.flags, rerun=rerun_for(self.args, spec))
+        pending = None if spec.kind == ir.Kind.SOURCE else self._pending(run_id, results)
+        if pending is not None:
+            return Forecast(decide.action_for(base._replace(pending=pending)))
+        if not cacheable(spec) or base.rerun or not self.workspace.exists:
+            return Forecast(decide.action_for(base))
+        prep = self.prepare(run_id, results)
+        outputs = self.outputs(run_id)
+        places = [p for _, p in outputs.outs] + [p for _, p in outputs.creates]
+        if spec.outputs.modifies:
+            return self._forecast_modifies(run_id, spec, base, prep, outputs, places, results, explainer)
+        read = {location: manifests.read(self.layout, location) for location in places}
+        entry, states = self.entry_facts(spec, prep.key, places, outputs.keyed, Phase.PLAN, read)
+        intact = entry is None or restore.local_intact(entry, self.index)
+        decision = decide.action_for(base._replace(key=prep.key, entry=entry if intact else None, locations=states))
+        if entry is not None and decision.action in (decide.Action.UP_TO_DATE, decide.Action.RESTORE):
+            results[run_id] = protocol.cached_envelope(run_id, entry, entries.entry_id(spec.id, prep.key.hex()))
+            return Forecast(decision)
+        if not intact:
+            return Forecast(decision, unchanged="its `local=` copies are missing or changed")
+        return self._explain(decision, run_id, spec, prep, explainer, modifies=False)
+
+    def _explain(
+        self,
+        decision: decide.Decision,
+        run_id: RunId,
+        spec: TaskSpec,
+        prep: Prepared,
+        explainer: Explainer,
+        modifies: bool,
+    ) -> Forecast:
+        """Add to the decision of a run that has to run what differs from the earlier run.
+
+        Args:
+            decision: The decision function's answer for the run.
+            run_id: The run.
+            spec: The run's task.
+            prep: The run's key and the components it is made of.
+            explainer: Compares a run's inputs with the earlier run.
+            modifies: Whether the task declares `@modifies` outputs, whose runs have no single entry to be gone.
+
+        Returns:
+            The forecast, with the differences when history has an earlier run to compare with.
+        """
+        compared = explainer.earlier(run_id)
+        if compared is None:
+            return Forecast(decision)
+        found = tuple(explainer.changes(run_id, compared, prep.components, prep.listings))
+        since = (
+            "since the last run with these parameters"
+            if compared.same
+            else f"compared with the last run of `{spec.name}`, which had other parameters"
+        )
+        if found:
+            return Forecast(decision, found, since)
+        if modifies:
+            return Forecast(decision)
+        if compared.record.outcome == history.Outcome.FAILED and compared.same:
+            return Forecast(decision, unchanged="the last run with these parameters failed")
+        return Forecast(decision, unchanged="its cache entry is gone" if compared.same else "")
+
+    def _pending(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> RunId | None:
+        """Find a run that has to finish before the inputs of a run are known.
+
+        Args:
+            run_id: The run.
+            results: The envelopes of the runs that are finished or would be restored.
+
+        Returns:
+            The first producer without an envelope, or the first producer a fan-out waits for; None when every
+            input is known.
+        """
+        for edge in self.graph.edges.get(run_id, ()):
+            if edge.node is not None:
+                return self.graph.deferred[edge.node].awaiting[0][1]
+            for producer in edge.producers:
+                if producer not in results:
+                    return producer
+        return None
+
+    def _forecast_modifies(
+        self,
+        run_id: RunId,
+        spec: TaskSpec,
+        base: decide.RunFacts,
+        prep: Prepared,
+        outputs: Outputs,
+        places: list[str],
+        results: dict[RunId, ResultEnvelope],
+        explainer: Explainer,
+    ) -> Forecast:
+        """Decide a run of a `@modifies` task for `forecast`.
+
+        A run that execution would stop with an error shows as stopped: a skipped or completed run whose entry is
+        gone, or whose other output locations can't be put back.
+
+        Args:
+            run_id: The run.
+            spec: The run's task.
+            base: The facts about the run that don't come from the state.
+            prep: The run's key and what was learned computing it.
+            outputs: The run's output locations.
+            places: The task's output locations other than its `@modifies` files, as absolute paths.
+            results: The envelopes of the runs that are finished or would be restored. A run that would be skipped
+                or have its recorded state put in place is added.
+            explainer: Compares a run's inputs with the earlier run.
+
+        Returns:
+            What the run would do.
+        """
+        key = prep.key.hex()
+        found, state = self._modifies_state(spec, key)
+        decision = decide.action_for(base._replace(key=prep.key, modifies=state))
+        if decision.action == decide.Action.RUN:
+            return self._explain(decision, run_id, spec, prep, explainer, modifies=True)
+        if decision.action in (decide.Action.RESTORE_AFTER, decide.Action.SKIP, decide.Action.COMPLETE):
+            chosen = next(r for r in found if r.id == decision.detail[0])
+            after_key = modifies.run_key(key, chosen.id, chosen.after_digest)
+            entry = facts.lookup_entry(self.layout, spec.id, spec.full_path, after_key, outputs.keyed)
+            start = self.zestfiles.project.cwd
+            wanted = dict(chosen.after)
+            if entry is None and decision.action == decide.Action.COMPLETE:
+                changing = decide.differing(dict(state.current), wanted)
+                message = _stop_message(spec.name, decide.Reason.AFTER_EVICTED, changing, start)
+                return Forecast(
+                    decide.Decision(decide.Action.STOP, decide.Reason.AFTER_EVICTED, tuple(changing)),
+                    unchanged=message.partition("\n")[0],
+                )
+            if entry is None and decision.action == decide.Action.RESTORE_AFTER:
+                return self._explain(
+                    decide.Decision(decide.Action.RUN, decide.Reason.NO_ENTRY),
+                    run_id,
+                    spec,
+                    prep,
+                    explainer,
+                    modifies=True,
+                )
+            if decision.action != decide.Action.RESTORE_AFTER and places:
+                other = (
+                    None
+                    if entry is None
+                    else entry._replace(outputs=tuple(o for o in entry.outputs if o[0] not in wanted))
+                )
+                if other is None or (other.outputs and not restore.local_intact(other, self.index)):
+                    message = _unrestorable_message(spec.name, start, places)
+                    return Forecast(
+                        decide.Decision(decide.Action.STOP, decide.Reason.AFTER_EVICTED),
+                        unchanged=message.partition("\n")[0],
+                    )
+            results[run_id] = (
+                protocol.cached_envelope(run_id, entry, entries.entry_id(spec.id, after_key))
+                if entry is not None
+                else ResultEnvelope(run_id, protocol.Status.OK, result_digest=chosen.result, restored=True)
+            )
+        return Forecast(decision)
 
     def demand(self, run_id: RunId) -> Demand:
         """Find what a run uses.
@@ -727,15 +943,15 @@ class Planner:
         try:
             info = os.stat(path)
         except OSError:
-            return Content(ContentKind.MISSING, b"", (), (path, None))
+            return Content(keys.ContentKind.MISSING, b"", (), (path, None))
         if not os.path.isdir(path):
             digest = self.index.digest(path, info)
-            return Content(ContentKind.FILE, digest, (), (path, hashing.stat_key(info)))
+            return Content(keys.ContentKind.FILE, digest, (), (path, hashing.stat_key(info)))
         listing = hashing.walk_tree(path, {*skip, self.layout.zest})
         per_file = {f.rel: self.index.digest(f.path, f.stat) for f in listing}
         digest = hashing.tree_digest(listing, lambda f: per_file[f.rel])
         return Content(
-            ContentKind.DIR, digest, tuple(per_file.items()), (path, tuple((f.rel, f.stat) for f in listing))
+            keys.ContentKind.DIR, digest, tuple(per_file.items()), (path, tuple((f.rel, f.stat) for f in listing))
         )
 
     # keys ------------------------------------------------------------------------------------------------
@@ -821,7 +1037,7 @@ class Planner:
                 digests.append(hashing.frame(path.encode("utf-8", "surrogateescape"), c.kind.encode(), c.digest))
                 shown.append([path, c.kind, c.digest.hex(), [[rel, d.hex()] for rel, d in c.files]])
                 if c.watch is not None:
-                    (watch_dirs if c.kind == ContentKind.DIR else watch_files).append(c.watch)
+                    (watch_dirs if c.kind == keys.ContentKind.DIR else watch_files).append(c.watch)
             digest = keys.combine(digests)
             comps[f"content:{label}"] = digest
             listings[digest.hex()] = json.dumps(shown).encode()
@@ -968,8 +1184,8 @@ _REASONS: dict[decide.Reason, str] = {
     decide.Reason.ALWAYS: "always runs",
     decide.Reason.NOT_CACHED: "not cached",
     decide.Reason.NO_ENTRY: "no entry yet",
-    decide.Reason.UP_TO_DATE: "up to date",
-    decide.Reason.RESTORE: "restore",
+    decide.Reason.UP_TO_DATE: "up to date: its outputs are in place",
+    decide.Reason.RESTORE: "its outputs are missing or changed, so they are put back from the cache",
     decide.Reason.NEW_CONTENT: "its files have content it hasn't seen",
     decide.Reason.BEFORE_STATE: "its files are in a state it changed before",
     decide.Reason.AFTER_STATE: "its files already have its change",
@@ -978,28 +1194,90 @@ _REASONS: dict[decide.Reason, str] = {
     decide.Reason.AMBIGUOUS_STATE: "its files could be completed in more than one way",
 }
 
+_OUTCOMES: dict[decide.Action, str] = {
+    decide.Action.UP_TO_DATE: "restored",
+    decide.Action.RESTORE: "restored",
+    decide.Action.RESTORE_AFTER: "restored",
+}
+"""The word `--plan` shows for an action, where it isn't the action's own value. A run whose outputs are in place
+and a run whose outputs are put back both show as restored, which is what the run reports."""
 
-def _reason(decision: decide.Decision, graph: Graph, specs: Mapping[str, TaskSpec]) -> str:
+_URGENCY = (
+    decide.Action.STOP,
+    decide.Action.RUN,
+    decide.Action.UNKNOWN,
+    decide.Action.COMPLETE,
+    decide.Action.RESTORE,
+    decide.Action.RESTORE_AFTER,
+    decide.Action.SKIP,
+    decide.Action.UP_TO_DATE,
+    decide.Action.EVALUATE,
+)
+"""The actions from the one that matters most to the user to the one that matters least. A task whose runs differ
+shows the first of these that any run has."""
+
+SUMMARY_CHANGES = 3
+"""How many differences the reason of a `--plan` row names; `--why` names all of them."""
+
+
+def _reason(forecast: Forecast, graph: Graph, specs: Mapping[str, TaskSpec], limit: int | None) -> str:
     """Word the text `--plan` shows for why a run got its decision.
 
-    `Reason.PENDING` is worded from the pending run's task name. Every other reason is worded from `_REASONS`,
-    which leaves out `Reason.PENDING`.
+    `Reason.PENDING` is worded from the pending run's task name. A run that has to run because no entry matches its
+    key is worded from what differs from the earlier run, when history has one. Every other reason is worded from
+    `_REASONS`, which leaves out `Reason.PENDING`.
 
     Args:
-        decision: The decision to explain.
+        forecast: What the run would do.
         graph: The graph holding the runs, used to find the pending run's task.
         specs: The task specs by id, used to find the pending task's name.
+        limit: How many differences to name; None for all of them.
 
     Returns:
         The reason as one phrase.
     """
+    decision = forecast.decision
     if decision.reason == decide.Reason.PENDING:
         name = specs[graph.runs[decision.detail[0]].task].name
         return f"its inputs depend on `{name}`, which hasn't run yet"
-    return _REASONS[decision.reason]
+    if forecast.changes:
+        shown = forecast.changes if limit is None else forecast.changes[:limit]
+        more = len(forecast.changes) - len(shown)
+        text = "; ".join(shown) + (f"; and {more} more" if more else "")
+        return f"{text} {forecast.since}"
+    return forecast.unchanged or _REASONS[decision.reason]
 
 
-def plan_rows(zestfiles: Zestfiles, graph: Graph, evaluation: Evaluation) -> list[PlanRow]:
+def _combine(
+    forecasts: Sequence[Forecast], graph: Graph, specs: Mapping[str, TaskSpec], limit: int | None
+) -> tuple[str, str]:
+    """Say what a task would do, from what each of its runs would do.
+
+    Args:
+        forecasts: What each run of the task would do; one or more.
+        graph: The graph holding the runs.
+        specs: The task specs by id.
+        limit: How many differences a reason names; None for all of them.
+
+    Returns:
+        The outcome and the reason. When the runs differ, the outcome is that of the run whose action matters
+        most (`_URGENCY`), and the reason says how many runs that is.
+    """
+    top = min(forecasts, key=lambda f: _URGENCY.index(f.decision.action))
+    same = [f for f in forecasts if f.decision.action == top.decision.action]
+    reason = _reason(top, graph, specs, limit)
+    if len(same) < len(forecasts):
+        reason = f"{len(same)} of {len(forecasts)} runs: {reason}"
+    return _OUTCOMES.get(top.decision.action, top.decision.action), reason
+
+
+def plan_rows(
+    zestfiles: Zestfiles,
+    graph: Graph,
+    evaluation: Evaluation,
+    forecasts: Mapping[RunId, Forecast],
+    limit: int | None,
+) -> list[PlanRow]:
     """Work out what a run would do, for each task in the graph, in the order its first run is needed.
 
     A fan-out that waits for a result is listed before the run that consumes it, with a count of "?". Sources
@@ -1010,6 +1288,8 @@ def plan_rows(zestfiles: Zestfiles, graph: Graph, evaluation: Evaluation) -> lis
         graph: The graph of runs, expanded as far as the sources evaluated for it allow.
         evaluation: The sources evaluated while the graph was built, and the requested tasks left out
             because a source they sweep over failed.
+        forecasts: What each run of the graph would do, as `Planner.forecast` gives it.
+        limit: How many differences a reason names; None for all of them.
 
     Returns:
         One row for each task.
@@ -1041,11 +1321,14 @@ def plan_rows(zestfiles: Zestfiles, graph: Graph, evaluation: Evaluation) -> lis
                         blocked_tasks[graph.deferred[edge.node].task] = blocked[run_id]
                     changed = True
                     break
+    awaited: dict[str, str] = {}  # task of a deferred fan-out -> a run it waits for
     for run_id in graph.order:
         for edge in graph.edges.get(run_id, ()):
             if edge.node is not None:
-                order.setdefault(graph.deferred[edge.node].task, [])
-                waiting.add(graph.deferred[edge.node].task)
+                node = graph.deferred[edge.node]
+                order.setdefault(node.task, [])
+                waiting.add(node.task)
+                awaited.setdefault(node.task, node.awaiting[0][1])
         order.setdefault(graph.runs[run_id].task, []).append(run_id)
     rows = []
     for tid, runs in order.items():
@@ -1060,10 +1343,13 @@ def plan_rows(zestfiles: Zestfiles, graph: Graph, evaluation: Evaluation) -> lis
         if culprit is not None:
             rows.append(PlanRow(spec.name, "?" if tid in waiting else str(len(runs)), "not run", f"{culprit} failed"))
             continue
-        run_facts = decide.RunFacts(kind=spec.kind, flags=spec.flags, pending=graph.pending_run(runs))
-        decision = decide.action_for(run_facts)
+        decided = [forecasts[r] for r in runs]
+        if tid in waiting:
+            # Runs of the task that fan-outs haven't added yet wait for the producer of the fan-out.
+            decided.append(_static(spec, awaited[tid]))
         count = "?" if tid in waiting else str(len(runs))
-        rows.append(PlanRow(spec.name, count, decision.action, _reason(decision, graph, specs)))
+        outcome, reason = _combine(decided, graph, specs, limit)
+        rows.append(PlanRow(spec.name, count, outcome, reason))
     shown = {row.task for row in rows}
     for name, source in evaluation.dropped:
         if source not in shown:
@@ -1071,3 +1357,16 @@ def plan_rows(zestfiles: Zestfiles, graph: Graph, evaluation: Evaluation) -> lis
             shown.add(source)
         rows.append(PlanRow(name, "?", "not run", f"source {source} failed"))
     return rows
+
+
+def _static(spec: TaskSpec, pending: RunId | None) -> Forecast:
+    """Decide a run from its kind and flags and whether it waits for another run, with no facts from the state.
+
+    Args:
+        spec: The run's task.
+        pending: A run it waits for; None when it waits for none.
+
+    Returns:
+        What the run would do.
+    """
+    return Forecast(decide.action_for(decide.RunFacts(kind=spec.kind, flags=spec.flags, pending=pending)))

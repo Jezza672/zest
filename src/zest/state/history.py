@@ -108,6 +108,64 @@ def read(layout: Layout, task_id: str, assignment: str) -> RunRecord | None:
     return RunRecord(**raw)
 
 
+def latest(layout: Layout, task_id: str) -> RunRecord | None:
+    """The most recent record of a task, whatever its parameter assignment.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+
+    Returns:
+        The record whose file was written last; None when the task has no records.
+    """
+    newest: tuple[int, str] | None = None
+    for name in _record_names(layout, task_id):
+        try:
+            stamp = os.stat(record_path(layout, task_id, name)).st_mtime_ns
+        except FileNotFoundError:
+            continue  # replaced or removed since the directory was listed
+        if newest is None or stamp > newest[0]:
+            newest = (stamp, name)
+    return None if newest is None else read(layout, task_id, newest[1])
+
+
+def storing(layout: Layout, task_id: str, entry: str) -> RunRecord | None:
+    """Find the record of the run that stored a cache entry.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        entry: The entry's name, as `state.entries.entry_id` gives it.
+
+    Returns:
+        The record, which is the latest of its parameter assignment; None when no record names the entry,
+        because a later run of the same assignment replaced it.
+    """
+    for name in _record_names(layout, task_id):
+        found = read(layout, task_id, name)
+        if found is not None and found.entry == entry:
+            return found
+    return None
+
+
+def _record_names(layout: Layout, task_id: str) -> list[str]:
+    """List the assignments a task has history files for.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+
+    Returns:
+        The names of the task's history files, which are assignment digests. A file another invocation is
+        writing under a temporary name isn't listed. The list is empty when the task has no history.
+    """
+    try:
+        names = os.listdir(layout.sub("history", task_id))
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    return [n for n in names if ".tmp-" not in n]
+
+
 def listing_path(layout: Layout, digest: str) -> str:
     """Find the stored listing with a digest.
 

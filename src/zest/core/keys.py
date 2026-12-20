@@ -25,6 +25,29 @@ FORMAT = 1  # the version of Zest's key format; it is the `key-format` component
 ComponentMap = Mapping[str, bytes]
 
 
+class ComponentKind(StrEnum):
+    """The kind of a component: the part of its name before the first colon."""
+
+    TASK = "task"
+    KEY_FORMAT = "key-format"
+    CODE = "code"
+    VERSION = "version"
+    PARAM = "param"
+    ARGS = "args"
+    LOCAL = "local"
+    LOCATION = "location"
+    RESULT = "result"
+    CONTENT = "content"
+
+
+class ContentKind(StrEnum):
+    """What a `Path` given to a run turned out to be. The words are hashed into content components."""
+
+    MISSING = "missing"
+    FILE = "file"
+    DIR = "dir"
+
+
 class ChangeKind(StrEnum):
     """How a component differs between two maps."""
 

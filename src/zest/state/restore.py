@@ -315,7 +315,7 @@ def restore(
     for location, files in entry.outputs:
         old = manifests.read(layout, location)
         behind = values.get(location, ())
-        manifests.begin(layout, location, run, behind)
+        manifests.begin(layout, location, run, entry.header.task, behind)
         kept = {f.rel for f in files if f.local}
         root = next((f for f in files if not f.rel), None)
         written: dict[str, manifests.FileStat] = {}
@@ -337,9 +337,9 @@ def restore(
             # A manifest that can't be written stays "being written", and the first error is the one to report.
             with contextlib.suppress(OSError):
                 there = manifests.still_there(location, old) | written
-                manifests.record(layout, location, run, behind, None, there)
+                manifests.record(layout, location, run, entry.header.task, behind, None, there)
             raise
-        manifests.record(layout, location, run, behind, entry_name, written)
+        manifests.record(layout, location, run, entry.header.task, behind, entry_name, written)
 
 
 def _record_local(

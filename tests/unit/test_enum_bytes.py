@@ -127,10 +127,10 @@ def test_a_manifest_is_written_with_the_state_and_kind_words(tmp_path):
     (out / "f.txt").write_text("x")
     (out / "d").mkdir()
     (out / "l").symlink_to("f.txt")
-    manifests.begin(root, str(out), "run")
+    manifests.begin(root, str(out), "run", "z:t")
     raw = json.loads(Path(manifests.path_of(root, str(out))).read_bytes())
     assert raw["state"] == "being-written"
-    manifests.finish(root, str(out), "run")
+    manifests.finish(root, str(out), "run", "z:t")
     raw = json.loads(Path(manifests.path_of(root, str(out))).read_bytes())
     assert raw["state"] == "written"
     assert {rel: item[0] for rel, item in raw["files"].items()} == {"": "dir", "f.txt": "file", "d": "dir", "l": "link"}
@@ -187,7 +187,7 @@ def test_history_outcome_and_file_kind_members():
 
 
 def test_content_kind_and_storage_words():
-    assert _members(planning.ContentKind) == {"MISSING": "missing", "FILE": "file", "DIR": "dir"}
+    assert _members(keys.ContentKind) == {"MISSING": "missing", "FILE": "file", "DIR": "dir"}
     assert _members(entries.Storage) == {"LOCAL": "x", "LARGE": "l", "INLINE": "i"}
 
 

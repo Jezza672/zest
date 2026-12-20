@@ -62,7 +62,7 @@ class Header(NamedTuple):
     """The part of an entry that lookups and planning read."""
 
     task: str
-    """The task's name."""
+    """The task's full path: its Zestfile's absolute path, a colon and its name."""
     key: str
     """The run's cache key in hex."""
     values: Values
@@ -120,7 +120,7 @@ class NewEntry(NamedTuple):
     """What a run hands over to be stored."""
 
     task: str
-    """The task's name."""
+    """The task's full path: its Zestfile's absolute path, a colon and its name."""
     task_id: str
     """The task's id."""
     key: str

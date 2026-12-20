@@ -89,3 +89,43 @@ def test_commands_that_read_no_zestfile_skip_the_session_and_frontend(args, proj
     modules = imported_modules(args, project)
     bad = {m for m in modules if m.startswith(SESSION_AND_FRONTEND)}
     assert not bad, f"imported {sorted(bad)}"
+
+
+# `--what` and `--log` read manifests, history and logs, so they import the state layer. They start no worker and
+# run no task, so the executor and `pickle` stay out. `subprocess` and `threading` come in through `zest.platform`,
+# which the state layer's atomic writes use, so they aren't checked here.
+STATE_READING_FORBIDDEN = FORBIDDEN - {"dataclasses", "inspect", "subprocess", "threading"}
+STATE_READING_PREFIXES = ("zest.exec.",)
+
+
+@pytest.fixture(scope="module")
+def built_project(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("built")
+    (root / "pyproject.toml").write_text("")
+    (root / "Zestfile.py").write_text(
+        "from zest import Out\n\ndef gen(*, out: Out):\n    print('gen-log-line')\n    (out / 'g.txt').write_text('g')\n"
+    )
+    env = {**os.environ, "NO_COLOR": "1"}
+    done = subprocess.run(zest_command() + ["gen"], cwd=root, env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    return root
+
+
+def _imports_of_state_reader(args: list[str], root: Path) -> set[str]:
+    modules = imported_modules(args, root)
+    assert "zest.state.layout" in modules, "the command should read `.zest/`"
+    return modules
+
+
+def test_what_reads_state_and_runs_nothing(built_project):
+    location = next((built_project / "zest-out" / "gen").iterdir())
+    args = ["--what", str(location / "g.txt")]
+    modules = _imports_of_state_reader(args, built_project)
+    bad = {m for m in modules if m in STATE_READING_FORBIDDEN or m.startswith(STATE_READING_PREFIXES)}
+    assert not bad, f"imported {sorted(bad)}"
+
+
+def test_log_reads_state_and_runs_nothing(built_project):
+    modules = _imports_of_state_reader(["gen", "--log"], built_project)
+    bad = {m for m in modules if m in STATE_READING_FORBIDDEN or m.startswith(STATE_READING_PREFIXES)}
+    assert not bad, f"imported {sorted(bad)}"
