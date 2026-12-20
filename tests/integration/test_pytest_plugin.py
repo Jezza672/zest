@@ -373,7 +373,7 @@ class TestScheduling:
 
     def test_independent_tests_run_in_parallel(self, pytester):
         """ "Zest runs the selected tests with its own scheduling, parallelism and executors\""""
-        # Needs at least 2 CPUs, which the tests run on.
+        # Assumes the test machine has at least 2 CPUs (wiki Details, Tests and the pytest plugin).
         zestfile(
             pytester,
             """

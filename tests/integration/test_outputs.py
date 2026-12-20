@@ -842,7 +842,7 @@ class TestOutputsDeclaredUpFront:
         r = project.zest("regs", "block=uart", "--help")
         assert r.ok, r
         assert "src/generated/" in r.out
-        assert "uart_regs.svh" in r.out
+        assert str(project.path("src/generated/uart_regs.svh")) in r.out
         assert project.count("regs") == 0
 
 

@@ -255,7 +255,7 @@ class TestEachSetting:
 
     def test_cpus_default_is_the_machines_cpus(self, project):
         """ "`cpus` ... Default: the number of CPUs on the machine\""""
-        # Needs at least 2 CPUs, which the tests run on.
+        # Assumes the test machine has at least 2 CPUs (wiki Details, Tests and the pytest plugin).
         project.zestfile(
             ACTIVITY
             + textwrap.dedent("""

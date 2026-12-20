@@ -72,7 +72,7 @@ class TestCpuBudget:
 
     def test_by_default_tasks_may_use_all_the_machines_cpus(self, project):
         """ "Local tasks can use all of the machine's CPUs between them\""""
-        # Needs at least 2 CPUs, which the tests run on.
+        # Assumes the test machine has at least 2 CPUs (wiki Details, Tests and the pytest plugin).
         zestfile(
             project,
             """
@@ -252,7 +252,7 @@ class TestUses:
 
     def test_names_other_than_cpus_just_count(self, project):
         """ "Apart from `cpus`, the names mean nothing to Zest; it just counts.\""""
-        # A resource that no `pools(...)` declares (`mem_gb`) doesn't limit or break anything.
+        # A resource that neither `pools(...)` nor `local-resources` declares (`mem_gb`) doesn't limit or break anything.
         zestfile(
             project,
             """
