@@ -167,6 +167,9 @@ class Planner:
     def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> Start | UpToDate | Restore:
         """Decide a run whose dependencies have finished (wiki Architecture §5).
 
+        A run that has no cache key (`cacheable`) or that `--rerun` names has to run, so `plan` answers `Start`
+        for those before it asks the decision function, which then chooses between up to date and restore.
+
         Args:
             run_id: The run.
             results: The envelope of each finished run, which holds the results of the run's dependencies.
@@ -179,9 +182,6 @@ class Planner:
 
         Raises:
             UsageError: The key of a run can't be built.
-
-        A run that has no cache key (`cacheable`) or that `--rerun` names has to run, so `plan` answers `Start`
-        for those before it asks the decision function, which then chooses between up to date and restore.
         """
         if not self.workspace.exists:
             return Start()

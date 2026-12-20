@@ -1,7 +1,7 @@
 """Reads what the state holds about a run, as the facts the decision function takes (wiki Architecture §9).
 
-The decision function takes these facts and doesn't see the state itself. A lookup reads an entry's header and
-a location's manifest; it opens nothing else.
+The decision function takes these facts and doesn't see the state itself. A lookup reads an entry without its inline
+file data, and a location's manifest; it opens nothing else.
 """
 
 import os
@@ -23,17 +23,6 @@ class LocationState(StrEnum):
     BEING_WRITTEN = "being-written"  # a writer replaced the manifest and hasn't finished
     OTHER = "other"  # the location holds something else, or there is no manifest and the location exists
     MISSING = "missing"  # no manifest and nothing at the location
-
-
-def lookup(layout: Layout, task_id: str, task: str, key: str, values: entries.Values) -> entries.Header | None:
-    """The header of the entry for `key`, if there is one and it is for this task and these values.
-
-    An entry whose task, key or values differ is a hash clash and counts as a miss.
-    """
-    header = entries.read_header(layout, task_id, key)
-    if header is None or header.task != task or header.key != key or header.values != values:
-        return None
-    return header
 
 
 def lookup_entry(layout: Layout, task_id: str, task: str, key: str, values: entries.Values) -> entries.Entry | None:
