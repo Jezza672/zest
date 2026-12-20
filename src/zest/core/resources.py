@@ -15,6 +15,9 @@ from zest.core.errors import UsageError
 LOCAL_EXECUTOR = "local"
 """The name of the executor that runs work on this machine."""
 
+ALL_EXECUTORS = "all"
+"""The value of the `executor` setting that stands for every executor."""
+
 CPUS = "cpus"
 """The one resource name that means something to Zest: the CPU budget of local work."""
 
@@ -207,7 +210,7 @@ def unfilled_placeholder(demand: Demand, offers: Sequence[Offer]) -> Unfilled | 
     return None
 
 
-_FIELD = re.compile(r"[A-Za-z_]\w*")
+_PLACEHOLDER_NAME = re.compile(r"[A-Za-z_]\w*")
 
 
 def template_fields(template: str) -> tuple[str, ...]:
@@ -234,7 +237,7 @@ def template_fields(template: str) -> tuple[str, ...]:
     for _, field, _, _ in parsed:
         if field is None:
             continue
-        if _FIELD.fullmatch(field) is None:
+        if _PLACEHOLDER_NAME.fullmatch(field) is None:
             raise UsageError(
                 f"the command template {template!r} has the placeholder `{{{field}}}`, "
                 "which isn't the name of a resource\nuse `{command}` or the name of a resource, such as `{cpus}`"

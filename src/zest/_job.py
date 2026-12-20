@@ -33,7 +33,8 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         0 when every item succeeded; 1 when an item failed or the result can't be written; 2 when the arguments,
-        the spec's place or its header are wrong; 130 when the invocation was cancelled before the job started.
+        the spec's place or its header are wrong; 130 when the invocation was cancelled before an item started.
+        A cancellation while an item runs stops the process.
     """
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 1:
@@ -48,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         items = protocol.read_spec(spec, root)
     except FileNotFoundError:
+        if os.path.isdir(run_dir):
+            print(f"zest._job: the spec file {spec} doesn't exist", file=sys.stderr)
+            return 2
         print("zest._job: the run directory is gone, so the invocation was cancelled", file=sys.stderr)
         return CANCELLED
     except protocol.HeaderError as e:
@@ -58,7 +62,13 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(sig, _on_signal)
     threading.Thread(target=_watch, args=(run_dir,), name="zest-job-watch", daemon=True).start()
     rt = runtime.Runtime(root)
-    envelopes = [rt.run(item) for item in items]
+    envelopes = []
+    for item in items:
+        if _cancelled(run_dir):
+            rt.close()
+            print("zest._job: the invocation was cancelled", file=sys.stderr)
+            return CANCELLED
+        envelopes.append(rt.run(item))
     rt.close()
     try:
         protocol.write_result(protocol.result_path(spec), envelopes)
@@ -84,6 +94,18 @@ def _project_of(run_dir: str) -> str | None:
     return os.path.dirname(zest)
 
 
+def _cancelled(run_dir: str) -> bool:
+    """Say whether the invocation was cancelled.
+
+    Args:
+        run_dir: The invocation's run directory.
+
+    Returns:
+        True when the run directory is gone or holds the cancel marker.
+    """
+    return not os.path.isdir(run_dir) or os.path.exists(os.path.join(run_dir, protocol.CANCEL_MARKER))
+
+
 def _watch(run_dir: str) -> NoReturn:
     """Stop the job when the invocation is cancelled, which its cancel marker or a missing run directory says.
 
@@ -94,7 +116,7 @@ def _watch(run_dir: str) -> NoReturn:
     """
     while True:
         time.sleep(WATCH_INTERVAL)
-        if not os.path.isdir(run_dir) or os.path.exists(os.path.join(run_dir, protocol.CANCEL_MARKER)):
+        if _cancelled(run_dir):
             _stop()
 
 

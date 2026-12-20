@@ -26,7 +26,7 @@ from zest.core.graph import Deferred, Graph
 from zest.core.ir import Kind, RunId, TaskSpec
 from zest.core.resources import Demand
 from zest.exec import protocol
-from zest.exec.executors.base import End, Executor, Handle
+from zest.exec.executors.base import End, Executor, Handle, Process
 from zest.exec.follow import Follower
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
 from zest.exec.resources import Budget, Charge
@@ -376,7 +376,7 @@ class Scheduler:
         """
         if not demand.executors:
             return None
-        return [self._index[name] for name in demand.executors if name in self._index]
+        return [self._index[name] for name in demand.executors]
 
     def _blocked(self, candidates: list[int] | None) -> bool:
         """Say whether a large run is waiting to start on the first executor a run may go to.
@@ -797,13 +797,13 @@ def _failed_envelope(run_id: RunId, kind: str, error: Exception) -> ResultEnvelo
     return ResultEnvelope(run=run_id, status=protocol.Status.FAILED, error=ErrorInfo(kind, str(error), "", True))
 
 
-def died_message(status: int | None, detail: str = "", what: str = "worker") -> str:
+def died_message(status: int | None, detail: str = "", what: Process = Process.WORKER) -> str:
     """Word what to tell the user when a worker or job ended without reporting a result.
 
     Args:
         status: The exit status of the process that ran it, negative for a signal; None when it isn't known.
         detail: The end of that process's error output, shown when there is any.
-        what: What ended: `worker` or `job`.
+        what: What ran the item.
 
     Returns:
         The message.

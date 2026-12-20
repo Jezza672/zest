@@ -1,7 +1,9 @@
 """Farm jobs: spec and result files, the job process's checks, template rendering and the executors' threads."""
 
+import contextlib
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -14,12 +16,14 @@ from zest._version import __version__
 from zest.core import ir
 from zest.core.errors import UsageError
 from zest.core.resources import Capacity, template_fields
-from zest.exec import protocol
-from zest.exec.executors.base import End
+from zest.exec import procs, protocol
+from zest.exec.executors.base import End, Process
 from zest.exec.executors.lazy import LazyExecutor
 from zest.exec.executors.python import PythonExecutor
 from zest.exec.executors.template import TemplateExecutor, render
 from zest.exec.protocol import ResultEnvelope, Status, TaskRef, WorkItem
+from zest.frontend.declarations import ExecutorDecl
+from zest.session import workspace as session_workspace
 from zest.state.layout import Layout
 
 
@@ -145,9 +149,75 @@ def test_a_job_refuses_a_spec_of_another_protocol_version(project, capsys):
 
 
 def test_a_job_whose_run_directory_is_gone_stops_as_cancelled(project, capsys):
-    spec = os.path.join(Layout(project).run_dir("inv"), "job-1.spec")
+    run_dir = Layout(project).run_dir("inv")
+    spec = os.path.join(run_dir, "job-1.spec")
+    protocol.write_spec(spec, project, [item()])
+    shutil.rmtree(run_dir)
     assert _job.main([spec]) == _job.CANCELLED
-    assert "cancelled" in capsys.readouterr().err
+    assert "run directory is gone" in capsys.readouterr().err
+
+
+def test_a_job_whose_spec_file_is_missing_from_an_existing_run_directory_says_so(project, capsys):
+    spec = os.path.join(Layout(project).run_dir("inv"), "job-1.spec")
+    assert _job.main([spec]) == 2
+    assert "the spec file" in capsys.readouterr().err
+
+
+def test_the_job_process_exits_130_without_a_result_when_the_cancel_marker_exists(project):
+    run_dir = Layout(project).run_dir("inv")
+    spec = os.path.join(run_dir, "job-1.spec")
+    protocol.write_spec(spec, project, [item()])
+    open(os.path.join(run_dir, protocol.CANCEL_MARKER), "wb").close()
+    done = subprocess.run([sys.executable, "-m", "zest._job", spec], check=False, capture_output=True, text=True)
+    assert done.returncode == 130
+    assert "was cancelled" in done.stderr
+    assert not os.path.exists(protocol.result_path(spec))
+
+
+class Halted(Exception):
+    """Raised by the replacement of `_job._stop` to end the watching thread."""
+
+
+@pytest.fixture
+def watching(monkeypatch):
+    """Runs `_job._watch` on a thread, with `_job._stop` replaced by an event, and gives back the event."""
+    stopped = threading.Event()
+
+    def stop():
+        stopped.set()
+        raise Halted  # ends the watching thread, as `os._exit` ends the process
+
+    monkeypatch.setattr(_job, "WATCH_INTERVAL", 0.01)
+    monkeypatch.setattr(_job, "_stop", stop)
+    return stopped
+
+
+def watch(run_dir):
+    def run():
+        with contextlib.suppress(Halted):
+            _job._watch(run_dir)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def test_the_watch_stops_the_job_when_the_cancel_marker_appears(project, watching):
+    run_dir = Layout(project).run_dir("inv")
+    watch(run_dir)
+    assert not watching.wait(0.1)
+    open(os.path.join(run_dir, protocol.CANCEL_MARKER), "wb").close()
+    assert watching.wait(5)
+
+
+def test_the_watch_stops_the_job_when_the_run_directory_is_gone(project, watching):
+    run_dir = Layout(project).run_dir("inv")
+    watch(run_dir)
+    assert not watching.wait(0.1)
+    shutil.rmtree(run_dir)
+    assert watching.wait(5)
+
+
+def test_the_run_is_not_cancelled_while_its_directory_has_no_marker(project):
+    assert not _job._cancelled(Layout(project).run_dir("inv"))
 
 
 def test_the_job_process_exits_2_for_a_spec_it_refuses(project):
@@ -228,7 +298,7 @@ def test_a_template_job_that_leaves_no_result_ends_with_the_exit_status_and_the_
     executor = template_executor(project, "echo it broke; exit 7")
     executor.start(item(), {"cpus": 1})
     (end,) = poll_until(executor, 1)
-    assert end.envelope is None and end.status == 7 and end.detail == "it broke" and end.what == "job"
+    assert end.envelope is None and end.status == 7 and end.detail == "it broke" and end.what == Process.JOB
 
 
 def test_a_template_with_a_placeholder_the_run_has_no_amount_for_ends_with_a_message(project):
@@ -238,15 +308,36 @@ def test_a_template_with_a_placeholder_the_run_has_no_amount_for_ends_with_a_mes
     assert end.envelope is None and "doesn't use `mem_gb`" in end.detail
 
 
-def test_cancelling_a_template_job_stops_the_submit_command_and_writes_the_cancel_marker(project):
+def running(pid):
+    """Say whether a process is running; a zombie that nothing has collected isn't."""
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], check=False, capture_output=True, text=True)
+    return bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z")
+
+
+def wait_for_file(path, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not os.path.exists(path) or os.path.getsize(path) == 0:
+        assert time.monotonic() < deadline, f"{path} wasn't written"
+        time.sleep(0.01)
+
+
+def test_cancelling_a_template_job_stops_the_submit_command_and_what_it_started(project, tmp_path):
+    pid_file = tmp_path / "pid"
+    executor = template_executor(project, f"sleep 60 & echo $! > {pid_file}; wait")
+    handle = executor.start(item(), {"cpus": 1})
+    wait_for_file(str(pid_file))
+    pid = int(pid_file.read_text())
+    assert running(pid)
+    executor.cancel(handle)
+    assert not running(pid)
+    assert executor.poll(0.2) == []
+
+
+def test_cancelling_a_template_job_writes_the_cancel_marker(project):
     executor = template_executor(project, "sleep 60")
     handle = executor.start(item(), {"cpus": 1})
-    time.sleep(0.2)
-    started = time.monotonic()
     executor.cancel(handle)
-    assert time.monotonic() - started < 10
     assert os.path.exists(os.path.join(Layout(project).run_dir("inv"), protocol.CANCEL_MARKER))
-    assert executor.poll(0.2) == []
 
 
 def test_the_interactive_template_is_used_for_an_interactive_item(project):
@@ -292,7 +383,9 @@ class Recorded:
 
     def _submit_interactive(self, command, resources):
         self._note("submit_interactive")
-        return RecordedJob(self)
+        job = RecordedJob(self)
+        self.jobs.append(job)
+        return job
 
     def _close(self):
         self._note("close")
@@ -370,16 +463,18 @@ def test_an_end_without_a_result_carries_the_exit_code_of_wait(project):
     farm.jobs[0].code = 9
     farm.jobs[0].release.set()
     (end,) = poll_until(executor, 1)
-    assert end.envelope is None and end.status == 9 and end.what == "job"
+    assert end.envelope is None and end.status == 9 and end.what == Process.JOB
 
 
-def test_a_cancelled_job_reports_no_end(project):
+def test_a_cancelled_job_reports_no_end_even_after_its_wait_returns(project):
     farm = Recorded()
     executor = python_executor(project, farm)
     handle = executor.start(item(), {"cpus": 1})
-    executor.cancel(handle)
-    time.sleep(0.2)
-    assert executor.poll(0.1) == []
+    assert farm.jobs[0].waiting.wait(5)
+    executor.cancel(handle)  # the job's `cancel` releases its `wait`, which then reports the end
+    started = time.monotonic()
+    assert executor.poll(5) == []
+    assert time.monotonic() - started < 4  # poll returned because the end arrived, and dropped it
 
 
 def test_a_submit_that_raises_ends_the_job_with_the_message(project):
@@ -412,9 +507,11 @@ def test_a_wait_that_raises_ends_the_job_with_the_message(project):
 
 
 def test_a_cancel_that_raises_is_reported_and_doesnt_stop_the_caller(project, capsys):
+    released = threading.Event()
+
     class Job:
         def wait(self):
-            time.sleep(0.3)
+            released.wait(10)
             return 0
 
         def cancel(self):
@@ -428,6 +525,7 @@ def test_a_cancel_that_raises_is_reported_and_doesnt_stop_the_caller(project, ca
     handle = executor.start(item(), {"cpus": 1})
     executor.cancel(handle)
     assert "`cancel` of a job of `py` raised RuntimeError: can't" in capsys.readouterr().err
+    released.set()
 
 
 def test_submit_interactive_runs_an_interactive_item_when_the_object_has_it(project):
@@ -436,11 +534,114 @@ def test_submit_interactive_runs_an_interactive_item_when_the_object_has_it(proj
     executor.start(item(interactive=True), {"cpus": 1})
     executor.start(item("b"), {"cpus": 1})
     assert [w for w, _ in farm.calls if w.startswith("submit")] == ["submit_interactive", "submit"]
-    farm.jobs[0].release.set()
+    assert farm.threads("submit_interactive") == [threading.get_ident()]
+    for job in farm.jobs:
+        job.release.set()
 
 
 def test_close_is_optional(project):
     python_executor(project, Recorded(with_close=False)).close()
+
+
+def test_a_close_that_raises_is_reported_as_a_warning_and_doesnt_stop_the_caller(project, capsys):
+    class Farm:
+        def submit(self, command, resources): ...
+
+        def close(self):
+            raise RuntimeError("still busy")
+
+    python_executor(project, Farm()).close()
+    assert "warning: `close` of `py` raised RuntimeError: still busy" in capsys.readouterr().err
+
+
+def test_a_job_that_ended_is_forgotten_by_the_executor(project):
+    farm = Recorded()
+    executor = python_executor(project, farm)
+    executor.start(item(), {"cpus": 1})
+    assert executor._jobs
+    farm.jobs[0].release.set()
+    poll_until(executor, 1)
+    assert executor._jobs == {}
+
+
+# what is left of the invocation's jobs ------------------------------------------------------------------------
+
+
+def test_an_executor_is_settled_when_every_job_ended_and_none_was_cancelled(project):
+    farm = Recorded()
+    executor = python_executor(project, farm)
+    assert executor.settled
+    executor.start(item(), {"cpus": 1})
+    assert not executor.settled
+    farm.jobs[0].release.set()
+    poll_until(executor, 1)
+    assert executor.settled
+
+
+def test_an_executor_that_cancelled_a_job_isnt_settled_though_the_job_ended(project):
+    farm = Recorded()
+    executor = python_executor(project, farm)
+    handle = executor.start(item(), {"cpus": 1})
+    executor.cancel(handle)
+    executor.poll(1)
+    assert not executor.settled
+
+
+def test_a_lazy_executor_that_wasnt_made_is_settled(project):
+    lazy = LazyExecutor("py", Capacity({}), lambda: python_executor(project, Recorded()))
+    assert lazy.settled
+
+
+@pytest.fixture
+def workspaces(monkeypatch):
+    """Replaces the local executor of a workspace, which the farm executors only need for its interpreter."""
+
+    class Local:
+        python = sys.executable
+
+        def __init__(self, *args):
+            pass
+
+        def prestart(self):
+            pass
+
+        def close(self, stop=False):
+            pass
+
+    monkeypatch.setattr(session_workspace, "LocalExecutor", Local)
+    monkeypatch.setattr(procs, "subreap", lambda: False)
+    monkeypatch.setattr(procs, "stop_orphans", lambda *a, **k: None)
+
+
+def farm_decl(submit):
+    return ExecutorDecl("farm", submit, None, None, None, ())
+
+
+def test_the_run_directory_is_removed_when_every_farm_job_ended(tmp_path, workspaces):
+    with session_workspace.Workspace(str(tmp_path), Capacity({"cpus": 1})) as workspace:
+        (farm,) = workspace.farms({"farm": farm_decl("exit 0 # {command}")})
+        farm.start(item(), {"cpus": 1})
+        assert poll_until(farm, 1)
+        run_dir = workspace.layout.run_dir(workspace.id)
+        assert os.path.isdir(run_dir)
+    assert not os.path.exists(run_dir)
+
+
+def test_the_run_directory_stays_with_its_cancel_marker_when_a_farm_job_was_cancelled(tmp_path, workspaces):
+    with session_workspace.Workspace(str(tmp_path), Capacity({"cpus": 1})) as workspace:
+        (farm,) = workspace.farms({"farm": farm_decl("sleep 60 # {command}")})
+        farm.cancel(farm.start(item(), {"cpus": 1}))
+        run_dir = workspace.layout.run_dir(workspace.id)
+    assert os.path.exists(os.path.join(run_dir, protocol.CANCEL_MARKER))
+
+
+def test_the_run_directory_stays_when_a_farm_job_may_still_be_running(tmp_path, workspaces):
+    with session_workspace.Workspace(str(tmp_path), Capacity({"cpus": 1})) as workspace:
+        (farm,) = workspace.farms({"farm": farm_decl("sleep 60 # {command}")})
+        handle = farm.start(item(), {"cpus": 1})
+        run_dir = workspace.layout.run_dir(workspace.id)
+    assert os.path.isdir(run_dir)
+    farm.cancel(handle)  # ends the submit command that the test left running
 
 
 # the lazy executor ------------------------------------------------------------------------------------------

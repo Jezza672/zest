@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from zest.core.resources import Capacity
 from zest.exec import protocol
-from zest.exec.executors.base import End, Handle
+from zest.exec.executors.base import End, Handle, Process
 from zest.exec.protocol import WorkItem
 from zest.state import atomic
 from zest.state.layout import Layout
@@ -90,6 +90,9 @@ class FarmExecutor:
         self.python = python or sys.executable
         self._run_dir = layout.run_dir(invocation)
         self._running: dict[int, FarmHandle] = {}
+        self._live: set[int] = set()
+        """The ids of the jobs whose end hasn't been reported to `_ended`, cancelled or not."""
+        self._cancelled = False
         self._ends: queue.Queue[_Ended] = queue.Queue()
         self._next = 0
 
@@ -113,6 +116,7 @@ class FarmExecutor:
         )
         handle = FarmHandle(self._next, item, job)
         self._running[handle.id] = handle
+        self._live.add(handle.id)
         try:
             protocol.write_spec(spec, self.root, [item])
         except OSError as e:
@@ -146,14 +150,15 @@ class FarmExecutor:
             if envelopes:
                 ends.append(End(one.handle, envelopes[0]))
             else:
-                ends.append(End(one.handle, None, one.status, one.detail, "job"))
+                ends.append(End(one.handle, None, one.status, one.detail, Process.JOB))
         return ends
 
     def cancel(self, handle: Handle) -> None:
         """Stop a job that hasn't ended, through the executor and through the invocation's cancel marker.
 
-        The jobs of the invocation stop themselves when they see the marker, which covers a submit command that
-        doesn't cancel its job when it is terminated (J40).
+        The marker belongs to the whole invocation, so every job of it stops itself when it sees the marker, which
+        covers a submit command that doesn't cancel its job when it is terminated (J40). The scheduler cancels a
+        job only when it is giving up the invocation, so the other jobs are meant to stop too.
 
         Args:
             handle: The handle `start` returned for the job.
@@ -161,6 +166,7 @@ class FarmExecutor:
         found = self._running.pop(handle.id, None)
         if found is None:
             return
+        self._cancelled = True
         # The marker is the second way to stop the job, so a marker that can't be written leaves the first.
         try:
             atomic.create_exclusive(os.path.join(self._run_dir, protocol.CANCEL_MARKER), b"")
@@ -168,8 +174,18 @@ class FarmExecutor:
             pass
         self._stop(found)
 
+    @property
+    def settled(self) -> bool:
+        """Whether every job was seen to end and none was cancelled.
+
+        The run directory holds the cancel marker, the specs of queued jobs and the logs of running jobs, so it
+        stays until this is true (J40). A cancelled job counts as unsettled, because the executor sees only its
+        submit command or `wait` end, and the job may run on until it sees the marker.
+        """
+        return not self._live and not self._cancelled
+
     def close(self) -> None:
-        """Release what the executor holds when the invocation ends."""
+        """Release what the executor holds when the invocation ends. The base class holds nothing."""
 
     def _launch(self, handle: FarmHandle, amounts: Mapping[str, int]) -> None:
         """Start the job and a thread that calls `_ended` when it has ended.
@@ -202,4 +218,5 @@ class FarmExecutor:
             status: The exit status of what started the job; None when it didn't start.
             detail: What to tell the user when the job has no result.
         """
+        self._live.discard(handle.id)
         self._ends.put(_Ended(handle, status, detail))

@@ -102,6 +102,41 @@ def test_a_bad_declaration_is_refused_with_what_to_change(project, call, message
         load(project, f"from zest import executor\n{call}\n")
 
 
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        ('executor("all", submit="x {command}")', "`all` stands for every executor"),
+        ('executor("", submit="x {command}")', "isn't empty"),
+        ("executor(3, submit='x {command}')", "isn't empty, not 3"),
+        ('executor("a,b", submit="x {command}")', "comma or whitespace"),
+        ('executor("a b", submit="x {command}")', "comma or whitespace"),
+        ('executor("a\\tb", submit="x {command}")', "comma or whitespace"),
+    ],
+)
+def test_a_name_that_on_cant_select_is_refused(project, call, message):
+    with pytest.raises(UsageError, match=message):
+        load(project, f"from zest import executor\n{call}\n")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'executor("farm", submit="farm-submit --cpus {cpus}")',
+        'executor("farm", submit="farm-submit {command}", interactive="farm-submit -i")',
+        'executor("farm", submit="farm-submit {{command}}")',
+    ],
+    ids=["submit", "interactive", "escaped braces"],
+)
+def test_a_template_without_the_command_placeholder_is_refused(project, call):
+    with pytest.raises(UsageError, match=r"has no `\{command\}`"):
+        load(project, f"from zest import executor\n{call}\n")
+
+
+def test_a_template_with_unbalanced_braces_is_refused_when_declared(project):
+    with pytest.raises(UsageError, match="isn't valid"):
+        load(project, 'from zest import executor\nexecutor("farm", submit="x {command")\n')
+
+
 def test_an_interactive_template_isnt_allowed_for_a_python_executor(project):
     with pytest.raises(UsageError, match="submit_interactive"):
         load(

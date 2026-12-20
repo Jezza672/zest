@@ -18,7 +18,7 @@ from zest.exec import procs
 from zest.exec.executors.farm import FarmExecutor, FarmHandle
 from zest.state.layout import Layout
 
-_OUTPUT_TAIL = 4000  # bytes of the submit command's output that go into the failure message
+SUBMIT_OUTPUT_TAIL_BYTES = 4000  # bytes of the submit command's output that go into the failure message
 
 
 def render(template: str, command: list[str], amounts: Mapping[str, int]) -> str:
@@ -78,6 +78,7 @@ class TemplateExecutor(FarmExecutor):
         self.submit = submit
         self.interactive = interactive
         self._procs: dict[int, subprocess.Popen] = {}
+        self._stopped: set[int] = set()
 
     def _launch(self, handle: FarmHandle, amounts: Mapping[str, int]) -> None:
         """Run the submit command for a job and wait for it on a thread of its own.
@@ -89,8 +90,9 @@ class TemplateExecutor(FarmExecutor):
             handle: The job to start.
             amounts: The amount of each resource the job's item uses.
         """
-        interactive = handle.item.interactive and self.interactive is not None
-        template = self.interactive if interactive and self.interactive is not None else self.submit
+        template, interactive = self.submit, False
+        if handle.item.interactive and self.interactive is not None:
+            template, interactive = self.interactive, True
         try:
             line = render(template, list(handle.job.command), amounts)
         except UsageError as e:
@@ -117,25 +119,33 @@ class TemplateExecutor(FarmExecutor):
     def _wait(self, handle: FarmHandle, proc: subprocess.Popen) -> None:
         """Wait for a submit command to exit and report it. Runs on a thread of its own.
 
+        This thread is the only one that collects the command. When `_stop` stopped it, the processes it left in
+        its group are stopped here, after the command has been collected.
+
         Args:
             handle: The job the command submitted.
             proc: The command.
         """
         status = proc.wait()
         self._procs.pop(handle.id, None)
+        if handle.id in self._stopped:
+            self._stopped.discard(handle.id)
+            procs.stop_leftovers(proc)
         self._ended(handle, status, _tail(handle.job.output))
 
     def _stop(self, handle: FarmHandle) -> None:
         """Terminate the submit command and the processes it started.
 
         Most job schedulers cancel a job when their submit command is terminated. The cancel marker covers the rest.
+        The waiting thread collects the command, so this only signals it.
 
         Args:
             handle: The job to stop.
         """
-        proc = self._procs.pop(handle.id, None)
+        proc = self._procs.get(handle.id)
         if proc is not None:
-            procs.stop(proc)
+            self._stopped.add(handle.id)
+            procs.stop_started(proc)
 
 
 def _tail(path: str) -> str:
@@ -150,7 +160,7 @@ def _tail(path: str) -> str:
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - _OUTPUT_TAIL))
+            f.seek(max(0, f.tell() - SUBMIT_OUTPUT_TAIL_BYTES))
             return f.read().decode(errors="replace").strip()
     except FileNotFoundError:
         return ""  # an interactive command writes to the terminal, so there is no file

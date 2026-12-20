@@ -22,6 +22,7 @@ from zest.frontend import values
 from zest.frontend.callbacks import NO_VALUE
 from zest.frontend.types import MISSING
 from zest.frontend.values import Origin
+from zest.session.demands import is_interactive
 from zest.session.loading import Zestfiles
 from zest.session.ports import CommandLine
 from zest.state import layout
@@ -219,7 +220,8 @@ class WorkItems:
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], outputs: Outputs) -> WorkItem:
         """Build the work item for a run whose dependencies have finished.
 
-        The item carries no cache fields. The planner adds them for a run that has an entry.
+        The item carries no cache fields. The planner adds them for a run that has an entry. It says whether the run
+        is interactive.
 
         Args:
             run_id: The run.
@@ -275,5 +277,6 @@ class WorkItems:
             modifies_base=loaded.directory,
             output_dir=self.zestfiles.settings.output_dir(),
             snapshots=tuple(m.digest for m in group),
+            interactive=is_interactive(self.zestfiles, self.graph, run_id),
             **extra,
         )

@@ -14,6 +14,7 @@ from typing import Any, ClassVar, NamedTuple
 from zest.core import ir
 from zest.core.errors import UsageError
 from zest.core.locations import DEFAULT_OUTPUT_DIR
+from zest.core.resources import ALL_EXECUTORS, LOCAL_EXECUTOR, template_fields
 from zest.frontend import globbing, ownership
 
 _NO_FLAGS = ir.Flag(0)
@@ -29,9 +30,6 @@ PRESETS = "__zest_presets__"
 
 EXECUTORS = "__zest_executors__"
 """The attribute of a Zestfile's module that holds the executors it declares."""
-
-LOCAL_NAME = "local"
-"""The name of the executor that runs tasks on this machine, which every project has."""
 
 
 class TaskFailed(Exception):
@@ -995,7 +993,9 @@ def executor(
         TypeError: Both or neither of `farm` and `submit` are given, `farm` has no `submit` method,
             `interactive` is given with `farm`, or `max_jobs` or an amount isn't a whole number.
         ValueError: `max_jobs` is less than 1, or an amount is negative.
-        UsageError: The name is `local`, or it is called outside the top level of a Zestfile.
+        UsageError: The name isn't text, is empty, is `local` or `all`, or has a comma or whitespace, which `--on`
+            can't select; a template has no `{command}` or isn't valid; or it is called outside the top level of a
+            Zestfile.
 
     Examples:
         ```python
@@ -1008,6 +1008,7 @@ def executor(
 
     See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#compute-farms.
     """
+    _check_executor_name(name)
     if (farm is None) == (submit is None):
         raise TypeError('executor() takes a command template (`submit="..."`) or a Python object, not both or neither')
     if farm is not None and not callable(getattr(farm, "submit", None)):
@@ -1023,13 +1024,39 @@ def executor(
             raise TypeError(f"executor() takes `{resource}` as a whole number, not {type(amount).__name__}")
         if amount < 0:
             raise ValueError(f"executor() takes `{resource}` as a number of at least 0, not {amount}")
-    if name == LOCAL_NAME:
-        raise UsageError(f"`{LOCAL_NAME}` is the executor that runs tasks on this machine, so it can't be declared")
+    for template in (submit, interactive):
+        if template is not None and "command" not in template_fields(template):
+            raise UsageError(
+                f"the command template {template!r} of executor `{name}` has no `{{command}}`, so it can't run the "
+                "task\nput `{command}` where the command that runs the task goes"
+            )
     owner = ownership.current_owner()
     if owner is None:
         raise UsageError("`executor(...)` has to be called at the top level of a Zestfile")
     declared = ExecutorDecl(name, submit, interactive, farm, max_jobs, tuple(resources.items()))
     vars(sys.modules[owner]).setdefault(EXECUTORS, {})[name] = declared
+
+
+def _check_executor_name(name: object) -> None:
+    """Check that `--on` and `@runs_on` can select an executor of this name.
+
+    Args:
+        name: The name given to `executor`.
+
+    Raises:
+        UsageError: The name isn't text, is empty, is `local` or `all`, or has a comma or whitespace.
+    """
+    if not isinstance(name, str) or not name:
+        raise UsageError(f"the name of an executor has to be text that isn't empty, not {name!r}")
+    if name == LOCAL_EXECUTOR:
+        raise UsageError(f"`{LOCAL_EXECUTOR}` is the executor that runs tasks on this machine, so it can't be declared")
+    if name == ALL_EXECUTORS:
+        raise UsageError(f"`{ALL_EXECUTORS}` stands for every executor in `--on`, so it can't be declared")
+    if "," in name or any(c.isspace() for c in name):
+        raise UsageError(
+            f"the name of an executor can't have a comma or whitespace, because `--on` couldn't select {name!r}\n"
+            "choose a name such as `farm` or `big-host`"
+        )
 
 
 def runs_on(*names: str, required: bool = False) -> Callable[[object], TaskDecl]:

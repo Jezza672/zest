@@ -1,5 +1,7 @@
 """Which executors a run may go to: the `executor` setting, `@runs_on`, `required=True` and interactive runs."""
 
+import sys
+
 import pytest
 
 from zest.core import ir
@@ -9,13 +11,17 @@ from zest.core.resources import (
     Capacity,
     Demand,
     Offer,
+    Unmet,
     exceeds_executors,
     unfilled_placeholder,
 )
 from zest.exec.resources import Budget
+from zest.frontend import importhook
 from zest.frontend.declarations import ExecutorDecl
 from zest.frontend.settings import Settings
+from zest.session import loading
 from zest.session.placement import Placement
+from zest.surfaces import args as argmod
 
 LOCAL = Capacity({"cpus": 4}, max_jobs=4)
 
@@ -82,6 +88,12 @@ def test_a_required_task_runs_only_on_its_executors_whatever_the_setting_says():
     assert placement(("all",), **FARMS).names_for(task(("farm",), required=True), False) == ("farm",)
 
 
+def test_a_required_task_keeps_those_of_its_executors_that_are_in_use():
+    p = placement(("farm",), **FARMS)
+    assert p.names_for(task(("farm", "other"), required=True), False) == ("farm",)
+    assert p.names_for(task(("other", "farm"), required=True), False) == ("farm",)
+
+
 def test_a_required_task_with_none_of_its_executors_in_use_is_an_error_naming_it():
     with pytest.raises(CheckError, match="`t` runs only on `farm`, and none of them is in use"):
         placement(("local",), **FARMS).names_for(task(("farm",), required=True), False)
@@ -114,6 +126,17 @@ def test_an_interactive_run_with_no_such_executor_runs_locally():
     assert placement(None, **FARMS).names_for(task(("farm",)), True) == (LOCAL_EXECUTOR,)
 
 
+def test_an_interactive_run_runs_locally_when_the_setting_leaves_out_local_and_no_chosen_executor_can_run_it():
+    p = placement(("farm", "other"), **FARMS)
+    assert p.names_for(task(), True) == (LOCAL_EXECUTOR,)
+    assert p.names_for(task(("farm",)), True) == (LOCAL_EXECUTOR,)
+
+
+def test_an_interactive_run_goes_to_the_chosen_executors_that_can_run_it():
+    p = placement(("plain", "farm"), plain=farm("plain"), farm=farm("farm", interactive="x -i {command}"))
+    assert p.names_for(task(), True) == ("farm",)
+
+
 def test_a_required_interactive_run_with_no_such_executor_is_an_error():
     with pytest.raises(
         CheckError, match="`t` is interactive and runs only on `farm`, which have no interactive command"
@@ -128,6 +151,16 @@ def test_offers_list_local_then_the_declared_executors_with_their_placeholders()
     assert declared == Offer("farm", Capacity({"mem_gb": 16}, 3), ("mem_gb", "cpus"))
 
 
+def test_the_placeholders_of_the_interactive_template_are_offered_too_each_once():
+    decl = farm("farm", "x --cpus {cpus} {command}", interactive="x -i --mem {mem_gb} --cpus {cpus} {command}")
+    assert placement(None, farm=decl).offers()[1].placeholders == ("cpus", "mem_gb")
+
+
+def test_a_template_that_isnt_valid_is_an_error_when_the_offers_are_made():
+    with pytest.raises(UsageError, match="isn't valid"):
+        placement(None, farm=farm("farm", "x {command")).offers()
+
+
 def test_a_python_executor_has_no_placeholders():
     assert placement(None, py=python_farm("py")).offers()[1].placeholders == ()
 
@@ -139,7 +172,7 @@ def test_only_the_executors_of_a_run_count_for_what_it_may_use():
     offers = [Offer("local", Capacity({"mem_gb": 8})), Offer("farm", Capacity({"mem_gb": 64}))]
     big = Demand({"cpus": 1, "mem_gb": 32}, {})
     assert exceeds_executors(big, offers) is None  # the farm has enough
-    assert exceeds_executors(big._replace(executors=("local",)), offers) is not None
+    assert exceeds_executors(big._replace(executors=("local",)), offers) == Unmet("mem_gb", 32, 8, "local")
 
 
 def test_a_placeholder_without_an_amount_is_found_among_the_executors_of_the_run_only():
@@ -227,3 +260,39 @@ def test_a_value_from_a_file_that_isnt_text_or_a_list_of_text_is_refused_naming_
     (tmp_path / "pyproject.toml").write_text("[tool.zest]\nexecutor = 3\n")
     with pytest.raises(UsageError, match="`executor` has to be an executor name"):
         settings(tmp_path).executor()
+
+
+# the executors of the whole project ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "Zestfile.py").write_text(
+        "from zest import executor\n"
+        'executor("farm", submit="root-submit {command}")\n'
+        'executor("rootonly", submit="root-only {command}")\n'
+    )
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "Zestfile.py").write_text(
+        "from zest import executor\n"
+        'executor("farm", submit="sub-submit {command}")\n'
+        'executor("subonly", submit="sub-only {command}")\n'
+        "def t(): pass\n"
+    )
+    yield tmp_path
+    for name in [n for n in sys.modules if n.startswith("zest.zestfiles.")]:
+        del sys.modules[name]
+    importhook._State.root = None
+    importhook._State.sources.clear()
+
+
+def test_the_root_zestfiles_executors_are_known_from_a_subdirectory_and_the_roots_declaration_wins(project):
+    args = argmod.parse(["--on", "rootonly,subonly", "t"])
+    located = loading.locate_project(args, str(project / "sub"))
+    zestfiles = loading.load(located, args, loading.project_settings(located, args))
+    assert located.zestfile == str(project / "sub" / "Zestfile.py")
+    assert list(zestfiles.executors) == ["farm", "rootonly", "subonly"]
+    assert zestfiles.executors["farm"].submit == "root-submit {command}"
+    assert zestfiles.placement.chosen == ("rootonly", "subonly")
+    assert zestfiles.placement is zestfiles.placement

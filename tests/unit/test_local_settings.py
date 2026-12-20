@@ -7,7 +7,7 @@ import pytest
 from zest.core.errors import UsageError
 from zest.core.resources import CPUS
 from zest.frontend.settings import Settings
-from zest.session.demands import local_capacity
+from zest.session.placement import local_capacity
 
 
 def settings(root, flags=None, environ=None):

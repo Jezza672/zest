@@ -21,6 +21,7 @@ from zest.frontend.callbacks import Callbacks
 from zest.frontend.declarations import ExecutorDecl
 from zest.frontend.loader import LoadedZestfile
 from zest.frontend.settings import Settings
+from zest.session.placement import Placement, local_capacity
 from zest.session.ports import CommandLine
 
 
@@ -161,6 +162,19 @@ class Zestfiles:
             for name, decl in loaded.executors.items():
                 found.setdefault(name, decl)
         return found
+
+    @cached_property
+    def placement(self) -> Placement:
+        """Find which executors each task may use: the declared executors and the `executor` setting.
+
+        Returns:
+            The placement, made once for the invocation.
+
+        Raises:
+            UsageError: A setting has the wrong form, or the `executor` setting names an executor that isn't
+                declared.
+        """
+        return Placement(self.executors, local_capacity(self.settings), self.settings.executor())
 
     def nearest_loaded(self) -> LoadedZestfile | None:
         """Find the loaded nearest Zestfile; None when the project has none and every task is given with a path."""

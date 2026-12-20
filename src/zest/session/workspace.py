@@ -19,6 +19,7 @@ from typing import Self
 from zest.core.resources import Capacity
 from zest.exec import procs
 from zest.exec.executors.base import Executor
+from zest.exec.executors.farm import FarmExecutor
 from zest.exec.executors.lazy import LazyExecutor
 from zest.exec.executors.local import LocalExecutor
 from zest.exec.executors.python import PythonExecutor
@@ -93,7 +94,7 @@ class Workspace:
         self._stack.callback(live.unregister, live.register(self.layout, self.id))
         run_dir = self.layout.run_dir(self.id)
         os.makedirs(run_dir, exist_ok=True)
-        self._stack.callback(shutil.rmtree, run_dir, ignore_errors=True)
+        self._stack.callback(self._remove_run_dir, run_dir)
         procs.subreap()
         executor = LocalExecutor(self.layout, self.id, self.root, self.capacity)
         self._stack.callback(procs.stop_orphans)
@@ -118,7 +119,8 @@ class Workspace:
         """Give the declared executors other than `local`, each made when it first starts a run.
 
         Each is closed when the workspace exits, if it was made. The local executor is started first, because
-        the farm executors keep their specs in the run directory that starting it creates.
+        the farm executors keep their specs in the run directory that starting it creates. That directory is removed
+        when the workspace exits, except when a farm job was cancelled or may still be running.
 
         Args:
             declared: The executors the Zestfiles declare, by name.
@@ -134,7 +136,7 @@ class Workspace:
                 self._farms[name] = lazy
         return list(self._farms.values())
 
-    def _make_farm(self, decl: ExecutorDecl, local: LocalExecutor) -> Executor:
+    def _make_farm(self, decl: ExecutorDecl, local: LocalExecutor) -> FarmExecutor:
         """Make the executor a declaration describes.
 
         Args:
@@ -150,6 +152,18 @@ class Workspace:
                 decl.name, decl.submit, decl.interactive, capacity, self.layout, self.id, self.root, local.python
             )
         return PythonExecutor(decl.name, decl.farm, capacity, self.layout, self.id, self.root, local.python)
+
+    def _remove_run_dir(self, run_dir: str) -> None:
+        """Remove the invocation's run directory unless a farm job may still be running.
+
+        The directory holds the cancel marker, the specs of queued jobs and the logs that running jobs write into
+        (J40).
+
+        Args:
+            run_dir: The invocation's run directory.
+        """
+        if all(farm.settled for farm in self._farms.values()):
+            shutil.rmtree(run_dir, ignore_errors=True)
 
     def _write_state(self) -> None:
         """Write the usage record and the file index, which are the invocation's last writes to `.zest/`."""

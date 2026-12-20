@@ -1,6 +1,7 @@
 """The internal executor interface (wiki Architecture §7)."""
 
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import NamedTuple, Protocol
 
 from zest.core.resources import Capacity
@@ -23,6 +24,15 @@ class Handle:
         self.item = item
 
 
+class Process(StrEnum):
+    """What ran an item, in the words of the messages about an item that ended without a result."""
+
+    WORKER = "worker"
+    """A worker process of the local executor."""
+    JOB = "job"
+    """A farm job."""
+
+
 class End(NamedTuple):
     """An item ended.
 
@@ -34,8 +44,8 @@ class End(NamedTuple):
     envelope: ResultEnvelope | None
     status: int | None = None
     detail: str = ""
-    what: str = "worker"
-    """What ended without a result, in the words of the message about it: `worker`, or `job` for a farm job."""
+    what: Process = Process.WORKER
+    """What ran the item, which the message about an end without a result names."""
 
 
 class Executor(Protocol):
@@ -79,4 +89,4 @@ class Executor(Protocol):
         """
 
     def close(self) -> None:
-        """Stop the executor and releases what it holds."""
+        """Stop the executor and release what it holds."""

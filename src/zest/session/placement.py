@@ -11,11 +11,9 @@ from collections.abc import Mapping
 
 from zest.core import ir
 from zest.core.errors import CheckError, UsageError
-from zest.core.resources import LOCAL_EXECUTOR, Capacity, Offer, template_fields
+from zest.core.resources import ALL_EXECUTORS, CPUS, LOCAL_EXECUTOR, Capacity, Offer, template_fields
 from zest.frontend.declarations import ExecutorDecl
-
-ALL = "all"
-"""The setting value that stands for every executor."""
+from zest.frontend.settings import Settings
 
 
 class Placement:
@@ -37,18 +35,17 @@ class Placement:
         self.chosen = None if chosen is None else self._expand(chosen)
 
     def offers(self) -> list[Offer]:
-        """List what each executor can give, with the placeholders its submit template uses.
+        """List what each executor can give, with the placeholders its command templates use.
 
         Returns:
             The offer of `local`, then one for each declared executor.
 
         Raises:
-            UsageError: A submit template isn't valid.
+            UsageError: A command template isn't valid.
         """
         offers = [Offer(LOCAL_EXECUTOR, self.local)]
         for name, decl in self.executors.items():
-            fields = () if decl.submit is None else tuple(f for f in template_fields(decl.submit) if f != "command")
-            offers.append(Offer(name, capacity_of(decl), fields))
+            offers.append(Offer(name, capacity_of(decl), _placeholders(decl)))
         return offers
 
     def names_for(self, spec: ir.TaskSpec, interactive: bool) -> tuple[str, ...]:
@@ -111,7 +108,7 @@ class Placement:
         """
         names: dict[str, None] = {}
         for name in chosen:
-            if name == ALL:
+            if name == ALL_EXECUTORS:
                 names.update(dict.fromkeys((LOCAL_EXECUTOR, *self.executors)))
                 continue
             self._check_known(name, f"the executor setting (`--on`) names `{name}`")
@@ -161,3 +158,36 @@ def _listed(names: tuple[str, ...]) -> str:
         The names in backquotes, separated by commas.
     """
     return ", ".join(f"`{n}`" for n in names)
+
+
+def local_capacity(settings: Settings) -> Capacity:
+    """Work out what the local machine can give: its CPUs and the `local-resources` setting.
+
+    Args:
+        settings: The invocation's settings, with `-j` among its flags.
+
+    Returns:
+        The capacity of the local executor. It takes at most as many runs at once as it has CPUs, so a run that
+        uses no CPUs still counts as a job.
+
+    Raises:
+        UsageError: A setting has the wrong form.
+    """
+    cpus = settings.cpus()
+    return Capacity({**settings.local_resources(), CPUS: cpus}, max_jobs=cpus)
+
+
+def _placeholders(decl: ExecutorDecl) -> tuple[str, ...]:
+    """List the resources the command templates of an executor have placeholders for.
+
+    Args:
+        decl: The executor.
+
+    Returns:
+        The names in the `submit` and `interactive` templates, `command` left out, each once.
+
+    Raises:
+        UsageError: A template isn't valid.
+    """
+    templates = [t for t in (decl.submit, decl.interactive) if t is not None]
+    return tuple(dict.fromkeys(f for t in templates for f in template_fields(t) if f != "command"))

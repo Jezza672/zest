@@ -4,7 +4,8 @@ from collections.abc import Callable, Mapping
 from functools import cached_property
 
 from zest.core.resources import Capacity
-from zest.exec.executors.base import End, Executor, Handle
+from zest.exec.executors.base import End, Handle
+from zest.exec.executors.farm import FarmExecutor
 from zest.exec.protocol import WorkItem
 
 
@@ -15,7 +16,7 @@ class LazyExecutor:
     executor that is never started is never closed.
     """
 
-    def __init__(self, name: str, capacity: Capacity, make: Callable[[], Executor]) -> None:
+    def __init__(self, name: str, capacity: Capacity, make: Callable[[], FarmExecutor]) -> None:
         """Describe the executor without making it.
 
         Args:
@@ -28,7 +29,7 @@ class LazyExecutor:
         self._make = make
 
     @cached_property
-    def _executor(self) -> Executor:
+    def _executor(self) -> FarmExecutor:
         """Make the executor on first use.
 
         Returns:
@@ -40,6 +41,11 @@ class LazyExecutor:
     def made(self) -> bool:
         """Whether the executor has been made."""
         return "_executor" in vars(self)
+
+    @property
+    def settled(self) -> bool:
+        """Whether the executor has no job that may still be running: it wasn't made, or all its jobs ended."""
+        return not self.made or self._executor.settled
 
     def start(self, item: WorkItem, amounts: Mapping[str, int]) -> Handle:
         """Start an item, making the executor first when this is its first.

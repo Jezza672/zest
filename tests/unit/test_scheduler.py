@@ -12,7 +12,7 @@ from zest.core.expand import Expander
 from zest.core.ir import Each, Link, ParamSlot, TaskSpec
 from zest.core.resources import Capacity, Demand
 from zest.exec import protocol, scheduler
-from zest.exec.executors.base import End, Handle
+from zest.exec.executors.base import End, Handle, Process
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
 
 NO_FLAGS = ir.Flag(0)
@@ -978,8 +978,8 @@ def test_an_interruption_cancels_every_run_that_is_executing():
 
 
 def test_the_message_for_a_job_that_ended_without_a_result_says_job():
-    assert scheduler.died_message(3, "", "job") == "the job exited with status 3 before it reported a result"
-    assert scheduler.died_message(-15, "", "job") == "the job was killed by signal 15"
-    assert scheduler.died_message(None, "boom", "job") == (
+    assert scheduler.died_message(3, "", Process.JOB) == "the job exited with status 3 before it reported a result"
+    assert scheduler.died_message(-15, "", Process.JOB) == "the job was killed by signal 15"
+    assert scheduler.died_message(None, "boom", Process.JOB) == (
         "the job didn't start or ended before it reported a result\nthe job's error output ended with:\nboom"
     )

@@ -68,12 +68,13 @@ class PythonExecutor(FarmExecutor):
             handle: The job.
             job: The object `submit` returned.
         """
+        status, detail = None, ""
         try:
             status = job.wait()
         except Exception as e:  # noqa: BLE001 -- the user's `wait` may fail with anything
-            self._ended(handle, None, f"`wait` of a job of `{self.name}` raised {type(e).__name__}: {e}")
-            return
-        self._ended(handle, status if isinstance(status, int) else None)
+            detail = f"`wait` of a job of `{self.name}` raised {type(e).__name__}: {e}"
+        self._jobs.pop(handle.id, None)
+        self._ended(handle, status if isinstance(status, int) else None, detail)
 
     def _stop(self, handle: FarmHandle) -> None:
         """Call the job's `cancel`, which may run while its `wait` is blocked on another thread.
@@ -90,7 +91,11 @@ class PythonExecutor(FarmExecutor):
             print(f"warning: `cancel` of a job of `{self.name}` raised {type(e).__name__}: {e}", file=sys.stderr)
 
     def close(self) -> None:
-        """Call the user's `close`, when the object has one."""
+        """Call the user's `close`, when the object has one, and warn when it raises."""
         close = getattr(self.farm, "close", None)
-        if callable(close):
+        if not callable(close):
+            return
+        try:
             close()
+        except Exception as e:  # noqa: BLE001 -- the user's `close` may fail with anything, and cleanup goes on
+            print(f"warning: `close` of `{self.name}` raised {type(e).__name__}: {e}", file=sys.stderr)

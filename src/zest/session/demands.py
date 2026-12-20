@@ -5,15 +5,14 @@ out per run, once the graph is expanded (wiki Architecture §4, *Checks before a
 """
 
 from collections.abc import Sequence
-from functools import cached_property
 
+from zest.core import ir
 from zest.core.errors import CallbackError, UsageError
 from zest.core.graph import Graph
-from zest.core.ir import Flag, Role, RunId
+from zest.core.ir import RunId
 from zest.core.resources import (
     CPUS,
     DEFAULT_CPUS,
-    Capacity,
     Demand,
     Offer,
     Unfilled,
@@ -22,9 +21,30 @@ from zest.core.resources import (
     exceeds_pool,
     unfilled_placeholder,
 )
-from zest.frontend.settings import Settings
 from zest.session.loading import Zestfiles
-from zest.session.placement import Placement
+
+
+def is_interactive(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> bool:
+    """Say whether a run needs the terminal: its task is `@interactive`, or one of its `Interactive` values is true.
+
+    Args:
+        zestfiles: The loaded Zestfiles.
+        graph: The graph the run is in.
+        run_id: The run.
+
+    Returns:
+        True when the run is interactive.
+
+    Raises:
+        UsageError: A `@parameter` function fails for a default.
+    """
+    run = graph.runs[run_id]
+    spec = zestfiles.specs[run.task]
+    if spec.flags & ir.Flag.INTERACTIVE:
+        return True
+    python = zestfiles.callbacks.values.python
+    flagged = {slot.name for slot in spec.params if slot.role == ir.Role.INTERACTIVE}
+    return any(name in flagged and python(enc) is True for name, enc in run.own)
 
 
 class Demands:
@@ -41,19 +61,6 @@ class Demands:
         self.zestfiles = zestfiles
         self.graph = graph
         self._found: dict[RunId, Demand] = {}
-
-    @cached_property
-    def placement(self) -> Placement:
-        """Which executors each run may go to, worked out when the first demand is asked for.
-
-        Returns:
-            The placement.
-
-        Raises:
-            UsageError: A setting has the wrong form, or the `executor` setting names an executor that isn't
-                declared.
-        """
-        return placement_of(self.zestfiles)
 
     def of(self, run_id: RunId) -> Demand:
         """Find what a run uses.
@@ -73,22 +80,6 @@ class Demands:
         if run_id not in self._found:
             self._found[run_id] = self._work_out(run_id)
         return self._found[run_id]
-
-    def interactive(self, run_id: RunId) -> bool:
-        """Say whether a run is interactive.
-
-        Args:
-            run_id: The run.
-
-        Returns:
-            True when its task is `@interactive`, or an `Interactive` parameter of the run is true.
-        """
-        run = self.graph.runs[run_id]
-        spec = self.zestfiles.specs[run.task]
-        if spec.flags & Flag.INTERACTIVE:
-            return True
-        shown = {name: encoded.text for name, encoded in run.own}
-        return any(slot.role == Role.INTERACTIVE and shown.get(slot.name) == "true" for slot in spec.params)
 
     def unmet(self, run_ids: Sequence[RunId], offers: Sequence[Offer]) -> list[tuple[RunId, Unmet]]:
         """Find the runs that use more of a resource than a pool or every executor can give.
@@ -158,7 +149,9 @@ class Demands:
                 raise UsageError(f"`{spec.name}` can't work out how much `{use.name}` it uses: {got.message}")
             amounts[use.name] = got
         pools = self.zestfiles.pools.limits_for(spec.locator.zestfile, amounts)
-        return Demand(amounts, pools, self.placement.names_for(spec, self.interactive(run_id)))
+        return Demand(
+            amounts, pools, self.zestfiles.placement.names_for(spec, is_interactive(self.zestfiles, self.graph, run_id))
+        )
 
 
 def describe(unmet: Unmet, name: str) -> str:
@@ -198,36 +191,3 @@ def describe_unfilled(unfilled: Unfilled, name: str) -> str:
         f"`{{{unfilled.resource}}}`, but the task doesn't use `{unfilled.resource}`\n"
         f"add `@uses({unfilled.resource}=...)` to the task, or take the placeholder out of the template"
     )
-
-
-def local_capacity(settings: Settings) -> Capacity:
-    """Work out what the local machine can give: its CPUs and the `local-resources` setting.
-
-    Args:
-        settings: The invocation's settings, with `-j` among its flags.
-
-    Returns:
-        The capacity of the local executor. It takes at most as many runs at once as it has CPUs, so a run that
-        uses no CPUs still counts as a job.
-
-    Raises:
-        UsageError: A setting has the wrong form.
-    """
-    cpus = settings.cpus()
-    return Capacity({**settings.local_resources(), CPUS: cpus}, max_jobs=cpus)
-
-
-def placement_of(zestfiles: Zestfiles) -> Placement:
-    """Gather the executors of an invocation and its choice of them.
-
-    Args:
-        zestfiles: The loaded Zestfiles, which declare the executors and hold the settings.
-
-    Returns:
-        The placement.
-
-    Raises:
-        UsageError: A setting has the wrong form, or the `executor` setting names an executor that isn't declared.
-    """
-    settings = zestfiles.settings
-    return Placement(zestfiles.executors, local_capacity(settings), settings.executor())
