@@ -1,6 +1,7 @@
 """What the console shows while runs execute: prefixes, held-back output and the status line."""
 
 import io
+import os
 
 from zest.core.encoding import encode
 from zest.state import logs
@@ -56,7 +57,7 @@ def test_the_held_back_output_of_a_task_that_wasnt_named_is_shown_when_it_fails(
     assert shown.getvalue() == "noise\n" and shown_err.getvalue() == "trouble\n"
 
 
-def test_output_marked_quiet_is_never_shown():
+def test_output_marked_quiet_isnt_shown_while_it_runs():
     console, shown, _ = make()
     start(console, "r1", "build", True)
     console.record("r1", out("secret\n", logs.LogKind.QUIET_STDOUT))
@@ -133,3 +134,40 @@ def test_closing_the_console_takes_the_status_line_off():
     start(console, "r1", "slowprep", False)
     console.close()
     assert shown_err.getvalue().endswith("\r\x1b[2K")
+
+
+def test_a_partial_line_is_shown_in_order_when_the_named_runs_drop_to_one():
+    console, shown, _ = make()
+    start(console, "r1", "work", True, i=0)
+    start(console, "r2", "work", True, i=1)
+    console.record("r1", out("par"))
+    console.run_ended("r2", failed=False)
+    console.record("r1", out("tial\nmore\n"))
+    assert shown.getvalue() == "partial\nmore\n"
+
+
+def test_labels_start_at_a_line_start_when_a_second_named_run_begins_mid_line():
+    console, shown, _ = make()
+    start(console, "r1", "work", True, i=0)
+    console.record("r1", out("ab"))
+    start(console, "r2", "work", True, i=1)
+    console.record("r1", out("cd\nef\n"))
+    assert shown.getvalue() == "abcd\nwork (i=0) | ef\n"
+
+
+def test_a_line_that_stays_unfinished_after_a_second_named_run_begins_has_no_label():
+    console, shown, _ = make()
+    start(console, "r1", "work", True, i=0)
+    console.record("r1", out("ab"))
+    start(console, "r2", "work", True, i=1)
+    console.record("r1", out("cd"))
+    console.record("r1", out("\nef\n"))
+    assert shown.getvalue() == "abcd\nwork (i=0) | ef\n"
+
+
+def test_the_status_line_is_shortened_to_the_width_of_the_terminal(monkeypatch):
+    monkeypatch.setattr(Tty, "fileno", lambda self: 2)
+    monkeypatch.setattr(os, "get_terminal_size", lambda fd: os.terminal_size((20, 24)))
+    console, _, shown_err = make(tty=True)
+    start(console, "r1", "a_rather_long_task_name", False)
+    assert shown_err.getvalue().endswith("\rrunning: a_rather_\u2026")

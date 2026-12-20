@@ -41,6 +41,8 @@ class _Running:
         """The output records of a run that isn't named, which are shown if it fails."""
         self.partial: dict[bytes, bytes] = {}
         """The unfinished last line of each stream, while lines are shown with the run's label."""
+        self.midline: set[bytes] = set()
+        """The streams whose last output was written without a label and stopped before a line end."""
 
 
 class Console:
@@ -163,14 +165,26 @@ class Console:
             running: The run.
             record: Its output record.
         """
-        stream = self._stream_of(record.kind)
+        kind = record.kind
+        stream = self._stream_of(kind)
         with self._plain():
+            data = running.partial.pop(kind, b"") + record.data
             if not self._several_named():
-                self._write(stream, record.data)
+                self._write(stream, data)
+                if data and data.endswith(b"\n"):
+                    running.midline.discard(kind)
+                elif data:
+                    running.midline.add(kind)
                 return
-            pending = running.partial.pop(record.kind, b"") + record.data
-            *lines, rest = pending.split(b"\n")
-            running.partial[record.kind] = rest
+            if kind in running.midline:
+                # The line was started without a label, so the label starts at the next line.
+                head, newline, data = data.partition(b"\n")
+                self._write(stream, head + newline)
+                if not newline:
+                    return
+                running.midline.discard(kind)
+            *lines, rest = data.split(b"\n")
+            running.partial[kind] = rest
             prefix = self._prefix(running)
             self._write(stream, b"".join(prefix + line + b"\n" for line in lines))
 

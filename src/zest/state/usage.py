@@ -13,6 +13,9 @@ from zest.state import atomic, records
 from zest.state.layout import Layout
 
 FORMAT = 1
+TOTALS_FORMAT = 1
+"""The format of a task's totals file, `state/tasks/<task id>`. The tidy-up writes these files, folding the
+usage records into them; this module only reads them."""
 
 
 class Used(NamedTuple):
@@ -80,6 +83,9 @@ def read(path: str) -> UsageRecord | None:
 def typical_duration(layout: Layout, task_id: str) -> float:
     """Read how long a task usually takes, from its per-task totals.
 
+    The totals file is written by the tidy-up, which folds the usage records into it; until a tidy-up has run, a
+    task has none.
+
     The scheduler orders the runs that are ready by this (wiki Architecture §7, *Scheduler*).
 
     Args:
@@ -89,5 +95,5 @@ def typical_duration(layout: Layout, task_id: str) -> float:
     Returns:
         The typical duration in seconds; 0 when the task has no totals.
     """
-    raw = records.read_json(layout.sub("state", "tasks", task_id), FORMAT)
+    raw = records.read_json(layout.sub("state", "tasks", task_id), TOTALS_FORMAT)
     return 0.0 if raw is None else float(raw["typical_duration"])

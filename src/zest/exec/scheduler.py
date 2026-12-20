@@ -297,6 +297,8 @@ class Scheduler:
         self._queued: set[RunId] = set()
         self._held: list[tuple[float, int, RunId]] = []  # decided to run, and waiting for room
         self._large: set[RunId] = set()  # held runs that use more CPUs than any executor has
+        self._demands: dict[RunId, Demand] = {}  # what each held run uses
+        self._rescan = False  # whether the held runs may fit now: a run ended, or a large run left the line
         self._running: dict[Handle, _Started] = {}
         self._restoring: dict[Future, RunId] = {}
         self._missed: dict[RunId, Start] = {}  # runs whose restoration found nothing to restore, with its answer
@@ -317,6 +319,9 @@ class Scheduler:
                 deciding = self._start_ready()
                 if not self._running and not self._restoring:
                     if deciding:
+                        continue
+                    if self._held and self._may_start():
+                        self._fail_held()
                         continue
                     break
                 pause = 0 if deciding else 0.05
@@ -382,16 +387,46 @@ class Scheduler:
         return False
 
     def _start_held(self) -> None:
-        """Start the held runs that have room now, the ones that are first in the order first."""
+        """Start the held runs that have room now, the ones that are first in the order first.
+
+        The held runs are looked at again only when a run has ended or a large run has stopped waiting, because
+        nothing else gives them more room.
+        """
+        if not self._rescan:
+            return
+        self._rescan = False
         held, self._held = sorted(self._held), []
         for entry in held:
             run_id = entry[2]
-            if self._may_start() and self._budget.place(self.planner.demand(run_id), bool(self._large)) is not None:
-                self._large.discard(run_id)
+            if self._may_start() and self._budget.place(self._demands[run_id], bool(self._large)) is not None:
+                if run_id in self._large:
+                    self._large.discard(run_id)
+                    self._rescan = True
+                del self._demands[run_id]
                 if self._status[run_id] == RunStatus.PENDING:
                     self._start(run_id)  # decided again, just before it starts
             else:
                 self._held.append(entry)
+
+    def _fail_held(self) -> None:
+        """Fail the held runs, which nothing running can make room for.
+
+        Called when nothing runs, so no executor will ever have more room than it has now.
+        """
+        held, self._held = sorted(self._held), []
+        for _, _, run_id in held:
+            demand = self._demands.pop(run_id)
+            self._large.discard(run_id)
+            if self._status[run_id] != RunStatus.PENDING:
+                continue
+            name = self.specs[self.graph.runs[run_id].task].name
+            uses = ", ".join(f"{resource}={amount}" for resource, amount in demand.amounts.items())
+            message = (
+                f"`{name}` can't start: no executor has room for what it uses ({uses})\n"
+                "use less in `@uses`, raise the limit of an executor (`local-resources` for this machine), or "
+                "raise its pool in `pools(...)`"
+            )
+            self._complete(run_id, _failed_envelope(run_id, "NoRoom", UsageError(message)))
 
     def _priority(self, run_id: RunId) -> tuple[float, int, RunId]:
         """Order a run among the ones waiting: the most work behind it first, then the order of the graph.
@@ -404,14 +439,34 @@ class Scheduler:
         """
         return (-self._behind.get(run_id, 0.0), self._rank[run_id], run_id)
 
-    def _measure_chains(self) -> None:
-        """Work out, for each run of the graph, the typical duration of the work from it to the end of its chain."""
+    def _measure_chains(self, added: Sequence[RunId]) -> None:
+        """Work out how much typical work lies behind each added run and behind each run it depends on.
+
+        The work behind a run is its own typical duration plus the most that any run consuming it has behind it.
+
+        Args:
+            added: The runs that were added to the scheduler.
+        """
         consumers = self.graph.consumers()
-        behind: dict[RunId, float] = {}
-        for run_id in reversed(self.graph.order):
-            after = max((behind[c] for c in consumers.get(run_id, ()) if c in behind), default=0.0)
-            behind[run_id] = self.planner.typical_duration(run_id) + after
-        self._behind = behind
+        touched = set(added)
+        todo = list(added)
+        while todo:
+            for edge in self.graph.edges.get(todo.pop(), ()):
+                for producer in edge.producers:
+                    if producer not in touched:
+                        touched.add(producer)
+                        todo.append(producer)
+        waiting = {r: sum(1 for c in consumers.get(r, ()) if c in touched) for r in touched}
+        todo = [r for r, count in waiting.items() if count == 0]
+        while todo:  # consumers before the runs they consume
+            run_id = todo.pop()
+            after = max((self._behind.get(c, 0.0) for c in consumers.get(run_id, ())), default=0.0)
+            self._behind[run_id] = self.planner.typical_duration(run_id) + after
+            for edge in self.graph.edges.get(run_id, ()):
+                for producer in edge.producers:
+                    waiting[producer] -= 1
+                    if waiting[producer] == 0:
+                        todo.append(producer)
 
     def _add(self, runs: list[RunId]) -> None:
         """Take new runs into account: what each waits for, and which are ready.
@@ -437,7 +492,7 @@ class Scheduler:
                 )
                 self._failed = self._failed or self._status[run_id] == RunStatus.FAILED
         runs = [r for r in runs if self._status[r] == RunStatus.PENDING]
-        self._measure_chains()
+        self._measure_chains(runs)
         doomed: list[tuple[RunId, RunId]] = []
         nodes: list[str] = []
         for run_id in runs:
@@ -600,11 +655,16 @@ class Scheduler:
             self._status[run_id] = RunStatus.RUNNING
             self._restoring[self._pool.submit(action.job)] = run_id
             return True
-        demand = self.planner.demand(run_id)
+        try:
+            demand = self.planner.demand(run_id)
+        except UsageError as e:
+            self._complete(run_id, _failed_envelope(run_id, "DemandFailed", e))
+            return True
         index = self._budget.place(demand, bool(self._large))
         if index is None:
             if self._budget.too_large(demand):
                 self._large.add(run_id)
+            self._demands[run_id] = demand
             self._held.append(self._priority(run_id))
             return False
         item = self.planner.item(run_id, self._results, action)
@@ -646,6 +706,7 @@ class Scheduler:
         """
         run_id, follower, item, charge, _ = self._running.pop(end.handle)
         self._budget.give_back(charge)
+        self._rescan = True
         for record in follower.poll():
             self.events.record(run_id, record)
         envelope = end.envelope

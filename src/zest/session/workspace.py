@@ -14,31 +14,11 @@ from functools import cached_property
 from types import TracebackType
 from typing import Self
 
-from zest.core.resources import CPUS, Capacity
+from zest.core.resources import Capacity
 from zest.exec import procs
 from zest.exec.executors.local import LocalExecutor
-from zest.frontend.settings import Settings
-from zest.session.ports import CommandLine
 from zest.state import layout, live, usage
 from zest.state.fileindex import FileIndex
-
-
-def local_capacity(args: CommandLine, root: str) -> Capacity:
-    """Work out what the local machine can give: its CPUs and the `local-resources` setting.
-
-    Args:
-        args: The parsed command line, whose `-j` sets the CPUs.
-        root: The project root, where the settings files are.
-
-    Returns:
-        The capacity of the local executor.
-
-    Raises:
-        UsageError: A setting has the wrong form.
-    """
-    jobs = args.value("jobs")
-    settings = Settings(root, {} if jobs is None else {"cpus": jobs}, os.environ)
-    return Capacity({**settings.local_resources(), CPUS: settings.cpus()})
 
 
 class Workspace:

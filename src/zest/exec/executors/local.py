@@ -8,7 +8,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 
-from zest.core.resources import Capacity
+from zest.core.resources import LOCAL_EXECUTOR, Capacity
 from zest.exec import procs, protocol
 from zest.exec.executors.base import End, Handle
 from zest.exec.protocol import WorkItem
@@ -39,7 +39,7 @@ class _Worker:
 class LocalExecutor:
     """Runs work items in worker processes on this machine, one item at a time in each worker."""
 
-    name = "local"
+    name = LOCAL_EXECUTOR
 
     def __init__(
         self, layout: Layout, invocation: str, root: str, capacity: Capacity, python: str | None = None

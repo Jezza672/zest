@@ -130,5 +130,5 @@ def test_the_typical_duration_comes_from_the_tasks_totals_and_is_zero_without_th
     path = found.sub("state", "tasks", "task")
     os.makedirs(os.path.dirname(path))
     with open(path, "w") as f:
-        json.dump({"format": usage.FORMAT, "typical_duration": 12.5}, f)
+        json.dump({"format": usage.TOTALS_FORMAT, "typical_duration": 12.5}, f)
     assert usage.typical_duration(found, "task") == 12.5

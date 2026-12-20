@@ -4,7 +4,8 @@ A setting is looked for in a command-line flag, then in the `ZEST_*` environment
 `[tool.zest]` table of `zest.local.toml` at the project root, then in the same table of `pyproject.toml`. The first
 place that sets it wins. Settings are read when a command asks for one, and each file is read once.
 
-Only the settings that the scheduler uses are read here: `cpus` and `local-resources`.
+This module reads two settings, `cpus` and `local-resources`, from the flags, the environment and the two TOML
+files.
 """
 
 import os
@@ -12,6 +13,12 @@ import tomllib
 from collections.abc import Mapping
 
 from zest.core.errors import UsageError
+
+FLAG_NAMES = {"cpus": "-j"}
+"""The command-line flag that sets each setting, as the user types it."""
+
+CPUS_FORM = "a whole number of at least 1"
+LOCAL_RESOURCES_FORM = "a table of whole numbers of at least 0, such as `{ mem_gb = 16 }`"
 
 
 class Settings:
@@ -39,11 +46,12 @@ class Settings:
         Raises:
             UsageError: The setting isn't a whole number of at least 1.
         """
-        found = self._find("cpus")
+        found = self._find("cpus", CPUS_FORM)
         if found is None:
             return os.process_cpu_count() or 1
         if isinstance(found, bool) or not isinstance(found, int) or found < 1:
-            raise UsageError(f"`cpus` has to be a whole number of at least 1, not {found!r}")
+            name = FLAG_NAMES["cpus"] if "cpus" in self.flags else "cpus"
+            raise UsageError(f"`{name}` has to be {CPUS_FORM}, not {found!r}")
         return found
 
     def local_resources(self) -> dict[str, int]:
@@ -55,23 +63,21 @@ class Settings:
         Raises:
             UsageError: The setting isn't a table of whole numbers of at least 0.
         """
-        found = self._find("local-resources")
+        found = self._find("local-resources", LOCAL_RESOURCES_FORM)
         if found is None:
             return {}
         if not isinstance(found, dict) or any(
             isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in found.values()
         ):
-            raise UsageError(
-                f"`local-resources` has to be a table of whole numbers of at least 0, such as `{{ mem_gb = 16 }}`, "
-                f"not {found!r}"
-            )
+            raise UsageError(f"`local-resources` has to be {LOCAL_RESOURCES_FORM}, not {found!r}")
         return found
 
-    def _find(self, name: str) -> object | None:
+    def _find(self, name: str, form: str) -> object | None:
         """Find where a setting is set and read its value.
 
         Args:
             name: The setting's name, with hyphens.
+            form: What a value has to be, worded for an error message.
 
         Returns:
             The value from the first place that sets it; None when none does.
@@ -84,12 +90,12 @@ class Settings:
             variable = "ZEST_" + name.upper().replace("-", "_")
             text = self.environ.get(variable)
         else:
-            variable = f"the flag for `{name}`"
+            variable = f"`{FLAG_NAMES.get(name, '--' + name)}`"
         if text is not None:
             try:
                 return tomllib.loads(f"value = {text}")["value"]
             except tomllib.TOMLDecodeError as e:
-                raise UsageError(f"{variable} isn't a valid value: {text!r} ({e})") from e
+                raise UsageError(f"{variable} isn't a valid value: {text!r} ({e}); give {form}") from e
         for file in ("zest.local.toml", "pyproject.toml"):
             table = self._table(file)
             if name in table:

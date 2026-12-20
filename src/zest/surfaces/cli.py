@@ -7,6 +7,7 @@ import contextlib
 import functools
 import os
 import sys
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from zest._version import __version__
@@ -14,6 +15,7 @@ from zest.core.errors import HasExitCode, UsageError
 
 if TYPE_CHECKING:
     # Imported only for annotations: the fast path imports these modules inside the functions that need them (J43).
+    from zest.core.resources import Offer
     from zest.session.loading import Zestfiles
     from zest.surfaces.args import Args
     from zest.surfaces.console import Console
@@ -164,23 +166,25 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
         def evaluator() -> graphing.SourceEvaluator:
             """Start the worker that evaluates sources, on the first call."""
             # A sweep over a source needs a worker, which the fast path keeps out. This is called only then (J45).
+            from zest.session.demands import local_capacity
             from zest.session.running import Runner
-            from zest.session.workspace import Workspace, local_capacity
+            from zest.session.workspace import Workspace
 
             root = zestfiles.project.root
             workspace = cleanup.enter_context(Workspace(root, local_capacity(args, root)))
             return Runner(zestfiles, args, console, workspace, outcome)
 
-        def build(evaluate: graphing.Evaluate) -> graphing.Built:
+        def build(evaluate: graphing.Evaluate, offers: Sequence[Offer] = ()) -> graphing.Built:
             """Expand the requested tasks into a graph.
 
             Args:
                 evaluate: Which sources to evaluate while expanding.
+                offers: What each executor in use can give, which the resources of the runs are checked against.
 
             Returns:
                 The graph with what building it left behind.
             """
-            return graphing.expand_graph(zestfiles, args, console, outcome, evaluate, evaluator)
+            return graphing.expand_graph(zestfiles, args, console, outcome, evaluate, evaluator, offers)
 
         if args.flag("log"):
             if not args.tasks:
@@ -194,7 +198,12 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
         if args.flag("where") and not args.tasks:
             raise UsageError("`--where` needs a task: `zest <task> --where`")
         if args.flag("where"):
-            graph = build(graphing.Evaluate.SWEEPS).graph
+            # Imported here because only `--where` checks resources on the fast path (J43).
+            from zest.core.resources import LOCAL_EXECUTOR, Offer
+            from zest.session.demands import local_capacity
+
+            offers = [Offer(LOCAL_EXECUTOR, local_capacity(args, zestfiles.project.root))]
+            graph = build(graphing.Evaluate.SWEEPS, offers).graph
             for run_id in graph.requested:
                 console.text(graphing.run_location(zestfiles, graph, run_id) + "\n")
             return 0

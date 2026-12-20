@@ -13,12 +13,13 @@ from zest.core.errors import RunFailed
 from zest.core.resources import Offer
 from zest.exec.executors.local import LocalExecutor
 from zest.session import graphing, loading, planning
+from zest.session.demands import local_capacity
 from zest.session.graphing import Built, Evaluate, Outcome
 from zest.session.loading import Project, Zestfiles
 from zest.session.planning import PlanRow
 from zest.session.ports import CommandLine, Terminal
 from zest.session.running import Runner
-from zest.session.workspace import Workspace, local_capacity
+from zest.session.workspace import Workspace
 
 
 class Invocation:

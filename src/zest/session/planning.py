@@ -172,6 +172,7 @@ class Planner:
         console: Terminal,
         workspace: Workspace,
         items: WorkItems,
+        demands: Demands,
     ) -> None:
         """Prepare to plan the runs of a graph.
 
@@ -182,6 +183,8 @@ class Planner:
             console: Where warnings go.
             workspace: The project's `.zest/`. When it doesn't exist, no run has an entry.
             items: Builds the work items of runs that have to run.
+            demands: What each run uses. Share the one the graph growth checks with, so that the functions that
+                give amounts run once for each run.
         """
         self.zestfiles = zestfiles
         self.graph = graph
@@ -191,7 +194,7 @@ class Planner:
         self.layout = workspace.layout
         self.index = workspace.index
         self.items = items
-        self.demands = Demands(zestfiles, graph)
+        self.demands = demands
         self._code: dict[str, codedigest.CodeInfo] = {}
         self._content: dict[tuple, Content] = {}
         self._writes: dict[str, list[ir.Write]] = {}

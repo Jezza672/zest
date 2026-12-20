@@ -7,7 +7,7 @@ import pytest
 from zest.core.errors import UsageError
 from zest.core.resources import CPUS
 from zest.frontend.settings import Settings
-from zest.session.workspace import local_capacity
+from zest.session.demands import local_capacity
 from zest.surfaces import args as argmod
 
 
@@ -47,12 +47,18 @@ def test_a_setting_a_place_doesnt_set_falls_through_to_the_next(tmp_path):
 
 @pytest.mark.parametrize("text", ["0", "-1", "2.5", '"many"', "true"])
 def test_cpus_that_are_not_a_whole_number_of_at_least_one_are_refused(tmp_path, text):
-    with pytest.raises(UsageError, match="`cpus` has to be a whole number of at least 1"):
+    with pytest.raises(UsageError, match="`-j` has to be a whole number of at least 1"):
         settings(tmp_path, flags={"cpus": text}).cpus()
 
 
+def test_cpus_from_a_file_that_are_not_a_whole_number_are_refused_by_setting_name(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.zest]\ncpus = 0\n")
+    with pytest.raises(UsageError, match="`cpus` has to be a whole number of at least 1"):
+        settings(tmp_path).cpus()
+
+
 def test_a_flag_that_isnt_a_value_is_refused_with_its_text(tmp_path):
-    with pytest.raises(UsageError, match="isn't a valid value: 'x y'"):
+    with pytest.raises(UsageError, match="`-j` isn't a valid value: 'x y'.*give a whole number of at least 1"):
         settings(tmp_path, flags={"cpus": "x y"}).cpus()
 
 
@@ -84,6 +90,7 @@ def test_a_file_that_isnt_toml_is_refused_with_its_path(tmp_path):
 
 def test_the_local_capacity_has_the_cpus_of_the_flag_and_the_other_resources(tmp_path, monkeypatch):
     monkeypatch.delenv("ZEST_CPUS", raising=False)
+    monkeypatch.delenv("ZEST_LOCAL_RESOURCES", raising=False)
     (tmp_path / "pyproject.toml").write_text("[tool.zest]\ncpus = 2\nlocal-resources = { gpu = 0 }\n")
     capacity = local_capacity(argmod.parse(["-j", "6", "t"]), str(tmp_path))
-    assert capacity.limits == {"gpu": 0, CPUS: 6} and capacity.max_jobs is None
+    assert capacity.limits == {"gpu": 0, CPUS: 6} and capacity.max_jobs == 6

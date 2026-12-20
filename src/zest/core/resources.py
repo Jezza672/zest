@@ -8,6 +8,9 @@ anything runs use them to find a run that no executor or pool could ever take.
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
+LOCAL_EXECUTOR = "local"
+"""The name of the executor that runs work on this machine."""
+
 CPUS = "cpus"
 """The one resource name that means something to Zest: the CPU budget of local work."""
 

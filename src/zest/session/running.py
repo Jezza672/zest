@@ -17,6 +17,7 @@ from zest.core.ir import RunId
 from zest.exec import protocol, scheduler
 from zest.exec.protocol import ErrorInfo
 from zest.exec.scheduler import Scheduler
+from zest.session.demands import Demands
 from zest.session.events import RunEvents
 from zest.session.graphing import Built, Evaluation, FanOut, Growth, Outcome
 from zest.session.items import Pickles, WorkItems
@@ -80,7 +81,7 @@ class Runner:
                 "`each(...)` on a `needs` link, where they can wait"
             )
         if waiting.producer not in evaluation.results:
-            planner, events = self._parts(graph, typed)
+            planner, events = self._parts(graph, typed, Demands(self.zestfiles, graph))
             planner.refuse_unusable()
             self._run_sources(
                 expander,
@@ -125,7 +126,7 @@ class Runner:
         specs = self.zestfiles.specs
         keep_going = self.args.flag("keep_going")
         skipped: set[str] = set()  # fan-outs that can't expand
-        planner, events = self._parts(graph, typed)
+        planner, events = self._parts(graph, typed, growth.demands)
 
         planner.refuse_unusable()
         while True:
@@ -197,7 +198,7 @@ class Runner:
                     f"`{specs[run.task].name}` uses `@modifies`, which this version of Zest can't run\n"
                     "run it by hand, or declare the files it writes with `Out` or `@creates`"
                 )
-        planner, events = self._parts(built.graph, built.typed)
+        planner, events = self._parts(built.graph, built.typed, built.growth.demands)
         planner.refuse_unusable()
         sched = Scheduler(
             built.graph,
@@ -214,18 +215,19 @@ class Runner:
         self._show_sources(built.graph, summary)
         return RunFailed.exit_code if self.outcome.failed else 0
 
-    def _parts(self, graph: Graph, typed: Mapping[str, str]) -> tuple[Planner, RunEvents]:
+    def _parts(self, graph: Graph, typed: Mapping[str, str], demands: Demands) -> tuple[Planner, RunEvents]:
         """Make the planner and the event sink for one run of the scheduler over `graph`.
 
         Args:
             graph: The graph the scheduler runs.
             typed: The requested tasks as typed, by task key.
+            demands: What each run of the graph uses.
 
         Returns:
             The planner and the event sink, which share the graph and the workspace.
         """
         items = WorkItems(self.zestfiles, graph, self.args, self.workspace.layout, self.workspace.id, self._pickles)
-        planner = Planner(self.zestfiles, graph, self.args, self.console, self.workspace, items)
+        planner = Planner(self.zestfiles, graph, self.args, self.console, self.workspace, items, demands)
         events = RunEvents(self.zestfiles, graph, self.args, self.console, self.workspace, planner, self.outcome, typed)
         return planner, events
 

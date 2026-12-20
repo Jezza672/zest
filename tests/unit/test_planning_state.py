@@ -1,5 +1,6 @@
 """History and usage records, and the content of `Path` inputs as the planner hashes them."""
 
+import json
 import os
 import subprocess
 import sys
@@ -88,7 +89,7 @@ def test_a_usage_record_reads_back(layout):
 def planner(layout) -> Planner:
     index = FileIndex(layout, lambda: time.time_ns() + 60 * GRANULARITY_NS)
     workspace = SimpleNamespace(layout=layout, index=index)
-    return Planner(None, None, None, None, workspace, None)  # ty: ignore[invalid-argument-type]
+    return Planner(None, None, None, None, workspace, None, None)  # ty: ignore[invalid-argument-type]
 
 
 def test_a_missing_path_has_no_content_and_is_watched_as_missing(layout, tmp_path):
@@ -266,3 +267,25 @@ def test_another_error_in_the_walk_isnt_hidden(monkeypatch):
     monkeypatch.setattr(walk, "walk", broken)
     with pytest.raises(ZeroDivisionError):
         runtime._value_digest(object(), "/base", b"pickled", SimpleNamespace())  # ty: ignore[invalid-argument-type]
+
+
+# the typical duration of a task ---------------------------------------------------------------------------
+
+
+def duration_planner(layout, exists: bool) -> Planner:
+    workspace = SimpleNamespace(layout=layout, index=None, exists=exists)
+    zestfiles = SimpleNamespace(specs={"t": SimpleNamespace(id="tid")})
+    graph = SimpleNamespace(runs={"r": SimpleNamespace(task="t")})
+    return Planner(zestfiles, graph, None, None, workspace, None, None)  # ty: ignore[invalid-argument-type]
+
+
+def test_the_planner_gives_the_typical_duration_from_the_totals_file_of_the_task(layout):
+    path = layout.sub("state", "tasks", "tid")
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w") as f:
+        json.dump({"format": usage.TOTALS_FORMAT, "typical_duration": 7.5}, f)
+    assert duration_planner(layout, exists=True).typical_duration("r") == 7.5
+
+
+def test_the_planner_gives_zero_when_the_project_has_no_zest_directory(layout):
+    assert duration_planner(layout, exists=False).typical_duration("r") == 0.0

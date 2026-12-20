@@ -35,8 +35,9 @@ class Budget:
         """Start with nothing running.
 
         Args:
-            capacities: What each executor can give, in the order runs are tried on them.
+            capacities: What each executor can give, in the order runs are tried on them. At least one.
         """
+        assert capacities, "a budget needs at least one executor"
         self._capacities = capacities
         self._used: list[dict[str, int]] = [{} for _ in capacities]
         self._running = [0 for _ in capacities]

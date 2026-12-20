@@ -27,21 +27,25 @@ def work(i: int = each(range(3))):
 
 
 def processes_with(marker: str) -> list[int]:
-    """The ids of the processes whose command line has `marker` as an argument."""
+    """The ids of the processes that have `marker` as an argument or as the value of `ZEST_TEST_MARKER`.
+
+    The environment finds the workers, which inherit it from the run and have no marker in their arguments.
+    """
     found = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
         try:
             words = entry.joinpath("cmdline").read_bytes().split(b"\0")
+            variables = entry.joinpath("environ").read_bytes().split(b"\0")
         except OSError:
             continue
-        if marker.encode() in words:
+        if marker.encode() in words or f"ZEST_TEST_MARKER={marker}".encode() in variables:
             found.append(int(entry.name))
     return found
 
 
-def test_ctrl_c_exits_130_and_leaves_no_process_of_the_run_alive(tmp_path):
+def test_ctrl_c_exits_130_and_leaves_no_process_of_the_run_alive_workers_included(tmp_path):
     marker = f"{300 + os.getpid() % 1000}.{os.getpid()}"
     (tmp_path / "pyproject.toml").write_text("")
     (tmp_path / "Zestfile.py").write_text(ZESTFILE)
@@ -60,7 +64,7 @@ def test_ctrl_c_exits_130_and_leaves_no_process_of_the_run_alive(tmp_path):
         while len(list(tmp_path.glob("started-*"))) < 3 and time.monotonic() < deadline:
             time.sleep(0.05)
         assert len(list(tmp_path.glob("started-*"))) == 3, "the three tasks run together within three CPUs"
-        assert processes_with(marker), "the tasks' children are running"
+        assert len(processes_with(marker)) > 3, "the tasks' children and the workers are running"
         proc.send_signal(signal.SIGINT)
         proc.communicate(timeout=60)
         left = processes_with(marker)

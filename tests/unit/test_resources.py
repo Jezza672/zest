@@ -6,6 +6,7 @@ import textwrap
 import pytest
 
 from zest.core import ir
+from zest.core.encoding import encode
 from zest.core.errors import CheckError, UsageError
 from zest.core.expand import Expander
 from zest.core.resources import (
@@ -155,7 +156,8 @@ def test_a_resource_the_executor_doesnt_list_is_not_counted_against_it():
 def test_a_pool_is_counted_across_executors():
     budget = Budget([Capacity({"cpus": 4}), Capacity({"cpus": 4})])
     demand = Demand({"cpus": 1, "licence": 1}, {"licence": 1})
-    charge = budget.take(budget.place(demand) or 0, demand)
+    assert budget.place(demand) == 0
+    charge = budget.take(0, demand)
     assert budget.place(demand) is None
     budget.give_back(charge)
     assert budget.place(demand) == 0
@@ -427,3 +429,71 @@ def test_runs_that_fit_pass_the_check_and_no_offers_means_no_check(project):
     graph = _graph(zestfiles, "t")
     Growth(zestfiles, graph, [Offer("local", Capacity({"cpus": 4}))]).check_graph({})
     Growth(zestfiles, graph).check_graph({})
+
+
+def _fanned_out(project, source):
+    """Build the graph of `regress`, expand its fan-out over two seeds, and return the growth and added runs."""
+    zestfiles = _zestfiles(project, source)
+    expander = Expander(zestfiles.specs, {}, zestfiles.callbacks)
+    graph = expander([zestfiles.public[zestfiles.project.zestfile]["regress"].table_key])
+    [node] = graph.deferred.values()
+    delta = expander.deferred(graph, node.id, {"seed": [encode(1), encode(2)]})
+    growth = Growth(zestfiles, graph, [Offer("local", Capacity({"cpus": 4}))])
+    return growth, [r.id for r in delta.runs]
+
+
+def test_the_check_of_runs_a_fan_out_adds_names_the_task_and_pool_they_exceed(project):
+    growth, added = _fanned_out(
+        project,
+        """
+        from zest import each, needs, pools, uses
+
+        pools(licence=1)
+
+        def properties(): return [1, 2]
+
+        @uses(licence=2)
+        def sim(seed: int = 0): pass
+
+        def regress(runs=needs(sim, seed=each(properties))): pass
+        """,
+    )
+    problem = growth.check_added(added)
+    assert problem is not None and "sim" in problem and "`licence`" in problem
+
+
+def test_the_check_of_runs_a_fan_out_adds_reports_an_amount_function_that_fails(project):
+    growth, added = _fanned_out(
+        project,
+        """
+        from zest import each, needs, uses
+
+        def properties(): return [1, 2]
+
+        @uses(cpus=lambda seed: 1 // 0)
+        def sim(seed: int = 0): pass
+
+        def regress(runs=needs(sim, seed=each(properties))): pass
+        """,
+    )
+    problem = growth.check_added(added)
+    assert problem is not None and "`sim` can't work out how much `cpus` it uses" in problem
+
+
+def test_the_check_of_runs_a_fan_out_adds_passes_runs_that_fit(project):
+    growth, added = _fanned_out(
+        project,
+        """
+        from zest import each, needs, pools, uses
+
+        pools(licence=2)
+
+        def properties(): return [1, 2]
+
+        @uses(licence=2)
+        def sim(seed: int = 0): pass
+
+        def regress(runs=needs(sim, seed=each(properties))): pass
+        """,
+    )
+    assert growth.check_added(added) is None
