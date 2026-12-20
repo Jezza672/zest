@@ -10,7 +10,7 @@ class Handle:
 
     __slots__ = ("id", "item")
 
-    def __init__(self, id: int, item: WorkItem):
+    def __init__(self, id: int, item: WorkItem) -> None:
         self.id = id
         self.item = item
 

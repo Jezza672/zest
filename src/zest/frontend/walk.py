@@ -63,7 +63,7 @@ def _plain(v: object) -> bytes | None:
 
 
 class _Walker:
-    def __init__(self, base: str, paths: list[str]):
+    def __init__(self, base: str, paths: list[str]) -> None:
         self.base = base
         self.paths = paths
         self._open: dict[int, int] = {}  # objects being walked -> their depth, to see a cycle

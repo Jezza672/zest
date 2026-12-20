@@ -55,7 +55,7 @@ def _settled(record: Record, info: StatKey) -> bool:
 class FileIndex:
     """The memo of one process. `load` and `save` read and write `.zest/state/files`."""
 
-    def __init__(self, layout: Layout, clock: Callable[[], int] | None = None):
+    def __init__(self, layout: Layout, clock: Callable[[], int] | None = None) -> None:
         self.layout = layout
         self._records: dict[str, Record] = {}
         self._dirty: set[str] = set()

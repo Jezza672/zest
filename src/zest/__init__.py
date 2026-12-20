@@ -47,7 +47,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> object:
     if name == "sh":
         # Loaded on first use: zest.exec.sh imports subprocess and threading, which a Zestfile's top level avoids.
         value = importlib.import_module("zest.exec.sh").sh

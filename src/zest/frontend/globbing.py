@@ -187,7 +187,7 @@ def _split(path: str) -> list[str]:
 class _Skips:
     """The directories `**` doesn't enter and the files left out, for one evaluation or one `covers` question."""
 
-    def __init__(self, base: str, locations: Sequence[str], exclude: Sequence[str | os.PathLike[str]]):
+    def __init__(self, base: str, locations: Sequence[str], exclude: Sequence[str | os.PathLike[str]]) -> None:
         self.locations = [_split(p) for p in locations]
         self.files: list[tuple[list[str], bool]] = []  # patterns that match a file: components, is a glob
         self.below: list[list[str]] = []  # the directories whose contents an exclude leaves out

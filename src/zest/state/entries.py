@@ -20,7 +20,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from zest.platform import adapter
 from zest.state import atomic
@@ -151,7 +151,7 @@ class StoredFile(NamedTuple):
 class SourceChanged(OSError):
     """An output file changed between being hashed and being stored. `path` is the file."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str) -> None:
         super().__init__(f"`{path}` changed after it was hashed")
         self.path = path
 
@@ -318,7 +318,7 @@ def _discard(path: str) -> None:
 # reading ---------------------------------------------------------------------------------------------------
 
 
-def _open(path: str):
+def _open(path: str) -> BinaryIO:
     """The entry file at `path`, which is the entry itself or `entry` inside a directory entry."""
     try:
         return open(path, "rb")
@@ -326,7 +326,7 @@ def _open(path: str):
         return open(os.path.join(path, "entry"), "rb")
 
 
-def _read_header(f) -> tuple[Header, dict]:
+def _read_header(f: BinaryIO) -> tuple[Header, dict]:
     prefix = f.read(PREFIX.size)
     if len(prefix) < PREFIX.size:
         raise ValueError("short entry")

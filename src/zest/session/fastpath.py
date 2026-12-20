@@ -1,9 +1,16 @@
 """The commands that stop after loading: the task list and `--help` (wiki Architecture §8)."""
 
+from typing import TYPE_CHECKING
+
 from zest.core import ir, keys
 from zest.core.errors import UsageError
 from zest.core.ir import TaskSpec
 from zest.frontend import values
+from zest.session.invocation import Invocation, Plan
+
+if TYPE_CHECKING:
+    # Imported only for annotations.
+    from zest.state.logs import LogRecord
 
 
 def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str, bool]]:
@@ -22,7 +29,7 @@ def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str
     ]
 
 
-def shared_parameters(inv) -> list[tuple[str, str, str, str]]:
+def shared_parameters(inv: Invocation) -> list[tuple[str, str, str, str]]:
     """The `@parameter`s of the nearest Zestfile as (name, type or choices, description, default)."""
     loaded = inv.nearest_loaded()
     return [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
@@ -33,7 +40,15 @@ class TaskHelp:
 
     __slots__ = ("args", "doc", "name", "needs", "outputs", "rows")
 
-    def __init__(self, name, doc, rows, outputs, args, needs):
+    def __init__(
+        self,
+        name: str,
+        doc: str,
+        rows: list[tuple[str, str, str, str]],
+        outputs: list[str],
+        args: list[str],
+        needs: list[tuple[str, list[str]]],
+    ) -> None:
         self.name = name
         self.doc = doc
         self.rows = rows  # (name, type or choices, description, status and origin) per parameter
@@ -42,7 +57,9 @@ class TaskHelp:
         self.needs = needs  # (dependency, what it depends on in turn), nearest first
 
 
-def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp:
+def task_help(
+    inv: Invocation, plan: Plan, resolved: list[values.Resolved], index: int, locations: list[str]
+) -> TaskHelp:
     """The parameters of a task and of everything it depends on, each with the task it comes from and
     where its value comes from, the pass-through arguments, the dependency chain and where outputs go.
     `locations` are the output directories of the task's runs, which are known when no value is missing."""
@@ -75,7 +92,7 @@ def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp
     return TaskHelp(spec.name, spec.doc, rows, outputs, values.args_names(root), needs)
 
 
-def logs_of(inv) -> list[tuple[str, list]]:
+def logs_of(inv: Invocation) -> list[tuple[str, list[LogRecord]]]:
     """The log of each requested run, as (the run as shown, its records).
 
     A run's log is the one of the entry that its output location holds, found through the location's
@@ -87,6 +104,7 @@ def logs_of(inv) -> list[tuple[str, list]]:
     # Kept off the fast path (J45): zest.state.
     from zest.state import entries, history, layout, logs, manifests
 
+    assert inv.root is not None, "locate() runs before the command"
     state = layout.Layout(inv.root)
     _, graph, _ = inv.expand_graph("sweeps")
     specs = inv.all_specs()

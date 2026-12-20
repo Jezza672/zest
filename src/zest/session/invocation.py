@@ -5,15 +5,15 @@ import hashlib
 import os
 import shlex
 import sys
-from collections.abc import Callable
-from typing import TYPE_CHECKING, NamedTuple
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from zest.core import decide, ir, keys, locations
 from zest.core.check import AccessSet, Reader, RunPaths, check, check_access, format_errors, static_source_conflict
-from zest.core.encoding import NotEncodable, encode, paths_in
+from zest.core.encoding import Encoded, NotEncodable, encode, paths_in
 from zest.core.errors import CheckError, RunFailed, UsageError, ZestError
-from zest.core.expand import Awaiting, Expander, Graph
-from zest.core.ir import TaskSpec, Write
+from zest.core.expand import Awaiting, Deferred, Expander, Graph, Run
+from zest.core.ir import RunId, TaskSpec, Write
 from zest.frontend import globbing, loader, locate, lower, types, values
 from zest.frontend.callbacks import NO_VALUE, Callbacks
 from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, TaskDecl
@@ -24,10 +24,13 @@ from zest.frontend.values import Origin
 if TYPE_CHECKING:
     # Annotation-only imports of modules kept off the fast path (J45).
     from zest.exec.executors.local import LocalExecutor
-    from zest.exec.protocol import ResultEnvelope
+    from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
+    from zest.exec.scheduler import Restoration, Summary
     from zest.session.planning import Planner, Prepared
+    from zest.state.entries import Entry
     from zest.state.fileindex import FileIndex
     from zest.state.layout import Layout
+    from zest.state.logs import LogRecord
 
 # Flags that the command answers without running tasks. A command that names tasks and has none of them runs them.
 _STOPS_AT_LOADING = ("help", "list", "version", "where", "plan", "log")
@@ -71,8 +74,49 @@ class _StaticSource(NamedTuple):
     """The directory its patterns start from."""
 
 
+class CommandLine(Protocol):
+    """The parsed command line an invocation reads: the tasks and `key=value` pairs it names, what follows
+    `--`, and its flags."""
+
+    tasks: list[tuple[str | None, str]]
+    values: list[tuple[str, str]]
+    passthrough: list[str]
+
+    def flag(self, key: str) -> str | bool:
+        """The value of a flag, or False when it isn't given."""
+        ...
+
+
+class Terminal(Protocol):
+    """What an invocation tells the user: warnings, run output, restored runs, failures and plain text."""
+
+    def warning(self, text: str) -> None:
+        """Show a warning."""
+        ...
+
+    def record(self, record: LogRecord) -> None:
+        """Show one log record of a task."""
+        ...
+
+    def failure(self, name: str, error: ErrorInfo, rerun: str) -> None:
+        """Show a failed task and the command that runs it again."""
+        ...
+
+    def restored(self, label: str, started: float, saved: float) -> None:
+        """Show a run that was restored or was already up to date."""
+        ...
+
+    def not_run(self, chain: str) -> None:
+        """Show a task that couldn't run because something it needs failed."""
+        ...
+
+    def text(self, text: str) -> None:
+        """Write text to the standard output."""
+        ...
+
+
 class Invocation:
-    def __init__(self, args, console):
+    def __init__(self, args: CommandLine, console: Terminal) -> None:
         self.args = args
         self.console = console
         self.cwd = os.getcwd()
@@ -199,7 +243,7 @@ class Invocation:
                     new = spec.locator.name  # alike within one Zestfile: its link path tells them apart
                 self._linked[key] = spec._replace(name=new)
 
-    def nearest_loaded(self):
+    def nearest_loaded(self) -> LoadedZestfile | None:
         """The loaded nearest Zestfile, or None."""
         return self._loaded.get(self.zestfile) if self.zestfile else None
 
@@ -213,7 +257,7 @@ class Invocation:
             return specs[name]
         raise UsageError(_unknown_task(name, specs))
 
-    def specs_for(self, tasks) -> list[TaskSpec]:
+    def specs_for(self, tasks: list[tuple[str | None, str]]) -> list[TaskSpec]:
         return [self._resolve(path, name) for path, name in tasks]
 
     def wanted(self) -> list[tuple[str, TaskSpec]]:
@@ -240,7 +284,7 @@ class Invocation:
         for key, (_, known) in callbacks.tasks.items():
             by_decl.setdefault(id(known), every[key])
 
-        def spec_of(target) -> TaskSpec:
+        def spec_of(target: object) -> TaskSpec:
             if id(target) in by_decl:
                 return by_decl[id(target)]
             raise UsageError(f"`needs({target!r})` doesn't name a task of the Zestfiles in this invocation")
@@ -294,7 +338,7 @@ class Invocation:
         plan.roots = [add(spec, {}) for spec in specs]
         return plan
 
-    def resolve(self, plan: Plan, allow_missing: bool = False):
+    def resolve(self, plan: Plan, allow_missing: bool = False) -> list[values.Resolved]:
         """Convert the command-line values for every run of `plan` (wiki Architecture §1,
         *Lifecycle of an invocation*, step 5). Raises `UsageError`
         before any task runs."""
@@ -319,7 +363,7 @@ class Invocation:
         """The key of a spec in the table `all_specs` returns."""
         return spec.table_key
 
-    def expand_graph(self, evaluate: str = ""):
+    def expand_graph(self, evaluate: str = "") -> tuple[Expander, Graph, list[tuple[str, TaskSpec]]]:
         """Expand the requested tasks into a graph of runs (wiki Architecture §1,
         *Lifecycle of an invocation*, steps 5 and 7).
 
@@ -376,7 +420,7 @@ class Invocation:
         values.warn_conflicts(files.values(), self.console.warning)
         return expander, graph, wanted
 
-    def run_paths(self, graph: Graph, run_ids, reads: bool = True) -> list[RunPaths]:
+    def run_paths(self, graph: Graph, run_ids: Sequence[RunId], reads: bool = True) -> list[RunPaths]:
         """What each of the runs `run_ids` writes and, when `reads`, the `Path` values it receives, as `RunPaths`.
         A source writes nothing, and is left out when it receives no `Path`.
 
@@ -435,7 +479,7 @@ class Invocation:
         if errors:
             raise CheckError(format_errors(errors))
 
-    def _static_errors(self, graph: Graph, run_ids, runs: list[RunPaths]) -> list[CheckError]:
+    def _static_errors(self, graph: Graph, run_ids: Sequence[RunId], runs: list[RunPaths]) -> list[CheckError]:
         """The errors for static sources among `run_ids` that cover a path some run writes, and for writes of
         `runs` that a static source covers. `runs` are the runs `run_ids` give, as `run_paths` returns them.
 
@@ -459,7 +503,9 @@ class Invocation:
         new = [(r, w) for r in runs for w in r.writes]
         errors = []
 
-        def conflicts(label: RunPaths, source: _StaticSource, writes) -> list[CheckError]:
+        def conflicts(
+            label: RunPaths, source: _StaticSource, writes: Sequence[tuple[RunPaths, Write]]
+        ) -> list[CheckError]:
             found = []
             for r, w in writes:
                 pattern = source.covering(w.path, w.kind != ir.WriteKind.CREATES)
@@ -550,7 +596,7 @@ class Invocation:
                 found.extend(p for p in edge.producers if p not in found)
         return set(found)
 
-    def _evaluate_sweep(self, expander, waiting, typed: dict[str, str]) -> bool:
+    def _evaluate_sweep(self, expander: Expander, waiting: Awaiting, typed: dict[str, str]) -> bool:
         """Evaluate the source a task sweeps one of its own parameters over, and give its values to the
         expander. Returns False when the source fails, after reporting it. Without `--keep-going` nothing
         goes on after a failure; with it, a sweep that has no values can't be expanded either, so the
@@ -586,7 +632,7 @@ class Invocation:
         expander.supply(waiting.producer, got)
         return True
 
-    def _run_sources(self, expander, graph: Graph, hooks: _Hooks, todo: set[str], keep_going: bool) -> None:
+    def _run_sources(self, expander: Expander, graph: Graph, hooks: _Hooks, todo: set[str], keep_going: bool) -> None:
         """Evaluate the source runs `todo`, which need nothing but each other, one worker at a time, and keep
         the envelopes of the ones that finish, failed or not, in `_evaluated`."""
         # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
@@ -620,7 +666,7 @@ class Invocation:
             if status != scheduler.RunStatus.DONE:
                 self._unusable.add(run_id)
 
-    def _evaluate_sources(self, expander, graph: Graph, hooks: _Hooks) -> None:
+    def _evaluate_sources(self, expander: Expander, graph: Graph, hooks: _Hooks) -> None:
         """Evaluate every source that needs no task, on local workers, and expand the
         fan-outs that wait for them, until nothing more can be evaluated now.
 
@@ -793,7 +839,7 @@ class Invocation:
         self._show_sources(graph, summary)
         return RunFailed.exit_code if self._failed else 0
 
-    def _show_sources(self, graph: Graph, summary) -> None:
+    def _show_sources(self, graph: Graph, summary: Summary) -> None:
         """Print the result of each source the command line named: one line for each item of a list or tuple,
         else the text of the result."""
         # Kept off the fast path (J45): pickle.
@@ -830,7 +876,7 @@ class Invocation:
         `key=value` pairs, and the arguments after `--` when `passthrough`."""
         directory = self.args.flag("directory")
         parts = ["zest"]
-        if directory:
+        if isinstance(directory, str) and directory:
             parts.append(f"-C {shlex.quote(directory)}")
         parts.append(shlex.quote(typed))
         parts.extend(shlex.quote(g) for g in given)
@@ -848,7 +894,7 @@ class Invocation:
         directory = os.path.relpath(os.path.dirname(spec.locator.zestfile), self.cwd)
         return f"{directory}:{spec.name}"
 
-    def pickled(self, value, encoded) -> bytes | None:
+    def pickled(self, value: object, encoded: Encoded) -> bytes | None:
         """The pickled form of a converted value, made once per invocation for equal values (J16), or None when
         it can't be pickled."""
         # Kept off the fast path (J45): pickle.
@@ -865,7 +911,7 @@ class Invocation:
                 self._pickled[key] = payload
         return payload
 
-    def _payload(self, resolved):
+    def _payload(self, resolved: values.Resolved) -> tuple[tuple[tuple, ...], tuple[bytes, ...]]:
         """The converted values of a resolved run and its pass-through arguments. A value that can't be
         pickled goes as the text it came from, to be converted again where the task runs."""
         # Kept off the fast path (J45): pickle.
@@ -890,7 +936,7 @@ class Invocation:
         args = tuple(pickle.dumps(a) for a in resolved.args)
         return tuple(values), args
 
-    def again_entry(self, name: str, text: str | None, fixed: dict | None, task: str) -> tuple:
+    def again_entry(self, name: str, text: str | None, fixed: Mapping[str, object] | None, task: str) -> tuple:
         """The entry of a value the worker converts again: the text it came from (None for a default or a
         value a link fixed), the directory `zest` ran in and the pickled values the link fixed.
 
@@ -963,7 +1009,7 @@ class Invocation:
 _NOT_RUN_SHOWN = 10  # requested tasks listed as not run after a failure
 
 
-def _label(name: str, own) -> str:
+def _label(name: str, own: Sequence[tuple[str, Encoded]]) -> str:
     """A run as shown in a message: its task and the values it receives."""
     shown = [f"{n}={e.text}" for n, e in own][:4]
     if len(own) > 4:
@@ -971,7 +1017,7 @@ def _label(name: str, own) -> str:
     return f"{name} ({' '.join(shown)})" if shown else name
 
 
-def _run_label(name: str, own) -> str:
+def _run_label(name: str, own: Sequence[tuple[str, Encoded]]) -> str:
     """A run as the restored line names it: its task and every value it receives."""
     given = [f"{n}={e.text}" for n, e in own]
     return f"{name} ({' '.join(given)})" if given else name
@@ -991,7 +1037,7 @@ _REASONS = {
 }
 
 
-def _values_behind(run, template: str | None) -> tuple[tuple[str, str, str], ...]:
+def _values_behind(run: Run, template: str | None) -> tuple[tuple[str, str, str], ...]:
     """The (name, tag, text) of the values that the location `template` gives a run depends on."""
     names = set(locations.values_behind(template, (n for n, _ in run.assignment), run.keyed))
     return tuple((n, e.tag, e.text) for n, e in run.assignment if n in names)
@@ -1028,7 +1074,7 @@ def _pending_run(graph: Graph, runs: list) -> str | None:
     return None
 
 
-def _reason(decision, graph: Graph, specs: dict[str, TaskSpec]) -> str:
+def _reason(decision: decide.Decision, graph: Graph, specs: dict[str, TaskSpec]) -> str:
     code = decision.reason[0]
     if code == "pending":
         name = specs[graph.runs[decision.reason[1]].task].name
@@ -1039,7 +1085,7 @@ def _reason(decision, graph: Graph, specs: dict[str, TaskSpec]) -> str:
 class _Hooks:
     """What the scheduler asks of the invocation: work items, fan-out values and reporting."""
 
-    def __init__(self, inv: Invocation, graph: Graph, typed: dict[str, str]):
+    def __init__(self, inv: Invocation, graph: Graph, typed: dict[str, str]) -> None:
         self.inv = inv
         self.graph = graph
         self.typed = typed  # task key -> the task as typed on the command line
@@ -1116,7 +1162,7 @@ class _Hooks:
         self._prepared[run_id] = (tuple(found), args)
         return self._prepared[run_id]
 
-    def item(self, run_id, results):
+    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> WorkItem:
         # Kept off the fast path (J45): pickle.
         import pickle
 
@@ -1238,7 +1284,7 @@ class _Hooks:
                 'The values aren\'t quoted; use a t-string instead, as in sh(t"tool {value}")'
             )
 
-    def cached(self, run_id, results):
+    def cached(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | Restoration | None:
         """Decide the run just before it would start (wiki Architecture §5). Returns the envelope of a run that is
         up to date, a function that restores the run's outputs and then returns its envelope (None when the entry
         can't be used), or None when the run has to run. `finished` prints the "restored" line."""
@@ -1294,7 +1340,7 @@ class _Hooks:
             self._prep.pop(run_id, None)
             return self._cached_envelope(run_id, entry, name)
 
-        def restoring():
+        def restoring() -> ResultEnvelope | None:
             """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
             the `local=` copies it needs aren't there."""
             assert inv.layout is not None
@@ -1324,7 +1370,7 @@ class _Hooks:
 
         return restoring
 
-    def _cached_envelope(self, run_id: str, entry, name: str):
+    def _cached_envelope(self, run_id: str, entry: Entry, name: str) -> ResultEnvelope:
         """The envelope of a run whose outputs came from the entry `name`, which is up to date or was restored."""
         # Kept off the fast path (J45): zest.exec.
         from zest.exec import protocol
@@ -1341,7 +1387,7 @@ class _Hooks:
             duration=entry.header.duration,
         )
 
-    def known_result(self, run_id, results):
+    def known_result(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | None:
         """The result of a cached run that needs nothing but the sources in `results`, when an entry for its key
         exists, so that a fan-out over it can be expanded before anything runs. None when it isn't known."""
         # Kept off the fast path (J45): zest.exec and zest.state.
@@ -1392,7 +1438,7 @@ class _Hooks:
             and not spec.outputs.modifies
         )
 
-    def finished(self, run_id, envelope) -> None:
+    def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
         """A run finished, by running or by being restored: take what it learned about files, count what it
         stored, and drop the memo of content that its writes may have changed."""
         # Kept off the fast path (J45): zest.exec.
@@ -1417,7 +1463,7 @@ class _Hooks:
                 "while zest was working\nrun zest again"
             )
 
-    def check_added(self, runs) -> str | None:
+    def check_added(self, runs: Sequence[RunId]) -> str | None:
         """The error for runs that expansion added, checked against everything in the graph, or None. Runs
         that fail the check aren't kept in the set of writes and reads."""
         access = self.inv._access
@@ -1434,13 +1480,13 @@ class _Hooks:
             return format_errors(errors)
         return None
 
-    def check_source(self, run_id, envelope) -> str | None:
+    def check_source(self, run_id: RunId, envelope: ResultEnvelope) -> str | None:
         """The error for a source that finished and lists a path another run writes without being ordered
         against it, or None."""
         errors = self.inv._source_errors(run_id, envelope)
         return format_errors(errors) if errors else None
 
-    def fan_out(self, node, results):
+    def fan_out(self, node: Deferred, results: Mapping[RunId, ResultEnvelope]) -> dict[str, list[Encoded]]:
         inv = self.inv
         assert inv.callbacks is not None
         found = {}
@@ -1453,7 +1499,7 @@ class _Hooks:
             found[param] = got
         return found
 
-    def record(self, record) -> None:
+    def record(self, record: LogRecord) -> None:
         """Show a log record. A task's warning about `local=` patterns that match nothing is shown once, however
         many runs of the task give it."""
         # Kept off the fast path (J45): zest.exec and zest.state.
@@ -1468,7 +1514,7 @@ class _Hooks:
                 self._local_warned.add(text)
         self.inv.console.record(record)
 
-    def failed(self, run_id, error) -> None:
+    def failed(self, run_id: RunId, error: ErrorInfo) -> None:
         """Report a failed run: the chain from the first requested task that needs it and the rerun command,
         then the other requested tasks that couldn't run."""
         inv = self.inv
@@ -1611,7 +1657,7 @@ class _Hooks:
         return inv.rerun_command(typed, given, passthrough)
 
 
-def run_id(spec: TaskSpec, resolved) -> str:
+def run_id(spec: TaskSpec, resolved: values.Resolved) -> str:
     """The id of a run: its task and each of its parameter values, framed with the parameter's name. The
     pass-through arguments aren't part of it. A `bind` alias with the same values as its original is the same
     run."""

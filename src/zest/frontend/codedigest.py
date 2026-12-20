@@ -213,7 +213,7 @@ def _const_bytes(const: object) -> bytes:
 
 def task_code(
     layout: Layout | None,
-    fn,
+    fn: types.FunctionType,
     zestfile: str | None = None,
     zestfile_source: bytes | None = None,
     extra: Sequence[str] = (),

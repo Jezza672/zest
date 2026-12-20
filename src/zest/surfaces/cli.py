@@ -5,9 +5,16 @@
 
 import os
 import sys
+from typing import TYPE_CHECKING
 
 from zest._version import __version__
 from zest.core.errors import UsageError
+
+if TYPE_CHECKING:
+    # Imported only for annotations: the fast path imports these modules inside the functions that need them (J43).
+    from zest.session.invocation import Invocation
+    from zest.surfaces.args import Args
+    from zest.surfaces.console import Console
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
@@ -71,7 +78,6 @@ def _run(argv: list[str]) -> int:
         return 0
 
     # Imported here so that `--version` and `--help` don't import the session and the Zestfile frontend (J43).
-    from zest.session import fastpath
     from zest.session.invocation import Invocation
 
     inv = Invocation(args, console)
@@ -82,14 +88,18 @@ def _run(argv: list[str]) -> int:
             inv.start()
         inv.load()
         if not goes_on:
-            return _answer(inv, args, console, reports, fastpath)
+            return _answer(inv, args, console)
         return inv.execute()
     finally:
         inv.finish()
 
 
-def _answer(inv, args, console, reports, fastpath) -> int:
+def _answer(inv: Invocation, args: Args, console: Console) -> int:
     """The fast-path commands: the task list, `--help` for named tasks and `--where`."""
+    # Imported here for the same reason as in `_run`: only the commands that reach this point need them (J43).
+    from zest.session import fastpath
+    from zest.surfaces import reports
+
     if args.flag("plan"):
         rows = inv.plan()
         if rows is not None:

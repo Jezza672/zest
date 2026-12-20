@@ -91,7 +91,7 @@ class Awaiting(Exception):
     the result of a source. `producer` is that run, which is in `Expander.graph` with what it waits for. Once
     its values are given to `Expander.supply`, the same expansion can be asked for again."""
 
-    def __init__(self, producer: RunId, task: str, param: str):
+    def __init__(self, producer: RunId, task: str, param: str) -> None:
         super().__init__(f"{task} sweeps {param} over the result of run {producer}")
         self.producer = producer
         self.task = task
@@ -160,7 +160,7 @@ class Expander:
         specs: Mapping[TaskId, ir.TaskSpec],
         raw: Mapping[str, str],
         ask: Callbacks,
-    ):
+    ) -> None:
         self.specs = specs
         self.raw = raw
         self.ask = ask
@@ -459,7 +459,9 @@ class Expander:
             raise UsageError(f"`each` can't take its values from `{name}`, because it runs more than once")
         return inst.points[0][1]
 
-    def _plan_link(self, spec: ir.TaskSpec, link: ir.Link, vals: Mapping[str, Encoded]):
+    def _plan_link(
+        self, spec: ir.TaskSpec, link: ir.Link, vals: Mapping[str, Encoded]
+    ) -> tuple[TaskId, tuple[ir.Each, ...], dict[str, Encoded], dict[str, list[Encoded]], bool]:
         target = link.target
         if link.choose is not None:
             label = vals[link.choose.param].text
@@ -473,7 +475,15 @@ class Expander:
         waiting = any(e.kind == EachKind.TASK for e in link.each)
         return target, link.each, fixed, known, waiting
 
-    def _expand_link(self, param, target, flow, fixed, each_args, lists) -> _Resolved:
+    def _expand_link(
+        self,
+        param: str | None,
+        target: TaskId,
+        flow: Mapping[str, Encoded],
+        fixed: dict[str, Encoded],
+        each_args: tuple[ir.Each, ...],
+        lists: list[list[Encoded]],
+    ) -> _Resolved:
         producers: list[RunId] = []
         points: list[tuple[Encoded, ...]] = []
         inner: tuple[str, ...] = ()

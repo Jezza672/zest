@@ -43,7 +43,7 @@ class _Extra:
 
     __slots__ = ("decl", "full_path", "locator", "name")
 
-    def __init__(self, target: decl.TaskDecl, locator: str, full_path: str, name: str):
+    def __init__(self, target: decl.TaskDecl, locator: str, full_path: str, name: str) -> None:
         self.decl = target
         self.locator = locator
         self.full_path = full_path
@@ -61,14 +61,14 @@ class _Targets:
       Zestfile declares them, followed by the link: `lint.cfg`, `build.needs[0]`, `flow.impl.fpga`,
       `regress.runs.seed`. A worker follows the same links (`loader.find`)."""
 
-    def __init__(self, loaded: LoadedZestfile):
+    def __init__(self, loaded: LoadedZestfile) -> None:
         self.loaded = loaded
         self.decls: dict[ir.TaskId, decl.TaskDecl] = {_key(loaded, n): t for n, t in loaded.tasks.items()}
         self.by_decl: dict[int, ir.TaskId] = {id(t): _key(loaded, n) for n, t in reversed(loaded.tasks.items())}
         self.extra: dict[ir.TaskId, _Extra] = {}
         self.todo: list[ir.TaskId] = []
 
-    def key(self, target, what: str, here: tuple[str, str], link: str) -> ir.TaskId:
+    def key(self, target: object, what: str, here: tuple[str, str], link: str) -> ir.TaskId:
         """The key of the task a link names. `here` is the locator name and full path of the task whose link
         it is, and `link` the link's own name within it.
 
@@ -297,20 +297,20 @@ def _signature(
     cb: Callbacks,
     targets: _Targets,
     here: tuple[str, str],
-):
+) -> tuple[tuple[ir.ParamSlot, ...], tuple[ir.Link, ...]]:
     directory = loaded.directory
     slots = values.slots(loaded, task)
     found: dict[str, ir.ParamSlot] = {}
     by_name: dict[str, values.Slot] = {}
     links: list[ir.Link] = []
 
-    def encode(value, what: str, name: str) -> Encoded:
+    def encode(value: object, what: str, name: str) -> Encoded:
         try:
             return cb.values.encode(values.absolute(value, directory))
         except NotEncodable as err:
             raise UsageError(f"`{name}=` in {what} isn't a value Zest can use: {err}") from None
 
-    def fixed_value(reached: list[decl.TaskDecl], name: str, value, what: str) -> Encoded:
+    def fixed_value(reached: list[decl.TaskDecl], name: str, value: object, what: str) -> Encoded:
         """The encoding of a value given to a parameter of the tasks a link reaches, as the first of them that
         has the parameter reads it, so a `@parameter` value carries the parameter's tag."""
         for target in reached:

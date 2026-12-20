@@ -9,9 +9,15 @@ import contextlib
 import io
 import os
 import sys
+from typing import TYPE_CHECKING
 
 from zest.core.errors import UsageError
 from zest.surfaces import args as argmod
+
+if TYPE_CHECKING:
+    # Flag completion doesn't import the session (J43), so these imports are for annotations only.
+    from zest.frontend.values import Completable
+    from zest.session.invocation import Invocation
 
 
 def run(words: list[str]) -> int:
@@ -76,12 +82,12 @@ class _Named:
 
     __slots__ = ("completable", "name")
 
-    def __init__(self, name, completable):
+    def __init__(self, name: str, completable: list[Completable]) -> None:
         self.name = name
         self.completable = completable
 
 
-def _load(before: list[str], cwd: str):
+def _load(before: list[str], cwd: str) -> Invocation | None:
     """An invocation with the Zestfiles for `before` loaded, or None when there is no Zestfile."""
     # Flag completion needs no project, so it returns before the session is imported (J43).
     from zest.session.invocation import Invocation
@@ -93,7 +99,7 @@ def _load(before: list[str], cwd: str):
     directory = args.flag("directory")
     if isinstance(directory, str):
         os.chdir(os.path.join(cwd, directory))
-    inv = Invocation(args, None)
+    inv = Invocation(args, None)  # ty: ignore[invalid-argument-type]
     try:
         inv.locate()
     except UsageError:
@@ -103,7 +109,7 @@ def _load(before: list[str], cwd: str):
     return inv
 
 
-def _named(inv) -> list[_Named]:
+def _named(inv: Invocation) -> list[_Named]:
     """The tasks already named on the command line and everything they depend on, with their settable
     parameters."""
     # Imported here so that flag completion doesn't load the Zestfile frontend (J43).

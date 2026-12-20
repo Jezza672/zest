@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import time
+from collections.abc import Callable, Iterable
 
 
 def start_in_group() -> dict:
@@ -35,7 +36,7 @@ def is_alive(pid: int) -> bool:
     return True
 
 
-def wait_stopped(pids, timeout: float) -> list[int]:
+def wait_stopped(pids: Iterable[int], timeout: float) -> list[int]:
     """Wait until none of `pids` is alive or `timeout` passes. Returns the ones still alive."""
     deadline = time.monotonic() + timeout
     alive = [p for p in pids if is_alive(p)]
@@ -55,7 +56,9 @@ def _signal(pid: int, sig: int, group: bool) -> None:
         pass
 
 
-def stop_tree(pid: int, descendants, grace: float = 3.0, proc: subprocess.Popen | None = None) -> None:
+def stop_tree(
+    pid: int, descendants: Callable[[int], Iterable[int]], grace: float = 3.0, proc: subprocess.Popen | None = None
+) -> None:
     """Stop `pid`, the process group it leads and every descendant `descendants(pid)` finds.
 
     Sends SIGTERM, waits `grace` seconds, then SIGKILL. When `proc` is the Popen object of `pid`, it is the

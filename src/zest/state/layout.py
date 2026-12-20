@@ -19,7 +19,7 @@ class Layout:
 
     __slots__ = ("root", "zest")
 
-    def __init__(self, root: str):
+    def __init__(self, root: str) -> None:
         self.root = root
         self.zest = os.path.join(root, ".zest")
 

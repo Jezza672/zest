@@ -4,11 +4,13 @@ import importlib
 import os
 import re
 import sys
+from types import ModuleType
 
 from zest.core import ir
 from zest.core.errors import UsageError
 from zest.frontend import globbing, importhook, types
 from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, ParameterDecl, TaskDecl
+from zest.frontend.importhook import ZestfileSource
 
 
 class LoadedZestfile:
@@ -18,7 +20,16 @@ class LoadedZestfile:
 
     __slots__ = ("bound", "digest", "directory", "module", "module_name", "parameters", "path", "source", "tasks")
 
-    def __init__(self, path, module, digest, source, tasks, parameters=None, bound_names=None):
+    def __init__(
+        self,
+        path: str,
+        module: ModuleType,
+        digest: str,
+        source: bytes,
+        tasks: dict[str, TaskDecl],
+        parameters: dict[str, ParameterDecl] | None = None,
+        bound_names: dict[str, TaskDecl] | None = None,
+    ) -> None:
         self.bound: dict[str, TaskDecl] = bound_names or {}
         self.path = path
         self.directory = os.path.dirname(path)
@@ -30,7 +41,7 @@ class LoadedZestfile:
         self.tasks = tasks
 
 
-def collect(module) -> dict[str, TaskDecl]:
+def collect(module: ModuleType) -> dict[str, TaskDecl]:
     """The tasks of a module: public names bound to task objects it owns."""
     tasks = {}
     for name, value in list(vars(module).items()):
@@ -41,7 +52,7 @@ def collect(module) -> dict[str, TaskDecl]:
     return tasks
 
 
-def bound(module) -> dict[str, TaskDecl]:
+def bound(module: ModuleType) -> dict[str, TaskDecl]:
     """The tasks and sources a module's Zestfile owns that are bound to a name at its top level, with names
     that start with `_` included."""
     found: dict[str, TaskDecl] = {}
@@ -51,7 +62,7 @@ def bound(module) -> dict[str, TaskDecl]:
     return found
 
 
-def output_locations(module) -> tuple[str, ...]:
+def output_locations(module: ModuleType | None) -> tuple[str, ...]:
     """The directories `**` in a static source doesn't enter, as `globbing.output_locations` gives them, for
     the source of the Zestfile `module`: the output directory next to it and the directory of each `Out`
     template of the tasks it owns. They come from the Zestfile's declarations alone, so they are the same
@@ -66,7 +77,8 @@ def output_locations(module) -> tuple[str, ...]:
         except Exception:  # noqa: BLE001, S112 -- lowering reports a task whose signature is wrong
             continue
         templates.update(i.template for i in infos if i.role == ir.Role.OUT and i.template is not None)
-    return globbing.output_locations(os.path.dirname(module.__file__), sorted(templates))
+    # An executed Zestfile module always has `__file__` (set by `importhook.Loader`).
+    return globbing.output_locations(os.path.dirname(module.__file__), sorted(templates))  # ty: ignore[no-matching-overload]
 
 
 def owner_locations(owner: str | None) -> tuple[str, ...]:
@@ -136,7 +148,7 @@ def _follow(found: object, part: str) -> object:
     return None
 
 
-def collect_parameters(module) -> dict[str, ParameterDecl]:
+def collect_parameters(module: ModuleType) -> dict[str, ParameterDecl]:
     """The `@parameter` definitions a module owns, by the name of their function."""
     found = {}
     for value in list(vars(module).values()):
@@ -162,7 +174,7 @@ def load_snapshot(root: str, zestfile: str, digest: str, source: bytes) -> Loade
     return _execute(root, os.path.abspath(zestfile), found)
 
 
-def _execute(root: str, zestfile: str, found) -> LoadedZestfile:
+def _execute(root: str, zestfile: str, found: ZestfileSource) -> LoadedZestfile:
     try:
         module = importhook.import_zestfile(zestfile)
     except UsageError:
