@@ -29,7 +29,11 @@ class Phase(StrEnum):
 
 
 class LocationState(StrEnum):
-    """How an output location stands against the entry for the run's key (the values `state.facts` reports)."""
+    """How an output location stands against the entry for the run's key (the values `state.facts` reports).
+
+    `state.facts.LocationState` has the same members. Each is declared where it is used because `core` and `state`
+    don't depend on each other (wiki Architecture §1, Layers); the values are the strings that cross between them.
+    """
 
     HOLDS = "holds"
     BEING_WRITTEN = "being-written"
@@ -46,24 +50,24 @@ class Facts(NamedTuple):
     rerun: bool = False
     force: bool = False
     downstream_of_interactive: bool = False
-    pending: str | None = (
-        None  # the id of a run that hasn't finished and that the run's cache key depends on; None when every input is known
-    )
-    key: bytes | None = None  # the cache key; None when it hasn't been computed
-    entry: object | None = (
-        None  # something other than None when an entry for the key exists, was read and belongs to this task and these values
-    )
-    locations: tuple[
-        str, ...
-    ] = ()  # the `LocationState` value of each output location against that entry, read from the location's manifest alone when planning and checked file by file when executing; a location that is being written never holds it
-    modifies: object | None = None  # something other than None for a run that declares `@modifies` outputs
+    pending: str | None = None
+    """The id of a run that hasn't finished and that the run's cache key depends on; None when every input is known."""
+    key: bytes | None = None
+    """The cache key; None when it hasn't been computed."""
+    entry: object | None = None
+    """Something other than None when an entry for the key exists, was read and belongs to this task and these values."""
+    locations: tuple[str, ...] = ()
+    """The `LocationState` value of each output location against that entry, read from the location's manifest alone when planning and checked file by file when executing; a location that is being written never holds it."""
+    modifies: object | None = None
+    """Something other than None for a run that declares `@modifies` outputs."""
 
 
 class Decision(NamedTuple):
     """The outcome for a run and the reason for it."""
 
     outcome: Outcome
-    reason: tuple  # a code and plain data, for example ("always",) or ("pending", run_id)
+    reason: tuple
+    """A code and plain data, for example ("always",) or ("pending", run_id)."""
 
 
 def decide(facts: Facts) -> Decision:

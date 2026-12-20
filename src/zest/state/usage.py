@@ -20,7 +20,8 @@ class Used(NamedTuple):
 class UsageRecord(NamedTuple):
     invocation: str
     used: tuple[Used, ...]
-    stored: tuple[tuple[str, int], ...]  # entry and its size, for each entry the invocation stored
+    stored: tuple[tuple[str, int], ...]
+    """Entry and its size, for each entry the invocation stored."""
 
 
 def write(layout: Layout, invocation: str, used: Sequence[Used], stored: Sequence[tuple[str, int]]) -> str:

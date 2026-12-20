@@ -30,4 +30,5 @@ class RunFailed(ZestError):
 class Error(NamedTuple):
     """What a callback returns when it can't give a value."""
 
-    message: str  # for the user
+    message: str
+    """For the user."""

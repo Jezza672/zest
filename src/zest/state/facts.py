@@ -13,7 +13,11 @@ from zest.state.layout import Layout
 
 
 class LocationState(StrEnum):
-    """The state of an output location, relative to an entry."""
+    """The state of an output location, relative to an entry.
+
+    `core.decide.LocationState` has the same members. Each is declared where it is used because `core` and `state`
+    don't depend on each other (wiki Architecture §1, Layers); the values are the strings that cross between them.
+    """
 
     HOLDS = "holds"  # the manifest names the entry and every file is as the manifest lists it
     BEING_WRITTEN = "being-written"  # a writer replaced the manifest and hasn't finished

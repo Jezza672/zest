@@ -18,7 +18,10 @@ from zest.state.layout import Layout
 
 
 class LogKind(bytes, Enum):
-    """The one-byte tag of a log record, as written to the log file."""
+    """The one-byte tag of a log record, as written to the log file.
+
+    The members are bytes because `struct` packs the tag as one byte.
+    """
 
     STDOUT = b"o"
     STDERR = b"e"

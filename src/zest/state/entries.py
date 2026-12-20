@@ -41,6 +41,15 @@ class FileKind(StrEnum):
     DIR = "dir"
 
 
+class Storage(StrEnum):
+    """Where an entry keeps a file's content: not at all (`@cached(local=...)`), in a separate large file, or
+    inline in the entry's data section. The words are written into the entry."""
+
+    LOCAL = "x"
+    LARGE = "l"
+    INLINE = "i"
+
+
 Values = tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...]
 """For each output location, the (name, tag, text) triples behind its hash."""
 
@@ -73,9 +82,12 @@ class OutFile(NamedTuple):
     digest: bytes | None = None
     fingerprint: bytes | None = None
     source: str = ""
-    target: str = ""  # what a link holds
-    seen: tuple | None = None  # the `StatKey` the file had when it was hashed
-    local: bool = False  # kept in the output location only: its digest is stored, not its content
+    target: str = ""
+    """What a link holds."""
+    seen: tuple | None = None
+    """The `StatKey` the file had when it was hashed."""
+    local: bool = False
+    """Kept in the output location only: its digest is stored, not its content."""
 
 
 class OutLocation(NamedTuple):
@@ -127,9 +139,12 @@ class StoredFile(NamedTuple):
     digest: bytes | None
     fingerprint: bytes | None
     target: str
-    inline: tuple[int, int] | None  # offset and length in the entry's data
-    large: int | None  # number of the file in `large/`
-    local: bool = False  # kept in the output location only; `digest` says what it has to hold
+    inline: tuple[int, int] | None
+    """Offset and length in the entry's data."""
+    large: int | None
+    """Number of the file in `large/`."""
+    local: bool = False
+    """Kept in the output location only; `digest` says what it has to hold."""
 
 
 class SourceChanged(OSError):
@@ -188,15 +203,15 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
             where: list | None = None
             if f.kind == FileKind.FILE and f.local:
                 _check_seen(f, os.stat(f.source))
-                where = ["x"]
+                where = [Storage.LOCAL]
             elif f.kind == FileKind.FILE and f.size >= LARGE:
-                where = ["l", len(larges)]
+                where = [Storage.LARGE, len(larges)]
                 larges.append(f.source)
             elif f.kind == FileKind.FILE:
                 with open(f.source, "rb") as src:
                     _check_seen(f, os.fstat(src.fileno()))
                     data = src.read()
-                where = ["i", len(inline), len(data)]
+                where = [Storage.INLINE, len(inline), len(data)]
                 inline += data
             files.append([f.rel, f.kind, f.mode, f.size, _hex(f.digest), _hex(f.fingerprint), f.target, where])
         out_index.append({"path": location.path, "files": files})
@@ -360,21 +375,23 @@ def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entr
             meta = json.loads(f.read(sections["meta"][1]))
             f.seek(base + sections["data"][0])
             data = f.read(sections["data"][1]) if with_data else b""
+        outputs = []
+        for loc in meta["outputs"]:
+            files = []
+            for rel, kind, mode, size, digest, fp, target, where in loc["files"]:
+                inline = (where[1], where[2]) if where and where[0] == Storage.INLINE else None
+                large = where[1] if where and where[0] == Storage.LARGE else None
+                local = bool(where) and where[0] == Storage.LOCAL
+                files.append(
+                    StoredFile(
+                        rel, FileKind(kind), mode, size, _unhex(digest), _unhex(fp), target, inline, large, local
+                    )
+                )
+            outputs.append((loc["path"], tuple(files)))
+        components = {n: bytes.fromhex(v) for n, v in meta["components"].items()}
+        return Entry(header, value, tuple(meta["paths"]), components, tuple(outputs), path, data)
     except OSError, ValueError, KeyError, TypeError:
         return None
-    outputs = []
-    for loc in meta["outputs"]:
-        files = []
-        for rel, kind, mode, size, digest, fp, target, where in loc["files"]:
-            inline = (where[1], where[2]) if where and where[0] == "i" else None
-            large = where[1] if where and where[0] == "l" else None
-            local = bool(where) and where[0] == "x"
-            files.append(
-                StoredFile(rel, FileKind(kind), mode, size, _unhex(digest), _unhex(fp), target, inline, large, local)
-            )
-        outputs.append((loc["path"], tuple(files)))
-    components = {n: bytes.fromhex(v) for n, v in meta["components"].items()}
-    return Entry(header, value, tuple(meta["paths"]), components, tuple(outputs), path, data)
 
 
 def is_local(rel: str, patterns: Sequence[str]) -> bool:

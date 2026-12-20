@@ -58,7 +58,8 @@ class Snapshot(NamedTuple):
 class TaskRef(NamedTuple):
     full_path: str
     locator: Locator
-    snapshots: tuple  # of Snapshot, the Zestfile and anything it includes
+    snapshots: tuple
+    """Of Snapshot, the Zestfile and anything it includes."""
 
 
 class WorkItem(NamedTuple):
@@ -84,7 +85,8 @@ class WorkItem(NamedTuple):
     invocation: str
     run: str
     task: TaskRef
-    log: str  # absolute path of the run's live log
+    log: str
+    """Absolute path of the run's live log."""
     interactive: bool = False
     values: tuple = ()
     args: tuple = ()
@@ -114,9 +116,11 @@ class WorkItem(NamedTuple):
 class ErrorInfo(NamedTuple):
     type: str
     message: str
-    traceback: str  # empty when only the message is to be shown
+    traceback: str
+    """Empty when only the message is to be shown."""
     task_failed: bool
-    notes: tuple[str, ...] = ()  # lines shown after the failure, such as where a `Scratch` directory was kept
+    notes: tuple[str, ...] = ()
+    """Lines shown after the failure, such as where a `Scratch` directory was kept."""
 
 
 class ResultEnvelope(NamedTuple):
@@ -127,7 +131,8 @@ class ResultEnvelope(NamedTuple):
 
     run: str
     status: Status
-    value: bytes | None = None  # the pickled return value
+    value: bytes | None = None
+    """The pickled return value."""
     result_digest: bytes | None = None
     paths: tuple = ()
     outputs: dict | None = None

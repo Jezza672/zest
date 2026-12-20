@@ -77,10 +77,14 @@ def task_id(full_path: str) -> TaskId:
 class Locator(NamedTuple):
     """How a worker finds a task again."""
 
-    zestfile: str  # the path of the Zestfile the worker loads
-    module: str  # that Zestfile's module
-    name: str  # the object's name (see `frontend.loader.find`)
-    directory: str = ""  # the directory the code runs in; the Zestfile's own when empty
+    zestfile: str
+    """The path of the Zestfile the worker loads."""
+    module: str
+    """That Zestfile's module."""
+    name: str
+    """The object's name (see `frontend.loader.find`)."""
+    directory: str = ""
+    """The directory the code runs in; the Zestfile's own when empty."""
 
 
 class Each(NamedTuple):
@@ -88,17 +92,22 @@ class Each(NamedTuple):
 
     param: str
     kind: EachKind = EachKind.LIST
-    values: tuple = ()  # `Encoded` values, for EachKind.LIST
-    target: str | None = None  # a task key, for EachKind.TASK
-    callback: str | None = None  # names a function, for EachKind.CALLBACK
-    args: tuple[str, ...] = ()  # the parameters the callback takes
+    values: tuple[Encoded, ...] = ()
+    """`Encoded` values, for EachKind.LIST."""
+    target: str | None = None
+    """A task key, for EachKind.TASK."""
+    callback: str | None = None
+    """Names a function, for EachKind.CALLBACK."""
+    args: tuple[str, ...] = ()
+    """The parameters the callback takes."""
 
 
 class Choose(NamedTuple):
     """A dependency picked by the value of the parameter `param`."""
 
     param: str
-    branches: tuple = ()  # (choice, task key) pairs
+    branches: tuple[tuple[str, str], ...] = ()
+    """(choice, task key) pairs."""
     default: Encoded | None = None
 
 
@@ -107,31 +116,45 @@ class ParamSlot(NamedTuple):
 
     name: str
     role: Role = Role.VALUE
-    type_ref: str = ""  # names the parameter's converter
-    default: Encoded | None = None  # the encoded default; None when the parameter is required
-    keyed: bool = True  # False for `Unkeyed`
-    settable: bool = True  # whether a command-line value can reach the parameter
-    sweep: Each | None = None  # the `Each` that a parameter declared as `seed: int = each(...)` sweeps by default
-    shared: bool = False  # True when a `@parameter` of the Zestfile defines it
-    fixed: bool = False  # True when `bind` gave it its value
+    type_ref: str = ""
+    """Names the parameter's converter."""
+    default: Encoded | None = None
+    """The encoded default; None when the parameter is required."""
+    keyed: bool = True
+    """False for `Unkeyed`."""
+    settable: bool = True
+    """Whether a command-line value can reach the parameter."""
+    sweep: Each | None = None
+    """The `Each` that a parameter declared as `seed: int = each(...)` sweeps by default."""
+    shared: bool = False
+    """True when a `@parameter` of the Zestfile defines it."""
+    fixed: bool = False
+    """True when `bind` gave it its value."""
 
 
 class Link(NamedTuple):
     """A dependency."""
 
-    param: str | None = None  # the parameter that receives the result; None for the decorator form
-    target: str | None = None  # a task key; None when `choose` picks it
-    fixed: tuple = ()  # (name, Encoded) pairs
-    each: tuple[Each, ...] = ()  # one per swept parameter
+    param: str | None = None
+    """The parameter that receives the result; None for the decorator form."""
+    target: str | None = None
+    """A task key; None when `choose` picks it."""
+    fixed: tuple[tuple[str, Encoded], ...] = ()
+    """(name, Encoded) pairs."""
+    each: tuple[Each, ...] = ()
+    """One per swept parameter."""
     choose: Choose | None = None
 
 
 class Outputs(NamedTuple):
     """What a task declares it writes."""
 
-    template: str | None = None  # the text of its `Out` template; None for the default directory
-    creates: tuple[str, ...] = ()  # path templates, relative to the Zestfile
-    modifies: tuple[str, ...] = ()  # patterns, relative to the Zestfile
+    template: str | None = None
+    """The text of its `Out` template; None for the default directory."""
+    creates: tuple[str, ...] = ()
+    """Path templates, relative to the Zestfile."""
+    modifies: tuple[str, ...] = ()
+    """Patterns, relative to the Zestfile."""
     local: tuple[str, ...] = ()
     fingerprint: str | None = None
 
@@ -139,16 +162,19 @@ class Outputs(NamedTuple):
 class Write(NamedTuple):
     """A place a run writes."""
 
-    path: str  # absolute
+    path: str
+    """Absolute."""
     kind: WriteKind = WriteKind.OUT
-    hashed: bool = False  # the path comes from a hash of the run's keyed values (the default directory, or `{hash}`)
+    hashed: bool = False
+    """The path comes from a hash of the run's keyed values (the default directory, or `{hash}`)."""
 
 
 class TaskSpec(NamedTuple):
     """A task as plain data."""
 
     id: TaskId
-    full_path: str  # the absolute Zestfile path, a colon and the task's name (wiki Architecture §2)
+    full_path: str
+    """The absolute Zestfile path, a colon and the task's name (wiki Architecture §2)."""
     locator: Locator
     kind: Kind
     flags: Flag
@@ -157,13 +183,15 @@ class TaskSpec(NamedTuple):
     params: tuple[ParamSlot, ...] = ()
     links: tuple[Link, ...] = ()
     outputs: Outputs = Outputs()
-    uses: tuple = ()
-    runs_on: tuple = ()
+    uses: tuple[str, ...] = ()
+    runs_on: tuple[str, ...] = ()
     version: str | None = None
-    marks: tuple = ()
+    marks: tuple[str, ...] = ()
     code_digest: str | None = None
-    key: str = ""  # the spec's key in the table of an invocation; empty when that is the `id`
-    named: bool = True  # False for a task or source that can't be run or listed by name: one bound to a name starting with `_`, or to no name
+    key: str = ""
+    """The spec's key in the table of an invocation; empty when that is the `id`."""
+    named: bool = True
+    """False for a task or source that can't be run or listed by name: one bound to a name starting with `_`, or to no name."""
 
     @property
     def table_key(self) -> TaskId:

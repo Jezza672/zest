@@ -8,6 +8,7 @@ unchanged files aren't read again. The facts then go to `core.decide`, which mak
 import json
 import os
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import TYPE_CHECKING, NamedTuple
 
 from zest.core import decide, ir, keys
@@ -21,12 +22,20 @@ if TYPE_CHECKING:
     from zest.session.invocation import Invocation
 
 
+class ContentKind(StrEnum):
+    """What a `Path` given to a run turned out to be. The words are hashed into content components."""
+
+    MISSING = "missing"
+    FILE = "file"
+    DIR = "dir"
+
+
 class Content(NamedTuple):
     """What a `Path` stands for as an input: a file's digest, a directory's listing digest and the digest of
     each file in it, or nothing when it doesn't exist. `watch` is what the job checks after the run: the stat
     of a file, or the listing of a directory with each file's stat."""
 
-    kind: str
+    kind: ContentKind
     digest: bytes
     files: tuple[tuple[str, bytes], ...]
     watch: tuple | None
@@ -132,14 +141,16 @@ class Planner:
         try:
             info = os.stat(path)
         except OSError:
-            return Content("missing", b"", (), (path, None))
+            return Content(ContentKind.MISSING, b"", (), (path, None))
         if not os.path.isdir(path):
             digest = self.index.digest(path, info)
-            return Content("file", digest, (), (path, hashing.stat_key(info)))
+            return Content(ContentKind.FILE, digest, (), (path, hashing.stat_key(info)))
         listing = hashing.walk_tree(path, {*skip, self.inv.layout.zest if self.inv.layout else ""})
         per_file = {f.rel: self.index.digest(f.path, f.stat) for f in listing}
         digest = hashing.tree_digest(listing, lambda f: per_file[f.rel])
-        return Content("dir", digest, tuple(per_file.items()), (path, tuple((f.rel, f.stat) for f in listing)))
+        return Content(
+            ContentKind.DIR, digest, tuple(per_file.items()), (path, tuple((f.rel, f.stat) for f in listing))
+        )
 
     # keys ------------------------------------------------------------------------------------------------
 
@@ -208,7 +219,7 @@ class Planner:
                 digests.append(hashing.frame(path.encode("utf-8", "surrogateescape"), c.kind.encode(), c.digest))
                 shown.append([path, c.kind, c.digest.hex(), [[rel, d.hex()] for rel, d in c.files]])
                 if c.watch is not None:
-                    (watch_dirs if c.kind == "dir" else watch_files).append(c.watch)
+                    (watch_dirs if c.kind == ContentKind.DIR else watch_files).append(c.watch)
             digest = keys.combine(digests)
             comps[f"content:{label}"] = digest
             listings[digest.hex()] = json.dumps(shown).encode()

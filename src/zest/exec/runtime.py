@@ -221,24 +221,23 @@ class Runtime:
                         fp = hashing.digest_bytes(_fingerprint_bytes(fingerprint(Path(path))))
                         self.index.record(path, seen, raw, fp)
                     paths.append(path)
-                kind = info.kind
                 files.append(
                     entries.OutFile(
                         rel,
-                        kind,
+                        info.kind,
                         info.mode,
                         info.size,
                         digest,
                         fp,
-                        path if kind == entries.FileKind.FILE else "",
+                        path if info.kind == entries.FileKind.FILE else "",
                         info.target,
                         seen,
-                        kind == entries.FileKind.FILE and bool(rel) and entries.is_local(rel, kept),
+                        info.kind == entries.FileKind.FILE and bool(rel) and entries.is_local(rel, kept),
                     )
                 )
                 h.append(
                     hashing.frame(
-                        str(number).encode(), rel.encode(), kind.encode(), fp or digest or info.target.encode()
+                        str(number).encode(), rel.encode(), info.kind.encode(), fp or digest or info.target.encode()
                     )
                 )
             locations.append(entries.OutLocation(location, tuple(files)))

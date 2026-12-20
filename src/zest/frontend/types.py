@@ -372,8 +372,10 @@ class Parameter(NamedTuple):
 
     name: str
     kind: ParameterKind
-    hint: Any  # the annotation, MISSING when there is none
-    default: Any  # MISSING when there is none
+    hint: Any
+    """The annotation, MISSING when there is none."""
+    default: Any
+    """MISSING when there is none."""
 
 
 def read_parameters(fn: types.FunctionType) -> list[Parameter]:
@@ -427,10 +429,12 @@ class Info(NamedTuple):
     name: str
     role: ir.Role
     converter: Converter
-    default: Any  # MISSING when there is none
+    default: Any
+    """MISSING when there is none."""
     keyed: bool
     kind: ParameterKind
-    template: str | None = None  # the text of an `Out` template
+    template: str | None = None
+    """The text of an `Out` template."""
 
 
 def classify(fn: types.FunctionType) -> list[Info]:

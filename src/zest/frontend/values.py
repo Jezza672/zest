@@ -131,13 +131,13 @@ class Slot(NamedTuple):
     name: str
     role: ir.Role
     converter: Converter
-    shared: Definition | None  # the `@parameter` that defines it
+    shared: Definition | None
+    """The `@parameter` that defines it."""
     default: Any
     keyed: bool
     template: str | None
-    fixed: (
-        Origin | None
-    )  # Origin.BOUND when `bind` gave the value, Origin.LINKED when the `needs` link that reaches the task did
+    fixed: Origin | None
+    """Origin.BOUND when `bind` gave the value, Origin.LINKED when the `needs` link that reaches the task did."""
     settable: bool
 
 
@@ -276,7 +276,8 @@ class Request(NamedTuple):
     spec: ir.TaskSpec
     loaded: LoadedZestfile
     decl: TaskDecl
-    fixed: Mapping[str, Any] | None = None  # the values the `needs` link that reaches the task fixes
+    fixed: Mapping[str, Any] | None = None
+    """The values the `needs` link that reaches the task fixes."""
 
 
 class Value(NamedTuple):
@@ -301,7 +302,8 @@ class Resolved(NamedTuple):
 
     request: Request
     values: tuple[Value, ...]
-    args: tuple[Any, ...]  # the converted arguments after `--`
+    args: tuple[Any, ...]
+    """The converted arguments after `--`."""
     arg_texts: tuple[str, ...]
     slots: tuple[Slot, ...]
 
@@ -329,10 +331,12 @@ class Resolved(NamedTuple):
 class _Raw(NamedTuple):
     """One `key=value` pair of the command line."""
 
-    prefix: str | None  # the task the value is for, when the key has a `task.` prefix
+    prefix: str | None
+    """The task the value is for, when the key has a `task.` prefix."""
     name: str
     text: str
-    given: str  # the key as it was written
+    given: str
+    """The key as it was written."""
 
 
 def _split(values: Sequence[tuple[str, str]]) -> list[_Raw]:

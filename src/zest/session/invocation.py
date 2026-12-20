@@ -56,8 +56,10 @@ class Plan:
 class _StaticSource(NamedTuple):
     """What a static source lists, for the check against writes."""
 
-    covering: Callable[[str, bool], str | None]  # `covering(path, directory)`, see `globbing.coverage`
-    base: str  # the directory its patterns start from
+    covering: Callable[[str, bool], str | None]
+    """`covering(path, directory)`, see `globbing.coverage`."""
+    base: str
+    """The directory its patterns start from."""
 
 
 class Invocation:

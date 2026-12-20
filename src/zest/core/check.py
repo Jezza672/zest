@@ -26,15 +26,18 @@ class RunPaths(NamedTuple):
     """What a run writes and reads, as plain data."""
 
     run: RunId
-    label: str  # names the run in messages: its name and values
-    name: str  # the task's name
-    task: TaskId  # the task's key
+    label: str
+    """Names the run in messages: its name and values."""
+    name: str
+    """The task's name."""
+    task: TaskId
+    """The task's key."""
     writes: tuple[Write, ...] = ()
-    reads: tuple[str, ...] = ()  # absolute paths
+    reads: tuple[str, ...] = ()
+    """Absolute paths."""
     kind: Reader = Reader.TASK
-    values: tuple[
-        tuple[str, bytes], ...
-    ] = ()  # the keyed values behind the run's parameters; they tell a hash clash from two runs that differ only in `Unkeyed` values
+    values: tuple[tuple[str, bytes], ...] = ()
+    """The keyed values behind the run's parameters; they tell a hash clash from two runs that differ only in `Unkeyed` values."""
 
 
 def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
@@ -50,6 +53,7 @@ def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
             targets = [t for _, t in link.choose.branches] if link.choose else [link.target]
             names = [name for name, _ in link.fixed] + [e.param for e in link.each]
             for target in targets:
+                assert target is not None, "a link has a target or a choice"
                 taken = {s.name for s in specs[target].params if s.role == Role.VALUE}
                 for name in names:
                     if name not in taken:

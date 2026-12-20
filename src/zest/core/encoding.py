@@ -20,10 +20,12 @@ from zest.core.errors import UsageError
 class Encoded(NamedTuple):
     """A value as plain data."""
 
-    tag: str  # `"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`, `"tuple"`, `"dict"`, `"set"`,
-    # `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`
-    data: bytes  # the canonical bytes, tag included, so equal bytes mean equal values
-    text: str  # the display form that templates, `--help`, `--where` and rerun commands show
+    tag: str
+    """`"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`, `"tuple"`, `"dict"`, `"set"`, `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`."""
+    data: bytes
+    """The canonical bytes, tag included, so equal bytes mean equal values."""
+    text: str
+    """The display form that templates, `--help`, `--where` and rerun commands show."""
 
 
 class NotEncodable(UsageError):

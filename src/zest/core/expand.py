@@ -28,28 +28,31 @@ class Run(NamedTuple):
     """A task with one parameter assignment."""
 
     id: RunId
-    task: TaskId  # the key of the task's spec
-    assignment: tuple[
-        tuple[str, Encoded], ...
-    ]  # `own` plus the values of the dependencies' parameters that code in the dependencies doesn't fix
-    own: tuple[
-        tuple[str, Encoded], ...
-    ]  # the values the task receives, `Unkeyed` ones included, in the order of its parameters
-    location_hash: str  # covers the keyed part of `assignment`
-    keyed: tuple[str, ...] = ()  # names the parameters that count towards `location_hash`
+    task: TaskId
+    """The key of the task's spec."""
+    assignment: tuple[tuple[str, Encoded], ...]
+    """`own` plus the values of the dependencies' parameters that code in the dependencies doesn't fix."""
+    own: tuple[tuple[str, Encoded], ...]
+    """The values the task receives, `Unkeyed` ones included, in the order of its parameters."""
+    location_hash: str
+    """Covers the keyed part of `assignment`."""
+    keyed: tuple[str, ...] = ()
+    """Names the parameters that count towards `location_hash`."""
 
 
 class Edge(NamedTuple):
     """The result of `producers` goes to a parameter of the consumer."""
 
     consumer: RunId
-    param: str | None  # the consumer's parameter; None for the decorator form
+    param: str | None
+    """The consumer's parameter; None for the decorator form."""
     producers: tuple[RunId, ...]
-    swept: tuple[
-        str, ...
-    ]  # the parameters the producers differ in: empty for a single result, the fields of the keys of a mapping otherwise
-    points: tuple[tuple[Encoded, ...], ...]  # `points[i]` holds the values of `swept` for `producers[i]`
-    node: DeferredId | None  # the deferred node that will fill in the producers
+    swept: tuple[str, ...]
+    """The parameters the producers differ in: empty for a single result, the fields of the keys of a mapping otherwise."""
+    points: tuple[tuple[Encoded, ...], ...]
+    """`points[i]` holds the values of `swept` for `producers[i]`."""
+    node: DeferredId | None
+    """The deferred node that will fill in the producers."""
 
 
 class Deferred(NamedTuple):
@@ -58,24 +61,28 @@ class Deferred(NamedTuple):
     id: DeferredId
     consumer: RunId
     param: str | None
-    task: TaskId  # the task that fans out
-    awaiting: tuple[
-        tuple[str, RunId], ...
-    ]  # (swept parameter, producer run): the values of that parameter are the producer's result
+    task: TaskId
+    """The task that fans out."""
+    awaiting: tuple[tuple[str, RunId], ...]
+    """(swept parameter, producer run): the values of that parameter are the producer's result."""
 
 
 class GraphDelta(NamedTuple):
     """What a deferred node added."""
 
-    runs: tuple[Run, ...]  # the new runs
-    edge: Edge  # the edge that replaces the node's placeholder
+    runs: tuple[Run, ...]
+    """The new runs."""
+    edge: Edge
+    """The edge that replaces the node's placeholder."""
 
 
 class Instance(NamedTuple):
     """The runs one request of a task makes."""
 
-    swept: tuple[str, ...]  # the swept parameter names
-    points: list[tuple[tuple[Encoded, ...], RunId]]  # (values, run id) pairs
+    swept: tuple[str, ...]
+    """The swept parameter names."""
+    points: list[tuple[tuple[Encoded, ...], RunId]]
+    """(values, run id) pairs."""
 
 
 class Awaiting(Exception):
@@ -249,7 +256,10 @@ class Expander:
                 else:
                     assert link.target is not None, "a link has a target or a choice"
                     todo.append(link.target)
-                todo.extend(e.target for e in link.each if e.kind == EachKind.TASK and e.target is not None)
+                for each in link.each:
+                    if each.kind == EachKind.TASK:
+                        assert each.target is not None, "an `each` over a task has a target"
+                        todo.append(each.target)
         return seen
 
     def _linked(self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, set[str]]:
@@ -261,6 +271,7 @@ class Expander:
                 targets = [t for _, t in link.choose.branches] if link.choose is not None else [link.target]
                 names = {n for n, _ in link.fixed} | {e.param for e in link.each}
                 for target in targets:
+                    assert target is not None, "a link has a target or a choice"
                     fixed[target] = fixed[target] & names if target in fixed else set(names)
         for tid in requested:
             fixed[tid] = set()

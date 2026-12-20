@@ -36,8 +36,10 @@ class Summary(NamedTuple):
     """What happened to every run."""
 
     status: dict[RunId, RunStatus]
-    results: dict[RunId, ResultEnvelope]  # the envelope of each run that finished
-    cause: dict[RunId, RunId]  # for a NOT_RUN run, the run whose failure stopped it
+    results: dict[RunId, ResultEnvelope]
+    """The envelope of each run that finished."""
+    cause: dict[RunId, RunId]
+    """For a NOT_RUN run, the run whose failure stopped it."""
 
 
 RESTORE_THREADS = 4  # restores wait on the filesystem, so they run on threads of their own and need no run slot

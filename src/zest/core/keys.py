@@ -38,7 +38,8 @@ class Change(NamedTuple):
 
     name: str
     kind: ChangeKind
-    old: bytes | None  # the component's bytes; None where it is missing
+    old: bytes | None
+    """The component's bytes; None where it is missing."""
     new: bytes | None
 
 
