@@ -14,9 +14,11 @@ from zest.frontend.importhook import ZestfileSource
 
 
 class LoadedZestfile:
-    """One executed Zestfile: its module, its digest, the tasks it owns in definition order and its shared
-    parameters by name. `bound` holds every task or source it owns that is bound to a name at its top level,
-    names that start with `_` included."""
+    """One executed Zestfile: its module, its digest, the tasks it owns in definition order and its shared parameters by name.
+
+    `bound` holds every task or source it owns that is bound to a name at its top level, names that start with
+    `_` included.
+    """
 
     __slots__ = ("bound", "digest", "directory", "module", "module_name", "parameters", "path", "source", "tasks")
 
@@ -30,6 +32,17 @@ class LoadedZestfile:
         parameters: dict[str, ParameterDecl] | None = None,
         bound_names: dict[str, TaskDecl] | None = None,
     ) -> None:
+        """Gathers one Zestfile's module and what it declares.
+
+        Args:
+            path: The Zestfile's path.
+            module: The executed module.
+            digest: The digest of the Zestfile's source.
+            source: The Zestfile's bytes.
+            tasks: The tasks the Zestfile owns, by name, in definition order.
+            parameters: The shared parameters, by name.
+            bound_names: Every task or source it owns that is bound to a name, by that name.
+        """
         self.bound: dict[str, TaskDecl] = bound_names or {}
         self.path = path
         self.directory = os.path.dirname(path)
@@ -53,8 +66,10 @@ def collect(module: ModuleType) -> dict[str, TaskDecl]:
 
 
 def bound(module: ModuleType) -> dict[str, TaskDecl]:
-    """The tasks and sources a module's Zestfile owns that are bound to a name at its top level, with names
-    that start with `_` included."""
+    """Finds the tasks and sources a module's Zestfile owns that are bound to a name at its top level.
+
+    Names that start with `_` are included.
+    """
     found: dict[str, TaskDecl] = {}
     for name, value in list(vars(module).items()):
         if isinstance(value, TaskDecl) and value.owner == module.__name__ and not name.startswith("__"):
@@ -63,11 +78,11 @@ def bound(module: ModuleType) -> dict[str, TaskDecl]:
 
 
 def output_locations(module: ModuleType | None) -> tuple[str, ...]:
-    """The directories `**` in a static source doesn't enter, as `globbing.output_locations` gives them, for
-    the source of the Zestfile `module`: the output directory next to it and the directory of each `Out`
-    template of the tasks it owns. They come from the Zestfile's declarations alone, so they are the same
-    wherever the source is evaluated. A source that no Zestfile owns (`module` is None) has none beyond the
-    directories that are skipped by name."""
+    """The directories `**` in a static source doesn't enter, as `globbing.output_locations` gives them, for the source of the Zestfile `module`: the output directory next to it and the directory of each `Out` template of the tasks it owns.
+
+    They come from the Zestfile's declarations alone, so they are the same wherever the source is evaluated. A
+    source that no Zestfile owns (`module` is None) has none beyond the directories that are skipped by name.
+    """
     if module is None:
         return ()
     templates = set()
@@ -83,6 +98,7 @@ def output_locations(module: ModuleType | None) -> tuple[str, ...]:
 
 def owner_locations(owner: str | None) -> tuple[str, ...]:
     """`output_locations` for the Zestfile module named `owner`, which is None for a source no Zestfile owns.
+
     Used by the invoker and by workers, so both skip the same directories.
 
     Raises:

@@ -39,6 +39,12 @@ class ZestfileSource:
     __slots__ = ("digest", "path", "source")
 
     def __init__(self, path: str, source: bytes) -> None:
+        """Records a Zestfile's source and digests it.
+
+        Args:
+            path: The Zestfile's path.
+            source: The Zestfile's bytes, as they were read.
+        """
         self.path = path
         self.source = source
         self.digest = hashlib.sha256(source).hexdigest()
@@ -126,12 +132,26 @@ def import_zestfile(path: str) -> ModuleType:
 
 
 class Finder(importlib.abc.MetaPathFinder):
-    """Finds `zest.zestfiles.*`. Only a module whose source has been registered runs its Zestfile; the
-    packages above it are empty namespaces, so importing `a.b` doesn't run the Zestfile of `a`."""
+    """Finds `zest.zestfiles.*`.
+
+    Only a module whose source has been registered runs its Zestfile; the packages above it are empty
+    namespaces, so importing `a.b` doesn't run the Zestfile of `a`.
+    """
 
     def find_spec(
         self, fullname: str, path: Sequence[str] | None = None, target: ModuleType | None = None
     ) -> importlib.machinery.ModuleSpec | None:
+        """Returns the spec that makes `fullname` a package, or None when it isn't under `zest.zestfiles`.
+
+        Args:
+            fullname: The module name being imported.
+            path: The search path of the parent package. Unused.
+            target: The module being reloaded, if any. Unused.
+
+        Returns:
+            A spec for a package whose loader runs the Zestfile if its source is registered, or None for a name outside
+            the package or a directory with no Zestfile and no registered source.
+        """
         root = _State.root
         if root is None or not fullname.startswith(PACKAGE + "."):
             return None
@@ -147,14 +167,33 @@ class Finder(importlib.abc.MetaPathFinder):
 
 
 class Loader(importlib.abc.Loader):
+    """Loads the packages and Zestfile modules under `zest.zestfiles`."""
+
     def __init__(self, registered: ZestfileSource | None, zestfile: str | None) -> None:
+        """Binds the loader to what it may run.
+
+        Args:
+            registered: The source registered for this module, or None for an empty namespace.
+            zestfile: The Zestfile in the module's directory, which runs only once its source is registered.
+        """
         self.registered = registered
         self.zestfile = zestfile  # the Zestfile in this directory, which runs only once registered
 
     def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
-        return None
+        """Returns None, so the default module object is created.
+
+        Args:
+            spec: The spec being loaded.
+        """
 
     def exec_module(self, module: ModuleType) -> None:
+        """Runs the registered Zestfile in the module.
+
+        An unregistered module is left as an empty namespace.
+
+        Args:
+            module: The module being created.
+        """
         found = self.registered
         if found is None:
             return  # an empty namespace: the directory's Zestfile hasn't been asked for

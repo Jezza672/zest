@@ -44,6 +44,17 @@ class PointMap(dict):
     """
 
     def __missing__(self, key: object) -> object:
+        """Looks up a result by a plain value, as `runs[3]` does when one parameter is swept.
+
+        Args:
+            key: A key that isn't in the mapping. A value that isn't a tuple is looked up as the one-element tuple.
+
+        Returns:
+            The result stored under the one-element tuple of `key`.
+
+        Raises:
+            KeyError: No result is stored under `key`.
+        """
         if not isinstance(key, tuple):
             try:
                 return dict.__getitem__(self, (key,))

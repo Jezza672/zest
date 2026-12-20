@@ -23,7 +23,9 @@ def current_owner(depth: int = 1) -> str | None:
 
 def current_module(depth: int = 1) -> str | None:
     """The name of the module whose top-level code is the nearest module-level frame on the stack, or None.
-    `depth` is how many frames to skip first."""
+
+    `depth` is how many frames to skip first.
+    """
     frame = sys._getframe(depth + 1)
     while frame is not None:
         if frame.f_code.co_name == "<module>":

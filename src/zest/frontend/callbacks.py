@@ -1,6 +1,8 @@
-"""Calling code from a Zestfile on the invoker's behalf: choice functions, `@parameter` functions, and what
-the core asks the frontend for while it expands a graph: converting a command-line value, calling
-`each(lambda ...)` and reading the values out of a task's result (wiki Architecture §1, Layers).
+"""Calls code from a Zestfile on the invoker's behalf.
+
+That covers choice functions, `@parameter` functions, and what the core asks the frontend for while it expands a
+graph: converting a command-line value, calling `each(lambda ...)` and reading the values out of a task's result
+(wiki Architecture §1, Layers).
 
 Each call runs with the Zestfile's own directory as the working directory (wiki Architecture §2). Errors
 the Zestfile's code raises become `UsageError`s that carry the message.
@@ -93,6 +95,7 @@ class ValueTable:
     """
 
     def __init__(self) -> None:
+        """Starts with no values remembered."""
         self._python: dict[tuple[str, bytes], object] = {}
         self._defaults: dict[tuple[str, bytes], tuple[Slot, str]] = {}
         self._cache: dict = {}
@@ -144,6 +147,11 @@ class Callbacks:
     """
 
     def __init__(self, cwd: str | None = None) -> None:
+        """Prepares empty callbacks.
+
+        Args:
+            cwd: The directory relative paths on the command line start from. The current directory when omitted.
+        """
         self.values = ValueTable()
         # relative paths on the command line start here
         self.cwd = cwd if cwd is not None else os.getcwd()

@@ -53,6 +53,16 @@ class Definition:
     )
 
     def __init__(self, decl: ParameterDecl, owner: str, directory: str) -> None:
+        """Reads a `@parameter` function's argument, default and types.
+
+        Args:
+            decl: The declaration of the `@parameter`.
+            owner: The key of the Zestfile that declares it.
+            directory: The Zestfile's directory, where its functions run.
+
+        Raises:
+            UsageError: The function doesn't take exactly one argument.
+        """
         found = types.read_parameters(decl.fn)
         if len(found) != 1 or found[0].kind == types.ParameterKind.VARARGS:
             raise UsageError(
@@ -77,6 +87,7 @@ class Definition:
 
     @property
     def ref(self) -> str:
+        """The identifier that stands for the parameter in cache keys."""
         return f"param:{self.owner}::{self.decl.name}"
 
     def describe(self) -> str:
@@ -84,6 +95,11 @@ class Definition:
         return f"{self.converter.ref} -> {self.returns or 'unannotated'}"
 
     def choices(self) -> list[str] | None:
+        """Returns the valid spellings of the argument, or None when its type has no fixed set.
+
+        Returns:
+            The choices the `choices=` function gives, or the type's own, or None.
+        """
         if self.decl.choices is not None:
             return callbacks.call_choices(self.decl.choices, self.directory, self.decl.name)
         return self.converter.choices()
@@ -142,8 +158,10 @@ class Slot(NamedTuple):
 
 
 def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
-    """The parameters a task takes that its function doesn't declare: the one a `choose` picks a dependency
-    by, and those a function given to `each` asks for."""
+    """Lists the parameters a task takes that its function doesn't declare.
+
+    These are the one a `choose` picks a dependency by, and those a function given to `each` asks for.
+    """
     found: list[Slot] = []
 
     def add(slot: Slot) -> None:
@@ -397,8 +415,11 @@ def _suggest(text: str, choices: list[str]) -> str:
 
 
 def _convert_text(slot: Slot, text: str, base: str, task: str, cache: dict) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-    """Convert `text` for `slot`: check it against the choices, read it with the type, and call the
-    `@parameter` function if there is one."""
+    """Converts `text` for `slot`.
+
+    It checks the text against the choices, reads it with the type, and calls the `@parameter` function if there
+    is one.
+    """
     shared = slot.shared
     where = f"`{slot.name}` of `{task}`"
     if shared is not None and shared.decl.choices is not None:
@@ -436,8 +457,10 @@ def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, E
 
 
 def finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:  # noqa: ANN401 -- a value from a Zestfile
-    """The value a task gets for `typed` and its encoding. Raises `UsageError` when the value can't be encoded
-    or a `@parameter` function fails."""
+    """The value a task gets for `typed` and its encoding.
+
+    Raises `UsageError` when the value can't be encoded or a `@parameter` function fails.
+    """
     return _finish(slot, typed, directory, cache)
 
 
@@ -543,8 +566,10 @@ def resolve(
 
 
 def _pick(raws: list[_Raw], task: str, name: str) -> _Raw | None:
-    """The command-line value for a parameter: a prefixed one for the task beats an unprefixed one, and a
-    later one beats an earlier."""
+    """Picks the command-line value for a parameter.
+
+    A prefixed value for the task beats an unprefixed one, and a later one beats an earlier.
+    """
     chosen = None
     for raw in raws:
         if raw.name == name and raw.prefix == task:
@@ -584,8 +609,10 @@ def warn_conflicts(loaded_files: Iterable[LoadedZestfile], warn: Callable[[str],
 
 
 class Row(NamedTuple):
-    """One parameter as `--help` and the task list show it: the name, the type or choices, the
-    description, and where the value comes from."""
+    """Describes one parameter as `--help` and the task list show it.
+
+    It holds the name, the type or choices, the description, and where the value comes from.
+    """
 
     name: str
     shown: str
@@ -601,8 +628,10 @@ def _first_line(doc: str | None) -> str:
 
 
 def _shown(slot: Slot, listed: list[str] | None = None, known: bool = False) -> str:
-    """The type of a slot as `<int>`, or its choices as `a|b|c`. `listed` is the slot's choices when the
-    caller has them already (`known`)."""
+    """The type of a slot as `<int>`, or its choices as `a|b|c`.
+
+    `listed` is the slot's choices when the caller has them already (`known`).
+    """
     source = slot.shared if slot.shared is not None else None
     if not known:
         listed = source.choices() if source is not None else slot.converter.choices()
@@ -689,8 +718,10 @@ def completable(
     decl: TaskDecl,
     link_fixed: Mapping[str, Any] | None = None,
 ) -> list[Completable]:
-    """The parameters of a task that `key=value` can set, with their choices. Parameters fixed by `bind`
-    or by the `needs` link that reaches the task are left out."""
+    """The parameters of a task that `key=value` can set, with their choices.
+
+    Parameters fixed by `bind` or by the `needs` link that reaches the task are left out.
+    """
     found = []
     for slot in slots(loaded, decl, link_fixed):
         if not slot.settable:

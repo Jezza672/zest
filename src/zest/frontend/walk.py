@@ -16,6 +16,13 @@ from typing import NamedTuple
 
 
 class Walked(NamedTuple):
+    """The digest of a value and the absolute paths it holds.
+
+    Attributes:
+        digest: The canonical digest of the value.
+        paths: The `Path`s in the value, in order of first appearance.
+    """
+
     digest: bytes
     paths: list[str]
 

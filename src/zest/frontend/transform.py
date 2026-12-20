@@ -21,6 +21,14 @@ def _located(node: ast.expr, line: int, col: int) -> ast.expr:
 
 
 def transform(tree: ast.Module) -> ast.Module:
+    """Makes each top-level function whose name doesn't start with `_` a task by decorating it.
+
+    Args:
+        tree: The parsed Zestfile. It is changed in place.
+
+    Returns:
+        The same tree.
+    """
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
             node.decorator_list.insert(0, _located(_DECORATOR, node.lineno, node.col_offset))

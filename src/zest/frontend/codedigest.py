@@ -25,9 +25,12 @@ FORMAT = 2
 
 
 class Node(NamedTuple):
-    """A function or class: the digest of its body (for a class, of the whole class), of the whole
-    definition, the names the whole definition refers to, the lines of f-strings it passes to `sh` and the
-    names its body refers to."""
+    """The digests and references of one function or class.
+
+    `body` is the digest of its body (for a class, of the whole class) and `full` the digest of the whole definition.
+    `refs` are the names the whole definition refers to, `fstrings` the lines of f-strings it passes to `sh`
+    and `body_refs` the names its body refers to.
+    """
 
     body: bytes
     full: bytes
@@ -37,17 +40,22 @@ class Node(NamedTuple):
 
 
 class Analysis(NamedTuple):
-    """The pass over one file: the first line of each function and class defined at the top level, by name,
-    and the `Node` of every function and class by the first line of its definition (a decorator's line, when
-    it has decorators)."""
+    """The result of reading one file: where each top-level function and class starts, and every node by line.
+
+    `top` maps the name of each function and class defined at the top level to the first line of its definition.
+    `nodes` maps the first line of the definition of every function and class (a decorator's line, when it has
+    decorators) to its `Node`.
+    """
 
     top: dict[str, int]
     nodes: dict[int, Node]
 
 
 class CodeInfo(NamedTuple):
-    """The code digest of a task, and where its closure passes an f-string with values to `sh`, as
-    (file, line) pairs."""
+    """The code digest of a task and the places where it passes f-strings with values to `sh`.
+
+    `fstrings` lists the places as (file, line) pairs, found in the task's closure.
+    """
 
     digest: bytes
     fstrings: tuple[tuple[str, int], ...]
@@ -172,8 +180,11 @@ _distributions: dict[str, list[str]] | None = None
 
 
 def _distribution_tag(module: str, source: bytes) -> bytes:
-    """What identifies the plugin a task comes from: the name and version of the distribution that installed
-    its module, or the digest of the module's file when it isn't installed."""
+    """Identifies the plugin a task comes from.
+
+    That is the name and version of the distribution that installed its module, or the digest of the module's file
+    when it isn't installed.
+    """
     global _distributions
     # importlib.metadata takes about 30 ms to import, and only a task that calls a plugin needs it.
     from importlib import metadata
@@ -193,8 +204,10 @@ _HAS_DOCSTRING = 0x4000000  # `co_flags` bit: the first constant is the docstrin
 
 
 def _code_bytes(code: types.CodeType) -> bytes:
-    """The bytes that stand for a code object when its source can't be read: its instructions, names and
-    constants, nested code objects included, without the docstring."""
+    """Returns the bytes that stand for a code object when its source can't be read.
+
+    They are its instructions, names and constants, nested code objects included, without the docstring.
+    """
     consts = code.co_consts[1:] if code.co_flags & _HAS_DOCSTRING else code.co_consts
     parts = [code.co_code, repr(code.co_names).encode(), repr(code.co_varnames).encode()]
     parts.extend(_const_bytes(c) for c in consts)

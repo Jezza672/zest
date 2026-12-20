@@ -163,8 +163,11 @@ def coverage(
     exclude: Sequence[str | os.PathLike[str]] = (),
     skip: Sequence[str] = (),
 ) -> Callable[[str, bool], str | None]:
-    """`covering` for one static source, ready to be asked about many paths: a function of a path and
-    `directory` that returns the first pattern that covers the path, or None."""
+    """Builds the function that says which pattern covers a path, for one static source.
+
+    The function takes a path and `directory` and returns the first pattern that covers the path, or None. It is
+    ready to be asked about many paths. See `covering`.
+    """
     skips = _Skips(base, skip, exclude)
     rooted = [(os.fspath(p), _split(os.path.normpath(os.path.join(base, os.fspath(p)))), is_glob(p)) for p in patterns]
 
@@ -209,8 +212,11 @@ class _Skips:
         return not any(_match(p, parts, True) for p in self.below)
 
     def excludes_file(self, parts: list[str]) -> bool:
-        """Whether `parts`, a file or a path that may lead to files, is matched by an exclude or lies below a
-        `/**` exclude directory."""
+        """Whether `parts` is excluded.
+
+        `parts` is a file or a path that may lead to files. It is excluded when an exclude matches it or it lies below a
+        `/**` exclude directory.
+        """
         if any(_match(p, parts, g) for p, g in self.files):
             return True
         return any(_match(p, parts[:k], True) for p in self.below for k in range(len(parts)))
@@ -346,8 +352,10 @@ def _entries(directory: str) -> list[os.DirEntry[str]]:
 
 
 def _walk(directory: str, parts: list[str], above: list[tuple[int, int]], skips: _Skips) -> Iterator[str]:
-    """The files under `directory` that the components `parts` match. `above` identifies the directories the
-    walk is inside, to stop at a link that leads back into one of them."""
+    """The files under `directory` that the components `parts` match.
+
+    `above` identifies the directories the walk is inside, to stop at a link that leads back into one of them.
+    """
     if not parts:
         return
     head, rest = parts[0], parts[1:]

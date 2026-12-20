@@ -26,20 +26,31 @@ def clean_doc(doc: str | None) -> str:
 
 
 class LoweredSpecs:
-    """The specs of a Zestfile: `public` has the ones for its public tasks, by name. `linked` has the ones for
-    the other tasks and sources that those reach through `needs` and `each`, by key: ones the Zestfile creates
-    without a public name, and ones imported from other modules. They can't be listed or run by name."""
+    """The specs of a Zestfile: `public` has the ones for its public tasks, by name.
+
+    `linked` has the ones for the other tasks and sources that those reach through `needs` and `each`, by key:
+    ones the Zestfile creates without a public name, and ones imported from other modules. They can't be listed
+    or run by name.
+    """
 
     __slots__ = ("linked", "public")
 
     def __init__(self, public: dict[str, ir.TaskSpec], linked: dict[ir.TaskId, ir.TaskSpec]) -> None:
+        """Gathers the specs of a Zestfile.
+
+        Args:
+            public: The specs of its public tasks, by name.
+            linked: The specs of the other tasks and sources its links reach, by key.
+        """
         self.public = public
         self.linked = linked
 
 
 class _Extra:
-    """A task or source a link reaches that isn't a public task of the Zestfile: what a worker needs to find
-    it, and how it is shown."""
+    """A task or source a link reaches that isn't a public task of the Zestfile.
+
+    It holds what a worker needs to find the task, and how it is shown.
+    """
 
     __slots__ = ("decl", "full_path", "locator", "name")
 
@@ -51,15 +62,18 @@ class _Extra:
 
 
 class _Targets:
-    """The tasks a Zestfile's links name. A task bound to a public name is that task. Any other gets a spec of
-    its own, made after the ones whose links reach it, and an identity (wiki Architecture §2):
+    """The tasks a Zestfile's links name.
+
+    A task bound to a public name is that task. Any other gets a spec of its own, made after the ones whose
+    links reach it, and an identity (wiki Architecture §2):
 
     - owned by the Zestfile and bound to a name in it: `<Zestfile>:<name>`;
     - owned by no Zestfile and bound to a name in its module: `<module file>:<name>`, the same for every
       Zestfile, so a plugin's source is one source in an invocation;
     - anything else: the identity of the first task or source whose link reaches it, in the order the
       Zestfile declares them, followed by the link: `lint.cfg`, `build.needs[0]`, `flow.impl.fpga`,
-      `regress.runs.seed`. A worker follows the same links (`loader.find`)."""
+      `regress.runs.seed`. A worker follows the same links (`loader.find`).
+    """
 
     def __init__(self, loaded: LoadedZestfile) -> None:
         self.loaded = loaded
@@ -69,8 +83,10 @@ class _Targets:
         self.todo: list[ir.TaskId] = []
 
     def key(self, target: object, what: str, here: tuple[str, str], link: str) -> ir.TaskId:
-        """The key of the task a link names. `here` is the locator name and full path of the task whose link
-        it is, and `link` the link's own name within it.
+        """The key of the task a link names.
+
+        `here` is the locator name and full path of the task whose link it is, and `link` the link's own
+        name within it.
 
         Raises:
             UsageError: `target` isn't a task or source, or belongs to another Zestfile.
@@ -111,8 +127,10 @@ def _bound_name(bound: dict[str, decl.TaskDecl], target: decl.TaskDecl) -> str |
 
 
 def _imported_name(target: decl.TaskDecl) -> tuple[str, str, str] | None:
-    """The module, the name and the file of a module's top-level binding of a task or source that no Zestfile
-    owns, or None when its module binds it to no name."""
+    """Finds the module, the name and the file of a top-level binding of a task or source that no Zestfile owns.
+
+    Returns None when its module binds it to no name.
+    """
     module = sys.modules.get(target.module or "")
     if module is None:
         return None
@@ -215,8 +233,10 @@ def _spec(
 
 
 def _flags(task: decl.TaskDecl, params: tuple[ir.ParamSlot, ...]) -> ir.Flag:
-    """The task's flags with `CACHED` added for a task that produces files: one that takes `out`, or uses
-    `@creates` or `@modifies`, unless it is `@always`."""
+    """Returns the task's flags, with `CACHED` added for a task that produces files.
+
+    A task produces files when it takes `out` or uses `@creates` or `@modifies`, unless it is `@always`.
+    """
     flags = task.flags
     produces = any(p.role == ir.Role.OUT for p in params) or task.creates or task.modifies
     if task.kind == ir.Kind.TASK and not flags & ir.Flag.ALWAYS and produces:
@@ -311,8 +331,10 @@ def _signature(
             raise UsageError(f"`{name}=` in {what} isn't a value Zest can use: {err}") from None
 
     def fixed_value(reached: list[decl.TaskDecl], name: str, value: object, what: str) -> Encoded:
-        """The encoding of a value given to a parameter of the tasks a link reaches, as the first of them that
-        has the parameter reads it, so a `@parameter` value carries the parameter's tag."""
+        """Returns the encoding of a value given to a parameter of the tasks a link reaches.
+
+        The first of the tasks that has the parameter reads it, so a `@parameter` value carries the parameter's tag.
+        """
         for target in reached:
             if name in {i.name for i in types.classify(target.fn)}:
                 slot = next(s for s in values.slots(loaded, target, {name: value}) if s.name == name)
