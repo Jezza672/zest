@@ -11,7 +11,7 @@ class Handle:
     __slots__ = ("id", "item")
 
     def __init__(self, id: int, item: WorkItem) -> None:
-        """Creates the handle of a started item.
+        """Create the handle of a started item.
 
         Args:
             id: The number that identifies the handle among the executor's handles.
@@ -44,7 +44,7 @@ class Executor(Protocol):
     name: str
 
     def start(self, item: WorkItem, amounts: dict) -> Handle:
-        """Starts running `item` and returns its handle.
+        """Start running an item.
 
         Args:
             item: The work item to run.
@@ -55,7 +55,7 @@ class Executor(Protocol):
         """
 
     def poll(self, timeout: float) -> list[End]:
-        """Waits up to `timeout` seconds and returns the items that ended.
+        """Wait up to `timeout` seconds and find the items that ended.
 
         Args:
             timeout: The longest time to wait, in seconds.
@@ -65,11 +65,11 @@ class Executor(Protocol):
         """
 
     def cancel(self, handle: Handle) -> None:
-        """Stops a started item that hasn't ended.
+        """Stop a started item that hasn't ended.
 
         Args:
             handle: The handle `start` returned for the item.
         """
 
     def close(self) -> None:
-        """Stops the executor and releases what it holds."""
+        """Stop the executor and releases what it holds."""

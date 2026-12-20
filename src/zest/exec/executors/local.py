@@ -16,7 +16,15 @@ _ERR_TAIL = 4000  # bytes of a dead worker's stderr that go into the failure mes
 
 
 class _Worker:
+    """One worker process and the pipes the invoker talks to it through."""
+
     def __init__(self, proc: subprocess.Popen, err_path: str) -> None:
+        """Wrap a started worker process.
+
+        Args:
+            proc: The worker, started with its standard input and output piped.
+            err_path: The file the worker's standard error goes to.
+        """
         assert proc.stdin is not None and proc.stdout is not None
         self.proc = proc
         self.stdin = proc.stdin
@@ -32,7 +40,7 @@ class LocalExecutor:
     name = "local"
 
     def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None) -> None:
-        """Prepares the executor without starting a worker.
+        """Prepare the executor without starting a worker.
 
         Args:
             layout: The `.zest/` layout, which gives the directory for worker error output.
@@ -55,6 +63,14 @@ class LocalExecutor:
             self._spawn()
 
     def _spawn(self) -> _Worker:
+        """Start a worker process and register it for polling.
+
+        The worker's stdin and stdout carry the protocol, and its stderr goes to a file whose tail is shown if it
+        dies. Only the invoker's console writes to the terminal.
+
+        Returns:
+            The new worker, which has been sent the header.
+        """
         run_dir = self.layout.run_dir(self.invocation)
         os.makedirs(run_dir, exist_ok=True)
         self._spawned += 1
@@ -78,6 +94,15 @@ class LocalExecutor:
         return worker
 
     def _write(self, worker: _Worker, data: bytes) -> bool:
+        """Write bytes to a worker's input.
+
+        Args:
+            worker: The worker.
+            data: The bytes to send.
+
+        Returns:
+            True when the bytes were written; False when the worker's input is closed.
+        """
         try:
             worker.stdin.write(data)
             worker.stdin.flush()
@@ -86,7 +111,7 @@ class LocalExecutor:
             return False
 
     def start(self, item: WorkItem, amounts: dict | None = None) -> Handle:
-        """Sends `item` to an idle worker, starting a worker when none is idle.
+        """Send an item to an idle worker, starting a worker when none is idle.
 
         Args:
             item: The work item to run.
@@ -113,7 +138,7 @@ class LocalExecutor:
         return handle
 
     def poll(self, timeout: float) -> list[End]:
-        """Reads what workers have written and returns the items that ended.
+        """Read what workers have written and find the items that ended.
 
         Args:
             timeout: The longest time to wait, in seconds.
@@ -141,6 +166,15 @@ class LocalExecutor:
         return ends
 
     def _died(self, worker: _Worker) -> list[End]:
+        """Collect a worker whose output closed.
+
+        Args:
+            worker: The worker.
+
+        Returns:
+            An `End` for the item it was running, with its exit status and the tail of its error output; empty when it
+            was idle.
+        """
         self._sel.unregister(worker.stdout)
         procs.stop(worker.proc, grace=1.0)
         self._workers.remove(worker)
@@ -152,7 +186,7 @@ class LocalExecutor:
         return [End(handle, None, worker.proc.returncode, detail)]
 
     def cancel(self, handle: Handle) -> None:
-        """Stops the worker that runs the item behind `handle`.
+        """Stop the worker that runs the item behind `handle`.
 
         Args:
             handle: The handle `start` returned for the item.
@@ -168,6 +202,9 @@ class LocalExecutor:
         """End the workers: ask them to finish by closing their input, or stop them and their processes.
 
         If an interruption arrives while waiting, every worker that remains is stopped before it propagates.
+
+        Args:
+            stop: Stop the workers and their processes instead of asking them to finish.
         """
         workers = list(self._workers)
         try:
@@ -183,6 +220,13 @@ class LocalExecutor:
             self._sel.close()
 
     def _release(self, worker: _Worker, stop: bool) -> None:
+        """End one worker.
+
+        Args:
+            worker: The worker.
+            stop: Stop the worker at once. A worker that is running an item is stopped too; an idle one is asked to
+                finish by closing its input, and stopped if it doesn't.
+        """
         with contextlib.suppress(KeyError, ValueError):
             self._sel.unregister(worker.stdout)
         try:
@@ -201,13 +245,25 @@ class LocalExecutor:
 
 
 def _close_pipes(worker: _Worker) -> None:
+    """Close the pipes to a worker, ignoring a pipe that is already closed.
+
+    Args:
+        worker: The worker.
+    """
     for pipe in (worker.stdin, worker.stdout):
         with contextlib.suppress(OSError):
             pipe.close()
 
 
 def _stderr_tail(path: str) -> str:
-    """The last part of a worker's stderr file, or an empty string when there is none."""
+    """Read the end of a worker's error output, for the message about its death.
+
+    Args:
+        path: The file the worker's standard error went to.
+
+    Returns:
+        The last `_ERR_TAIL` bytes decoded, with surrounding whitespace removed; empty when the file can't be read.
+    """
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)

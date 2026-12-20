@@ -31,12 +31,21 @@ class HeaderError(Exception):
 
 
 def header_line(root: str) -> bytes:
-    """The plain-text first line of a pipe or spec: read before anything is unpickled."""
+    """Build the plain-text first line of a pipe or spec.
+
+    It is read before anything is unpickled, so a worker can refuse work from another protocol, version or project.
+
+    Args:
+        root: The project root.
+
+    Returns:
+        The marker, protocol number, Zest version and root, separated by tabs, with a newline.
+    """
     return b"\t".join([MARKER, str(PROTOCOL).encode(), __version__.encode(), os.fsencode(root)]) + b"\n"
 
 
 def check_header(line: bytes, root: str) -> None:
-    """Checks that the first line of a work stream is a Zest header for this protocol, version and project.
+    """Check that the first line of a work stream is a Zest header for this protocol, version and project.
 
     Args:
         line: The first line read from the stream, including its newline.
@@ -60,75 +69,102 @@ def check_header(line: bytes, root: str) -> None:
 
 
 class Snapshot(NamedTuple):
-    """A Zestfile's recorded source: its module name, path and digest."""
+    """A Zestfile's recorded source."""
 
     module: str
+    """The Zestfile's module name."""
     path: str
+    """The Zestfile's path."""
     digest: str
+    """The digest of the source, which names the stored copy."""
 
 
 class TaskRef(NamedTuple):
-    """The task a work item runs: its name as shown to the user, how a worker finds it, and the sources it came from."""
+    """The task a work item runs, and the sources a worker needs to find it."""
 
     full_path: str
+    """The task's name as shown to the user."""
     locator: Locator
+    """Where the task is defined, which is how a worker finds it."""
     snapshots: tuple
     """The Zestfile and the files it includes."""
 
 
 class WorkItem(NamedTuple):
-    """One run.
+    """One run, as sent to a worker.
 
-    `values` are `(name, pickled value, None)` for a converted value, or `(name, None, (text, base, pickled
-    fixed values))` for a value that couldn't be pickled and is converted again by the worker, with the values
-    its `needs` link fixed. `inputs` is a pickled dict from a parameter to the result of its dependency, or to
-    the results of a fan-out (see `Runtime`). `args` are the pickled pass-through arguments, `outs` the `(name,
-    absolute path)` of each output directory and `scratch` the names of the `Scratch` parameters. `creates` are
-    the `(template, absolute path)` of each `@creates`. `keyed` is `(location, ((name, tag, text), ...))` for
-    each output location: the values behind its hash. `scratch_dir` is where `Scratch` directories go, None for
-    the temp directory.
-
-    The rest is what the run needs to store its result. `cached` says the run stores an entry when it succeeds, and
-    `replace` that it replaces one that exists (`--rerun`). `key` is the hex of the cache key and `components` its
-    component map as (name, bytes) pairs; both are empty for a run that has no key. `assignment` is the name history
-    keeps the run under, `values_text` its keyed values as (name, text) pairs, and `listings` the digests of the large
-    components. `fingerprint` says the task has a fingerprint function. `watch_files` holds `(path, stat)` of each
-    input file the run was given (the stat is None for one that doesn't exist), `watch_dirs` `(path, listing)` of each directory, with a listing being
-    `((relative name, stat), ...)`, and `watch_locations` `(location, manifest identity)` of each location a direct
-    dependency wrote; `skip` lists the paths left out of those checks, which the run writes itself. `snapshots`
-    are the digests of the Zestfile sources the run executes. `claims` lists what the run holds claims on, and `local` the
-    `@cached(local=...)` patterns of files in its output directories that the entry records by digest and doesn't store.
+    The fields up to `scratch_dir` are what the worker needs to call the task. The fields from `cached` on are what
+    it needs to store the run's result and to check what the run read.
     """
 
     invocation: str
+    """The id of the invocation the run belongs to."""
     run: str
+    """The run's id."""
     task: TaskRef
+    """The task to run."""
     log: str
     """Absolute path of the run's live log."""
     interactive: bool = False
+    """Whether the task is `@interactive`."""
     values: tuple = ()
+    """The task's parameter values.
+
+    Each is `(name, pickled value, None)` for a converted value. A value that couldn't be pickled is
+    `(name, None, (text, base, pickled fixed values))`: the worker converts the text again, with the values its
+    `needs` link fixed.
+    """
     args: tuple = ()
+    """The pickled pass-through arguments."""
     outs: tuple = ()
+    """The `(name, absolute path)` of each output directory."""
     inputs: bytes = b""
+    """A pickled dict from a parameter to the result of its dependency, or to the results of a fan-out.
+
+    A single result is `("one", result)` and a fan-out is `("many", fields, ((point, result), ...))`. A result
+    is None when the dependency returned nothing that was kept.
+    """
     scratch: tuple = ()
+    """The names of the `Scratch` parameters."""
     creates: tuple = ()
+    """The `(template, absolute path)` of each `@creates`."""
     keyed: tuple = ()
+    """`(location, ((name, tag, text), ...))` for each output location: the values behind its hash."""
     scratch_dir: str | None = None
+    """The directory where `Scratch` directories go; None for the temp directory."""
     cached: bool = False
+    """Whether the run stores an entry when it succeeds."""
     replace: bool = False
+    """Whether the run replaces an entry that exists (`--rerun`)."""
     key: str = ""
+    """The hex of the cache key; empty for a run that has no key."""
     components: tuple = ()
+    """The key's component map as `(name, bytes)` pairs; empty for a run that has no key."""
     assignment: str = ""
+    """The name history keeps the run under."""
     values_text: tuple = ()
+    """The keyed values as `(name, text)` pairs."""
     listings: tuple = ()
+    """The digests of the large components."""
     fingerprint: bool = False
+    """Whether the task has a fingerprint function."""
     watch_files: tuple = ()
+    """The `(path, stat)` of each input file the run was given; the stat is None for one that doesn't exist."""
     watch_dirs: tuple = ()
+    """The `(path, listing)` of each input directory, where a listing is `((relative name, stat), ...)`."""
     watch_locations: tuple = ()
+    """The `(location, manifest identity)` of each location a direct dependency wrote."""
     skip: tuple = ()
+    """The paths left out of the checks on `watch_files`, `watch_dirs` and `watch_locations`, which the run writes."""
     snapshots: tuple = ()
+    """The digests of the Zestfile sources the run executes."""
     claims: tuple = ()
+    """What the run holds claims on."""
     local: tuple = ()
+    """The `@cached(local=...)` patterns of files in its output directories.
+
+    The entry records those files by digest and doesn't store them.
+    """
 
 
 class ErrorInfo(NamedTuple):
@@ -139,42 +175,52 @@ class ErrorInfo(NamedTuple):
     message: str
     """The text shown for the failure."""
     traceback: str
-    """Empty when only the message is to be shown."""
+    """The traceback to show; empty when only the message is to be shown."""
     task_failed: bool
-    """False when the task's code raised an exception. True for a failure that Zest reports itself, such as a
-    missing `@creates` file or a worker that died."""
+    """Whether the failure is shown by its message alone.
+
+    True when the task raised `TaskFailed`, or Zest found the failure itself, such as a missing `@creates` file, a
+    pickling error or a worker that died. False when the task raised any other exception, whose traceback is shown.
+    """
     notes: tuple[str, ...] = ()
     """Lines shown after the failure, such as where a `Scratch` directory was kept."""
 
 
 class ResultEnvelope(NamedTuple):
-    """What a run reports.
-
-    `result_digest` is what its dependants' keys see, `paths` the `Path`s in its return value, `outputs` the
-    file-index records the run made, by path, and `stored` whether its entry was stored (`entry` names it,
-    `size` is what it is charged). `restored` is set on the envelope the invoker makes for a run it found up to
-    date or restored.
-    """
+    """What a run reports."""
 
     run: str
+    """The run's id."""
     status: Status
+    """How the run ended."""
     value: bytes | None = None
     """The pickled return value."""
     result_digest: bytes | None = None
+    """What the keys of the run's dependants see of its result."""
     paths: tuple = ()
+    """The `Path`s in the return value."""
     outputs: dict | None = None
+    """The file-index records the run made, by path."""
     stored: bool = False
+    """Whether the run's entry was stored."""
     entry: str | None = None
+    """The name of the stored entry."""
     size: int = 0
+    """What the stored entry is charged, in bytes."""
     restored: bool = False
+    """Whether the invoker made the envelope for a run it found up to date or restored."""
     error: ErrorInfo | None = None
+    """What went wrong; None when the run succeeded."""
     warnings: tuple = ()
+    """The warnings the run emitted."""
     started: float = 0.0
+    """When the run started, as seconds since the epoch."""
     duration: float = 0.0
+    """How long the run took, in seconds."""
 
 
 def cached_envelope(run_id: RunId, entry: Entry, name: str) -> ResultEnvelope:
-    """The envelope of a run whose result came from the cache instead of from a worker.
+    """Build the envelope of a run whose result came from the cache instead of from a worker.
 
     Args:
         run_id: The run the entry belongs to.
@@ -202,7 +248,7 @@ _LENGTH = struct.Struct(">Q")
 
 
 def encode_frame(payload: bytes) -> bytes:
-    """Wraps `payload` in a frame: its length as eight bytes, then the payload.
+    """Wrap a payload in a frame: its length as eight bytes, then the payload.
 
     Args:
         payload: The bytes to send.
@@ -214,7 +260,14 @@ def encode_frame(payload: bytes) -> bytes:
 
 
 def read_frame(fp: BinaryIO) -> bytes | None:
-    """The next frame from a blocking binary file, or None at end of file."""
+    """Read the next frame from a blocking binary file.
+
+    Args:
+        fp: The file, positioned at the start of a frame.
+
+    Returns:
+        The frame's payload; None at end of file, including when the file ends inside a frame.
+    """
     head = fp.read(_LENGTH.size)
     if len(head) < _LENGTH.size:
         return None
@@ -229,11 +282,11 @@ class FrameBuffer:
     """Collects bytes read from a pipe and hands out complete frames."""
 
     def __init__(self) -> None:
-        """Starts with no bytes buffered."""
+        """Start with no bytes buffered."""
         self._data = bytearray()
 
     def feed(self, data: bytes) -> list[bytes]:
-        """Adds bytes read from the pipe and returns the frames that are now complete.
+        """Add bytes read from the pipe and find the frames that are now complete.
 
         Args:
             data: The bytes just read. A frame may be split across calls.

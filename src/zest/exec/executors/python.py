@@ -1,4 +1,7 @@
-"""The executor that calls a user's Python executor: `submit`, `submit_interactive`, `cancel` and `close` from one thread, and `wait` from one thread for each job (J41).
+"""Run tasks through a Python executor that the user wrote.
 
-This build has no code here.
+The executor's `submit`, `submit_interactive`, `cancel` and `close` are called from one thread, and `wait` is
+called from one thread for each job (J41).
+
+This module has no code.
 """

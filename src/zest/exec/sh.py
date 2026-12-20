@@ -77,15 +77,21 @@ def _quote_items(value: Iterable[object]) -> str:
 
     Args:
         value: The items of a list or other iterable put into a t-string.
+
+    Returns:
+        The quoted items, separated by spaces.
     """
     return " ".join(shlex.quote(_text(item)) for item in value)
 
 
 def _text(value: object) -> str:
-    """The text of a value put into a command: bytes are decoded as a file name, anything else uses `str`.
+    """Turn a value put into a command into text.
 
     Args:
         value: The value from the t-string.
+
+    Returns:
+        A file name decoded from `bytes`, otherwise `str(value)`.
     """
     if isinstance(value, bytes):
         return os.fsdecode(value)
@@ -180,7 +186,8 @@ def sh(
     Raises:
         TypeError: `command` is neither a string nor a t-string.
         ShError: The command exited with a non-zero code and `check` is on.
-        OSError: The command or the shell couldn't be started.
+        OSError: `cwd` doesn't exist, or `shell` can't be run. A command that doesn't exist exits with code 127
+            and raises `ShError`.
 
     Examples:
         ```python
@@ -216,6 +223,18 @@ def sh(
     cwd_arg = os.fspath(cwd) if cwd is not None else None
 
     def spawn(argv: str | list[str], use_shell: bool) -> subprocess.Popen:
+        """Start the command with its output piped back.
+
+        Args:
+            argv: The command text, or the program and its arguments.
+            use_shell: Run `argv` through the system shell.
+
+        Returns:
+            The started process.
+
+        Raises:
+            OSError: The program or shell can't be started.
+        """
         return subprocess.Popen(
             argv, shell=use_shell, cwd=cwd_arg, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )

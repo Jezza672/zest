@@ -1,4 +1,7 @@
-"""The executor that writes specs, renders the submit command from a template, runs it on a waiting thread and reads the result file.
+"""Run tasks through a command rendered from a template.
 
-This build has no code here.
+The executor writes a spec for each job, renders the submit command from the template, runs it on a waiting
+thread and reads the result file.
+
+This module has no code.
 """

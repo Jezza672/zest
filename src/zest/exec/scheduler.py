@@ -93,7 +93,7 @@ class Planner(Protocol):
         ...
 
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> WorkItem:
-        """The work item for a run that `plan` said has to run, built when a slot is free for it.
+        """Build the work item for a run that `plan` said has to run, when a slot is free for it.
 
         Args:
             run_id: The run.
@@ -109,7 +109,7 @@ class GraphGrowth(Protocol):
     """Expands fan-outs and checks the runs they add to the graph."""
 
     def fan_out(self, node: Deferred, results: Mapping[RunId, ResultEnvelope]) -> dict[str, list[Encoded]]:
-        """The values of each awaited parameter of a deferred node, from its producers' results.
+        """Find the values of each awaited parameter of a deferred node, from its producers' results.
 
         Args:
             node: The deferred fan-out.
@@ -124,11 +124,26 @@ class GraphGrowth(Protocol):
         ...
 
     def check_added(self, runs: Sequence[RunId]) -> str | None:
-        """The error for runs a fan-out added, checked against the whole graph, or None."""
+        """Check runs that a fan-out added against the whole graph.
+
+        Args:
+            runs: The ids of the added runs.
+
+        Returns:
+            The error to show; None when the runs are sound.
+        """
         ...
 
     def check_source(self, run_id: RunId, envelope: ResultEnvelope) -> str | None:
-        """The error for a source that finished, checked against every write in the graph, or None."""
+        """Check a source that finished against every write in the graph.
+
+        Args:
+            run_id: The source's run.
+            envelope: The source's result.
+
+        Returns:
+            The error to show; None when the source is sound.
+        """
         ...
 
 
@@ -136,11 +151,19 @@ class Events(Protocol):
     """Where the scheduler reports what happens to runs."""
 
     def record(self, record: LogRecord) -> None:
-        """Show a log record of a run."""
+        """Show a log record of a run.
+
+        Args:
+            record: The record, which is shown as it arrives.
+        """
         ...
 
     def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
-        """A run ended, by running or by being restored.
+        """Take in a run that ended, by running or by being restored.
+
+        Args:
+            run_id: The run.
+            envelope: What the run reported.
 
         Raises:
             UsageError: What the run ended with isn't what a fan-out was planned from.
@@ -149,7 +172,12 @@ class Events(Protocol):
         ...
 
     def failed(self, run_id: RunId, error: ErrorInfo) -> None:
-        """A run failed, or couldn't fan out."""
+        """Report a run that failed, or a fan-out that couldn't expand.
+
+        Args:
+            run_id: The run that failed, or the consumer of the fan-out.
+            error: What went wrong.
+        """
         ...
 
 
@@ -176,7 +204,7 @@ class Scheduler:
         only: Collection[RunId] | None = None,
         done: Mapping[RunId, ResultEnvelope] | None = None,
     ) -> None:
-        """Prepares a scheduler for one graph.
+        """Set up a scheduler for one graph.
 
         Args:
             graph: The graph of runs to execute. Fan-outs add runs to it.
@@ -186,7 +214,7 @@ class Scheduler:
             planner: Decides each run.
             growth: Expands fan-outs and checks the runs they add.
             events: Receives what happens to runs.
-            keep_going: Whether to run what doesn't depend on a failed run, instead of stopping at the first failure.
+            keep_going: Run what doesn't depend on a failed run, instead of stopping at the first failure.
             max_running: The most runs executing at once.
             only: The runs to execute. All of them when None.
             done: The envelopes of runs that already finished.
@@ -219,7 +247,11 @@ class Scheduler:
         self._failed = False
 
     def run(self) -> Summary:
-        """Run everything in the graph that can run, and return what happened."""
+        """Run everything in the graph that can run.
+
+        Returns:
+            What happened to every run.
+        """
         self._add([r for r in self.graph.order if self._only is None or r in self._only or r in self._done])
         try:
             while True:
@@ -252,14 +284,21 @@ class Scheduler:
     # graph -----------------------------------------------------------------------------------------------
 
     def _may_start(self) -> bool:
+        """Say whether a new run may start.
+
+        Returns:
+            True with `keep_going`, otherwise until a run has failed.
+        """
         return self.keep_going or not self._failed
 
     def _start_ready(self) -> bool:
         """Decide ready runs, and start the ones there is room for.
 
         A run that is up to date or is restored takes no slot, so runs are decided while the slots are full
-        too: one per call, so that the running ones are still followed. Returns whether more are waiting to
-        be decided.
+        too: one per call, so that the running ones are still followed.
+
+        Returns:
+            True when more runs are waiting to be decided.
         """
         while self._may_start():
             full = len(self._running) >= self.max_running
@@ -280,6 +319,13 @@ class Scheduler:
 
         Every edge of every new run is registered before anything is settled, so a run can't become ready
         before it has found all it waits for.
+
+        Args:
+            runs: The ids of the new runs.
+
+        Raises:
+            ValueError: A run waits for a run the scheduler wasn't given, or, when it is limited to some runs, for a
+                fan-out.
         """
         for run_id in runs:
             self._status[run_id] = RunStatus.PENDING
@@ -327,19 +373,34 @@ class Scheduler:
             self._settle(node)
 
     def _register_node(self, node: Deferred) -> None:
+        """Record what a deferred fan-out waits for.
+
+        Args:
+            node: The fan-out. It waits for the runs whose results it sweeps.
+        """
         self._nodes[node.id] = node
         self._needs[node.id] = set()
         for _, producer in node.awaiting:
             self._wait(node.id, producer)
 
     def _wait(self, who: str, prerequisite: str) -> None:
+        """Record that a run or node waits for another, unless that one is done.
+
+        Args:
+            who: The run or node that waits.
+            prerequisite: The run or node it waits for.
+        """
         if self._status.get(prerequisite) == RunStatus.DONE:
             return
         self._needs[who].add(prerequisite)
         self._waiters.setdefault(prerequisite, []).append(who)
 
     def _settle(self, who: str) -> None:
-        """A run or node whose prerequisites are all done becomes ready, or expands."""
+        """Make a run ready, or expand a node, when everything it waits for is done.
+
+        Args:
+            who: The run or node.
+        """
         if self._needs.get(who):
             return
         if who in self._nodes:
@@ -349,6 +410,13 @@ class Scheduler:
             heapq.heappush(self._ready, (self._rank[who], who))
 
     def _expand(self, node: Deferred) -> None:
+        """Expand a deferred fan-out whose producers have finished.
+
+        The runs it adds are scheduled. When the expansion fails, the consumer fails and what depends on it isn't run.
+
+        Args:
+            node: The fan-out.
+        """
         consumer = node.consumer
         try:
             values = self.growth.fan_out(node, self._results)
@@ -372,7 +440,12 @@ class Scheduler:
         self._settle(consumer)
 
     def _stop_dependants(self, failed: RunId, cause: RunId) -> None:
-        """Mark every run that waits, directly or not, for `failed` as not run because of `cause`."""
+        """Mark every run that waits, directly or not, for a failed run as not run.
+
+        Args:
+            failed: The run that failed or wasn't run.
+            cause: The run to name as the reason for each run that is stopped.
+        """
         todo = [failed]
         while todo:
             for waiter in self._waiters.pop(todo.pop(), ()):
@@ -385,7 +458,12 @@ class Scheduler:
                     todo.append(waiter)
 
     def _not_run(self, run_id: RunId, cause: RunId) -> None:
-        """The run `run_id` can't run because `cause` (or what stopped `cause`) failed."""
+        """Mark a run as not run because a run it depends on failed, and stop what depends on it.
+
+        Args:
+            run_id: The run that can't run.
+            cause: The failed run it depends on, or a run that stopped that one.
+        """
         if self._status.get(run_id) != RunStatus.PENDING:
             return
         root = self._cause.get(cause, cause)
@@ -396,6 +474,13 @@ class Scheduler:
     # runs ------------------------------------------------------------------------------------------------
 
     def _start(self, run_id: RunId) -> None:
+        """Decide a run and start it, complete it or send it to be restored.
+
+        The run is held for a free slot when it has to run and none is free.
+
+        Args:
+            run_id: The ready run.
+        """
         action: Start | UpToDate | Restore = Start()
         if run_id not in self._missed:
             try:
@@ -421,7 +506,14 @@ class Scheduler:
         self._running[handle] = (run_id, Follower(item.log), item)
 
     def _restored(self, future: Future, run_id: RunId) -> None:
-        """A restoration ended: the run is complete, fails, or, when there was nothing to restore, runs."""
+        """Take in a restoration that ended.
+
+        The run is complete, fails, or, when there was nothing to restore, runs.
+
+        Args:
+            future: The restoration.
+            run_id: The run it belongs to.
+        """
         try:
             envelope = future.result()
         except (UsageError, OSError) as e:
@@ -435,6 +527,13 @@ class Scheduler:
         heapq.heappush(self._ready, (self._rank[run_id], run_id))
 
     def _finish(self, end: End) -> None:
+        """Take in a run that a worker ended.
+
+        The run's last log records are shown, and a source's result is checked against the graph.
+
+        Args:
+            end: How the run ended.
+        """
         run_id, follower, item = self._running.pop(end.handle)
         for record in follower.poll():
             self.events.record(record)
@@ -453,7 +552,12 @@ class Scheduler:
         self._complete(run_id, envelope)
 
     def _complete(self, run_id: RunId, envelope: ResultEnvelope) -> None:
-        """A run has its result, from a worker or from the cache."""
+        """Record the result of a run, from a worker or from the cache, and move what waits for it.
+
+        Args:
+            run_id: The run.
+            envelope: Its result.
+        """
         try:
             self.events.finished(run_id, envelope)
         except (UsageError, OSError) as e:
@@ -475,12 +579,29 @@ class Scheduler:
 
 
 def _failed_envelope(run_id: RunId, kind: str, error: Exception) -> ResultEnvelope:
-    """The result of a run that couldn't be decided, restored or finished because of `error`."""
+    """Build the result of a run that couldn't be decided, restored or finished because of an error.
+
+    Args:
+        run_id: The run.
+        kind: The failure's kind, which the report names.
+        error: The error that stopped the run.
+
+    Returns:
+        A failed envelope whose error shows the message of `error`.
+    """
     return ResultEnvelope(run=run_id, status=protocol.Status.FAILED, error=ErrorInfo(kind, str(error), "", True))
 
 
 def died_message(status: int | None, detail: str = "") -> str:
-    """What to tell the user when a worker ended without reporting a result."""
+    """Word what to tell the user when a worker ended without reporting a result.
+
+    Args:
+        status: The worker's exit status, negative for a signal; None when it isn't known.
+        detail: The end of the worker's error output, shown when there is any.
+
+    Returns:
+        The message.
+    """
     if status is not None and status < 0:
         text = f"the worker was killed by signal {-status}"
     else:
