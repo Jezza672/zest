@@ -191,7 +191,9 @@ def restore(
     it learns the digests of the files that were written, with their new stats.
 
     Raises:
-        RestoreBlocked: a file Zest has no copy of is in the way and `force` isn't set.
+        RestoreBlocked: a file Zest has no copy of is in the way and `force` isn't set. When a file edited after
+            the first check stops a location, that location's manifest lists the files Zest wrote that are still
+            in place, unchanged, and names no entry; no location is left being written.
         entries.EntryGone: the entry was removed or replaced by another invocation while it was being restored.
             The location being written is left with a manifest that lists what is in place and names no entry.
         OSError: a file can't be written.
@@ -206,10 +208,16 @@ def restore(
         manifests.begin(layout, location, run, behind)
         kept = {f.rel for f in files if f.local}
         root = next((f for f in files if not f.rel), None)
-        if root is not None and root.kind == entries.FILE:
-            _clear_file(location, old, not force)
-        else:
-            empty(layout, location, old, kept, destroy=True, verify=not force)
+        try:
+            if root is not None and root.kind == entries.FILE:
+                _clear_file(location, old, not force)
+            else:
+                empty(layout, location, old, kept, destroy=True, verify=not force)
+        except RestoreBlocked:
+            # The files already removed are gone. The manifest lists what Zest wrote that is still in place and
+            # unchanged, and names no entry, so the next run empties it and moves the edited file aside.
+            manifests.finish(layout, location, run, behind, before=manifests.scan(location), old=old)
+            raise
         try:
             try:
                 _write(entry, location, files, index)

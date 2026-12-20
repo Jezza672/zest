@@ -29,8 +29,6 @@ from pathlib import Path
 
 import pytest
 
-pytest_plugins = ["pytester"]
-
 SUPPORT = Path(__file__).parent / "support"
 
 

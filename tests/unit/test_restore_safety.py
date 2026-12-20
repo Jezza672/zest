@@ -456,3 +456,48 @@ def test_an_entry_lost_during_a_restore_leaves_nothing_that_is_rescued_or_up_to_
     assert manifest.values == behind
     assert facts.location_state(layout, out, NAME, True) == facts.OTHER
     assert restore.empty(layout, out, manifest) == []
+
+
+def test_a_restore_stopped_by_a_late_edit_leaves_no_location_being_written(layout, tmp_path, monkeypatch):
+    first = str(tmp_path / "first")
+    second = str(tmp_path / "second")
+    (tmp_path / "src-1").write_bytes(b"1")
+    (tmp_path / "src-2").write_bytes(b"2")
+    files = (
+        entries.OutFile("", entries.DIR, 0o755),
+        entries.OutFile("a.txt", entries.FILE, 0o644, 1, b"a" * 32, None, str(tmp_path / "src-1")),
+        entries.OutFile("z.txt", entries.FILE, 0o644, 1, b"z" * 32, None, str(tmp_path / "src-2")),
+    )
+    new = entries.NewEntry(
+        "t", "tid", "ef" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {},
+        [entries.OutLocation(first, files[:2]), entries.OutLocation(second, files)],
+    )  # fmt: skip
+    entries.store(layout, new)
+    entry = entries.read(layout, "tid", "ef" * 32)
+    assert entry is not None
+    for location in (first, second):
+        put(f"{location}/a.txt", "zest's old a")
+        put(f"{location}/z.txt", "zest's old z")
+        written_by_zest(layout, location)
+    real = restore._write
+    calls = []
+
+    def write_then_edit(*args):
+        real(*args)
+        calls.append(args[1])
+        if len(calls) == 1:
+            put(f"{second}/a.txt", "an edit saved while the restore ran")
+
+    monkeypatch.setattr(restore, "_write", write_then_edit)
+    with pytest.raises(restore.RestoreBlocked) as stop:
+        restore.restore(layout, entry, "run-1", NAME, {})
+    assert stop.value.paths == [f"{second}/a.txt"]
+    assert Path(second, "a.txt").read_text() == "an edit saved while the restore ran"
+    for location in (first, second):
+        manifest = manifests.read(layout, location)
+        assert manifest is not None and manifest.state == manifests.WRITTEN
+    stopped = manifests.read(layout, second)
+    assert stopped is not None and stopped.entry is None
+    moved = restore.empty(layout, second, stopped)
+    assert [m.original for m in moved] == [f"{second}/a.txt"]
+    assert not os.path.exists(f"{second}/z.txt")

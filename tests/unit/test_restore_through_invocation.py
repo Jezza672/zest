@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from zest.core import decide
 from zest.core.encoding import encode
 from zest.session.invocation import _blocked_message, _values_behind
@@ -112,26 +114,38 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
     assert given == (facts.OTHER,)
 
 
-def test_threads_sharing_a_file_index_lose_no_record(tmp_path):
+@pytest.mark.parametrize("operation", ["load", "save"])
+def test_a_file_index_isnt_changed_by_another_thread_while_it_reads_or_merges_the_disk(tmp_path, operation):
+    """`load` and `save` read the file on disk and then merge it with the records; a record made by another thread
+    in between has to wait until they are done."""
     layout = create_root(str(tmp_path / "project"))
     index = FileIndex(layout)
     stat = (1, 2, 3, 4, 5)
-    start = threading.Barrier(5)
+    index.record("/f/first", stat, b"d" * 32)
+    reading = threading.Event()
+    release = threading.Event()
+    recorded = threading.Event()
+    real = index._read_disk
 
-    def record_many(worker):
-        start.wait()
-        for n in range(200):
-            index.record(f"/f/{worker}/{n}", stat, b"d" * 32)
-            if n % 50 == 0:
-                index.load()
+    def slow_read_disk():
+        reading.set()
+        assert release.wait(10)
+        return real()
 
-    threads = [threading.Thread(target=record_many, args=(w,)) for w in range(4)]
-    for t in threads:
-        t.start()
-    start.wait()
-    for t in threads:
-        t.join()
-    index.save()
-    reread = FileIndex(layout)
-    reread.load()
-    assert len(reread._records) == 800
+    index._read_disk = slow_read_disk
+    first = threading.Thread(target=getattr(index, operation))
+    first.start()
+    assert reading.wait(10)
+
+    def record_second():
+        index.record("/f/second", stat, b"e" * 32)
+        recorded.set()
+
+    second = threading.Thread(target=record_second)
+    second.start()
+    assert not recorded.wait(0.3), "a record was made while the index was reading the disk"
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert recorded.is_set()
+    assert set(index._records) >= {"/f/first", "/f/second"}

@@ -9,12 +9,12 @@ import pickle
 import shutil
 import tempfile
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import NamedTuple
 
 from zest.core import ir, keys
 from zest.exec import capture
-from zest.exec.protocol import FAILED, OK, ErrorInfo, ResultEnvelope, WorkItem
+from zest.exec.protocol import FAILED, OK, UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, WorkItem
 from zest.frontend import loader, points, walk
 from zest.frontend.declarations import TaskFailed
 from zest.state import entries, hashing, history, logs, manifests, restore
@@ -221,6 +221,9 @@ class Runtime:
                     )
                 )
             locations.append(entries.OutLocation(location, tuple(files)))
+        unmatched = _unmatched_local(item.local, locations, outs)
+        if unmatched:
+            capture.warn(_unmatched_local_warning(item.task.locator.name, unmatched))
         return _Outputs(keys.combine(h), tuple(locations), self.index.export(paths))
 
     def _changed(self, item: WorkItem) -> list[str]:
@@ -427,6 +430,25 @@ def _value_digest(result: object, base: str, pickled: bytes | None, item: WorkIt
 def _inside(path: str, paths: Collection[str]) -> bool:
     """Whether `path` is one of `paths` or below one."""
     return any(path == p or path.startswith(p + os.sep) for p in paths)
+
+
+def _unmatched_local(
+    patterns: Sequence[str], locations: Sequence[entries.OutLocation], outs: Sequence[str]
+) -> list[str]:
+    """The `local=` patterns that match no file in the `Out` directories `outs` among `locations`."""
+    if not patterns:
+        return []
+    rels = [f.rel for loc in locations if loc.path in outs for f in loc.files if f.kind == entries.FILE and f.rel]
+    return [pattern for pattern in patterns if not any(entries.is_local(rel, [pattern]) for rel in rels)]
+
+
+def _unmatched_local_warning(task: str, patterns: list[str]) -> str:
+    shown = ", ".join(f"`{p}`" for p in patterns)
+    return (
+        f"`{task}{UNMATCHED_LOCAL}{'s' if len(patterns) > 1 else ''} {shown} that match"
+        f"{'' if len(patterns) > 1 else 'es'} no file in its `Out` directories, so nothing is kept out of the "
+        "cache for it. Patterns start at the output directory, as in `waves/**`"
+    )
 
 
 def _changed_warning(task: str, changed: list[str]) -> str:

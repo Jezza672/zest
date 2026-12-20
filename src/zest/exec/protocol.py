@@ -16,6 +16,9 @@ FAILED = 1
 CANCELLED = 2
 NOT_STORED = 3
 
+# The words that mark a run's warning about `local=` patterns that match nothing; the invoker shows it once per task.
+UNMATCHED_LOCAL = "` has `local=` pattern"
+
 
 class HeaderError(Exception):
     """The header a worker or job was given isn't the one it expects."""

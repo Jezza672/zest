@@ -36,4 +36,4 @@ line-length = 120
 testpaths = ["tests"]
 timeout = 300
 markers = ["bench: timing benchmarks, not run by default", "slow: multi-process tests that wait for timeouts"]
-addopts = "-m 'not bench'"
+addopts = "-m 'not bench' -p pytester"

@@ -103,6 +103,19 @@ class TestLocalOutputs:
         assert project.zest("sim").ok
         assert _tree_size(cache) >= 2_000_000
 
+    def test_a_pattern_that_matches_no_output_file_gives_a_warning(self, project):
+        """A mistyped pattern would store the outputs in the cache without a sign, so Zest warns about it."""
+        project.zestfile(LOCAL.replace('local=["waves/**"]', 'local=["wave/**"]'))
+        r = project.zest("sim")
+        assert r.ok, r
+        assert "warning:" in r.err and "wave/**" in r.err, r
+
+    def test_a_pattern_that_matches_gives_no_warning(self, project):
+        project.zestfile(LOCAL)
+        r = project.zest("sim")
+        assert r.ok, r
+        assert "warning:" not in r.err, r
+
     def test_log_is_still_available(self, project):
         project.zestfile(LOCAL)
         assert project.zest("sim").ok
