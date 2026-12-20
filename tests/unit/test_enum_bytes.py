@@ -33,18 +33,32 @@ def test_flags_combine_as_a_bit_set():
 
 
 def test_decision_and_location_words_are_plain_strings():
-    assert _members(decide.Outcome) == {
+    assert _members(decide.Action) == {
         "EVALUATE": "evaluate",
         "UP_TO_DATE": "up-to-date",
         "RESTORE": "restore",
         "RUN": "run",
         "UNKNOWN": "unknown",
     }
-    assert _members(decide.Phase) == {"PLAN": "plan", "EXECUTE": "execute"}
+    assert _members(decide.Reason) == {
+        "SOURCE": "source",
+        "INTERACTIVE": "interactive",
+        "DOWNSTREAM_OF_INTERACTIVE": "downstream-of-interactive",
+        "RERUN": "rerun",
+        "ALWAYS": "always",
+        "NOT_CACHED": "not-cached",
+        "MODIFIES": "modifies",
+        "PENDING": "pending",
+        "NO_ENTRY": "no-entry",
+        "UP_TO_DATE": "up-to-date",
+        "RESTORE": "restore",
+    }
+    assert _members(planning.Phase) == {"PLAN": "plan", "EXECUTE": "execute"}
+    assert "phase" not in decide.RunFacts._fields
     states = {"HOLDS": "holds", "BEING_WRITTEN": "being-written", "OTHER": "other", "MISSING": "missing"}
     assert _members(decide.LocationState) == states
     assert _members(facts.LocationState) == states
-    assert f"{decide.Outcome.UP_TO_DATE}" == "up-to-date"
+    assert f"{decide.Action.UP_TO_DATE}" == "up-to-date"
 
 
 def test_envelope_status_and_run_status_values():

@@ -9,10 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from zest.core import decide
 from zest.core.encoding import encode
 from zest.session.invocation import _blocked_message, _values_behind
-from zest.session.planning import Planner
+from zest.session.planning import Phase, Planner
 from zest.state import entries, facts, manifests, restore
 from zest.state.fileindex import FileIndex
 from zest.state.layout import create_root
@@ -107,7 +106,7 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
     spec = SimpleNamespace(id="tid", full_path="t")
     key = bytes.fromhex("ab" * 32)
     args = (spec, key, [str(out)], ())
-    header, planned = planner.entry_facts(*args, phase=decide.Phase.PLAN)  # ty: ignore[invalid-argument-type]
+    header, planned = planner.entry_facts(*args, phase=Phase.PLAN)  # ty: ignore[invalid-argument-type]
     assert header is not None and planned == (facts.LocationState.HOLDS,)
     _, executing = planner.entry_facts(*args)  # ty: ignore[invalid-argument-type]
     assert executing == (facts.LocationState.OTHER,)

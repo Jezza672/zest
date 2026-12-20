@@ -4,7 +4,7 @@ import pytest
 
 from zest.core import ir
 from zest.core.check import check
-from zest.core.decide import Facts, Outcome, Phase, decide
+from zest.core.decide import Action, Decision, Reason, RunFacts, action_for
 from zest.core.encoding import encode
 from zest.core.errors import CallbackError, UsageError
 from zest.core.expand import Expander
@@ -403,31 +403,31 @@ def test_deferred_points_share_runs_with_the_rest_of_the_graph():
     assert [texts(r)["prop"] for r in delta.runs] == ["p2"]
 
 
-def test_decide_evaluates_a_source():
-    assert decide(Facts(kind=ir.Kind.SOURCE)).outcome == Outcome.EVALUATE
+def test_action_for_evaluates_a_source():
+    assert action_for(RunFacts(kind=ir.Kind.SOURCE)).action == Action.EVALUATE
 
 
-def test_decide_runs_a_task_that_isnt_cached():
-    d = decide(Facts(flags=ir.Flag(0)))
-    assert (d.outcome, d.reason) == (Outcome.RUN, ("not-cached",))
+def test_action_for_runs_a_task_that_isnt_cached():
+    d = action_for(RunFacts(flags=ir.Flag(0)))
+    assert (d.action, d.reason) == (Action.RUN, Reason.NOT_CACHED)
 
 
-def test_decide_runs_a_cached_task_whose_inputs_are_known_because_there_is_no_entry():
-    d = decide(Facts(flags=ir.Flag.CACHED))
-    assert (d.outcome, d.reason) == (Outcome.RUN, ("no-entry",))
+def test_action_for_runs_a_cached_task_whose_inputs_are_known_because_there_is_no_entry():
+    d = action_for(RunFacts(flags=ir.Flag.CACHED))
+    assert (d.action, d.reason) == (Action.RUN, Reason.NO_ENTRY)
 
 
-def test_decide_says_unknown_for_a_cached_task_with_a_pending_run():
-    d = decide(Facts(phase=Phase.PLAN, flags=ir.Flag.CACHED, pending="r1"))
-    assert (d.outcome, d.reason) == (Outcome.UNKNOWN, ("pending", "r1"))
+def test_action_for_says_unknown_for_a_cached_task_with_a_pending_run():
+    d = action_for(RunFacts(flags=ir.Flag.CACHED, pending="r1"))
+    assert d == Decision(Action.UNKNOWN, Reason.PENDING, ("r1",))
 
 
-def test_decide_runs_always_rerun_and_downstream_of_interactive_with_their_reasons():
-    assert decide(Facts(flags=ir.Flag.CACHED | ir.Flag.ALWAYS, pending="r1")).reason == ("always",)
-    assert decide(Facts(flags=ir.Flag.CACHED, rerun=True)).reason == ("rerun",)
-    d = decide(Facts(flags=ir.Flag.CACHED, downstream_of_interactive=True))
-    assert (d.outcome, d.reason) == (Outcome.RUN, ("downstream-of-interactive",))
+def test_action_for_runs_always_rerun_and_downstream_of_interactive_with_their_reasons():
+    assert action_for(RunFacts(flags=ir.Flag.CACHED | ir.Flag.ALWAYS, pending="r1")).reason == Reason.ALWAYS
+    assert action_for(RunFacts(flags=ir.Flag.CACHED, rerun=True)).reason == Reason.RERUN
+    d = action_for(RunFacts(flags=ir.Flag.CACHED, downstream_of_interactive=True))
+    assert (d.action, d.reason) == (Action.RUN, Reason.DOWNSTREAM_OF_INTERACTIVE)
 
 
-def test_decide_runs_an_interactive_task():
-    assert decide(Facts(flags=ir.Flag.INTERACTIVE)).reason == ("interactive",)
+def test_action_for_runs_an_interactive_task():
+    assert action_for(RunFacts(flags=ir.Flag.INTERACTIVE)).reason == Reason.INTERACTIVE

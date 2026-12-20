@@ -793,10 +793,10 @@ class Invocation:
                 rows.append((spec.name, "?" if tid in waiting else str(len(runs)), "not run", f"{culprit} failed"))
                 continue
             pending = _pending_run(graph, runs)
-            facts = decide.Facts(phase=decide.Phase.PLAN, kind=spec.kind, flags=spec.flags, pending=pending)
-            decision = decide.decide(facts)
+            facts = decide.RunFacts(kind=spec.kind, flags=spec.flags, pending=pending)
+            decision = decide.action_for(facts)
             count = "?" if tid in waiting else str(len(runs))
-            rows.append((spec.name, count, decision.outcome, _reason(decision, graph, specs)))
+            rows.append((spec.name, count, decision.action, _reason(decision, graph, specs)))
         shown = {row[0] for row in rows}
         for name, source in self._dropped:
             if source not in shown:
@@ -1023,17 +1023,17 @@ def _run_label(name: str, own: Sequence[tuple[str, Encoded]]) -> str:
     return f"{name} ({' '.join(given)})" if given else name
 
 
-_REASONS = {
-    "source": "evaluated on every invocation",
-    "interactive": "interactive",
-    "downstream-of-interactive": "downstream of an interactive run",
-    "rerun": "--rerun",
-    "always": "always runs",
-    "not-cached": "not cached",
-    "modifies": "modifies files",
-    "no-entry": "no entry yet",
-    "up-to-date": "up to date",
-    "restore": "restore",
+_REASONS: dict[decide.Reason, str] = {
+    decide.Reason.SOURCE: "evaluated on every invocation",
+    decide.Reason.INTERACTIVE: "interactive",
+    decide.Reason.DOWNSTREAM_OF_INTERACTIVE: "downstream of an interactive run",
+    decide.Reason.RERUN: "--rerun",
+    decide.Reason.ALWAYS: "always runs",
+    decide.Reason.NOT_CACHED: "not cached",
+    decide.Reason.MODIFIES: "modifies files",
+    decide.Reason.NO_ENTRY: "no entry yet",
+    decide.Reason.UP_TO_DATE: "up to date",
+    decide.Reason.RESTORE: "restore",
 }
 
 
@@ -1075,11 +1075,23 @@ def _pending_run(graph: Graph, runs: list) -> str | None:
 
 
 def _reason(decision: decide.Decision, graph: Graph, specs: dict[str, TaskSpec]) -> str:
-    code = decision.reason[0]
-    if code == "pending":
-        name = specs[graph.runs[decision.reason[1]].task].name
+    """The text `--plan` shows for why a run got its decision.
+
+    `Reason.PENDING` is worded from the pending run's task name. Every other reason is worded from `_REASONS`,
+    which leaves out `Reason.PENDING`.
+
+    Args:
+        decision: The decision to explain.
+        graph: The graph holding the runs, used to find the pending run's task.
+        specs: The task specs by id, used to find the pending task's name.
+
+    Returns:
+        The reason as one phrase.
+    """
+    if decision.reason == decide.Reason.PENDING:
+        name = specs[graph.runs[decision.detail[0]].task].name
         return f"its inputs depend on `{name}`, which hasn't run yet"
-    return _REASONS[code]
+    return _REASONS[decision.reason]
 
 
 class _Hooks:
@@ -1310,8 +1322,7 @@ class _Hooks:
             self._prep[run_id] = prep
             if not rerun:
                 header, states = self.planner.entry_facts(spec, prep.key, locations, keyed, read=read)
-        facts = decide.Facts(
-            phase=decide.Phase.EXECUTE,
+        facts = decide.RunFacts(
             kind=spec.kind,
             flags=flags,
             rerun=rerun,
@@ -1320,19 +1331,15 @@ class _Hooks:
             locations=states,
             modifies=True if spec.outputs.modifies else None,
         )
-        decision = decide.decide(facts)
-        if (
-            decision.outcome not in (decide.Outcome.UP_TO_DATE, decide.Outcome.RESTORE)
-            or prep is None
-            or header is None
-        ):
+        decision = decide.action_for(facts)
+        if decision.action not in (decide.Action.UP_TO_DATE, decide.Action.RESTORE) or prep is None or header is None:
             return None
         key = prep.key.hex()
         name = entries.entry_id(spec.id, key)
         entry = entries.read(inv.layout, spec.id, key, with_data=False)
         if entry is None:
             return None
-        if decision.outcome == decide.Outcome.UP_TO_DATE:
+        if decision.action == decide.Action.UP_TO_DATE:
             if not restore.local_intact(entry, inv.index):
                 self._stale.add(run_id)
                 return None

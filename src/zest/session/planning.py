@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, NamedTuple
 
-from zest.core import decide, ir, keys
+from zest.core import ir, keys
 from zest.core.encoding import NotEncodable, paths_in
 from zest.core.expand import Graph, Run
 from zest.frontend import codedigest
@@ -22,6 +22,13 @@ if TYPE_CHECKING:
     # Invocation imports this module, so the import is for annotations only.
     from zest.exec.protocol import ResultEnvelope
     from zest.session.invocation import Invocation
+
+
+class Phase(StrEnum):
+    """The mode `entry_facts` checks output locations in."""
+
+    PLAN = "plan"
+    EXECUTE = "execute"
 
 
 class ContentKind(StrEnum):
@@ -241,7 +248,7 @@ class Planner:
         key: bytes,
         locations: list[str],
         keyed: entries.Values,
-        phase: decide.Phase = decide.Phase.EXECUTE,
+        phase: Phase = Phase.EXECUTE,
         read: Mapping[str, manifests.Manifest | None] | None = None,
     ) -> tuple[entries.Header | None, tuple[str, ...]]:
         """Looks up the cache entry for a run and checks its output locations against it.
@@ -251,7 +258,7 @@ class Planner:
             key: The run's cache key.
             locations: The run's output locations.
             keyed: The run's keyed parameter values.
-            phase: `decide.Phase.PLAN` checks a location by its manifest alone; `decide.Phase.EXECUTE` checks every
+            phase: `Phase.PLAN` checks a location by its manifest alone; `Phase.EXECUTE` checks every
                 file's stat.
             read: Manifests already read, by location, with None for a location that has none. These aren't
                 read again.
@@ -266,4 +273,4 @@ class Planner:
         if header is None:
             return None, ()
         name = entries.entry_id(spec.id, key.hex())
-        return header, facts.location_states(layout, locations, name, phase != decide.Phase.PLAN, read)
+        return header, facts.location_states(layout, locations, name, phase != Phase.PLAN, read)

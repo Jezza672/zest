@@ -323,23 +323,23 @@ CACHED = ir.Flag.CACHED
 HOLD, MISS = decide.LocationState.HOLDS, decide.LocationState.MISSING
 
 
-def outcome(**kw) -> str:
+def decision(**kw) -> decide.Decision:
     base: dict[str, Any] = {"flags": CACHED, "key": b"k", "entry": object(), "locations": (HOLD,)}
     base.update(kw)
-    return decide.decide(decide.Facts(**base)).outcome
+    return decide.action_for(decide.RunFacts(**base))
 
 
 def test_a_source_is_evaluated():
-    assert decide.decide(decide.Facts(kind=ir.Kind.SOURCE)).outcome == decide.Outcome.EVALUATE
+    assert decide.action_for(decide.RunFacts(kind=ir.Kind.SOURCE)).action == decide.Action.EVALUATE
 
 
 def test_a_cached_task_with_an_entry_and_its_outputs_in_place_is_up_to_date():
-    assert outcome() == decide.Outcome.UP_TO_DATE
+    assert decision() == decide.Decision(decide.Action.UP_TO_DATE, decide.Reason.UP_TO_DATE)
 
 
 def test_a_cached_task_with_an_entry_and_outputs_not_in_place_is_restored():
     for state in (decide.LocationState.MISSING, decide.LocationState.OTHER, decide.LocationState.BEING_WRITTEN):
-        assert outcome(locations=(HOLD, state)) == decide.Outcome.RESTORE
+        assert decision(locations=(HOLD, state)) == decide.Decision(decide.Action.RESTORE, decide.Reason.RESTORE)
 
 
 def test_a_hash_clash_at_lookup_is_a_miss(layout):
@@ -352,30 +352,52 @@ def test_a_hash_clash_at_lookup_is_a_miss(layout):
 
 
 def test_a_cached_task_with_no_entry_runs():
-    assert outcome(entry=None) == decide.Outcome.RUN
-    assert decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=None)).reason == ("no-entry",)
+    assert decision(entry=None) == decide.Decision(decide.Action.RUN, decide.Reason.NO_ENTRY)
+    assert decide.action_for(decide.RunFacts(flags=CACHED, key=b"k", entry=None)).reason == decide.Reason.NO_ENTRY
 
 
 def test_a_task_with_nothing_to_place_and_an_entry_is_up_to_date():
-    assert outcome(locations=()) == decide.Outcome.UP_TO_DATE
+    assert decision(locations=()) == decide.Decision(decide.Action.UP_TO_DATE, decide.Reason.UP_TO_DATE)
 
 
 def test_a_task_with_no_key_runs_even_with_an_entry():
-    assert outcome(key=None) == decide.Outcome.RUN
+    assert decision(key=None) == decide.Decision(decide.Action.RUN, decide.Reason.NO_ENTRY)
 
 
 def test_rerun_always_and_uncached_tasks_run_even_with_an_entry():
-    rerun = decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=object(), rerun=True))
-    assert (rerun.outcome, rerun.reason) == (decide.Outcome.RUN, ("rerun",))
-    assert outcome(flags=CACHED | ir.Flag.ALWAYS) == decide.Outcome.RUN
-    assert outcome(flags=0) == decide.Outcome.RUN
+    rerun = decide.action_for(decide.RunFacts(flags=CACHED, key=b"k", entry=object(), rerun=True))
+    assert (rerun.action, rerun.reason) == (decide.Action.RUN, decide.Reason.RERUN)
+    assert decision(flags=CACHED | ir.Flag.ALWAYS) == decide.Decision(decide.Action.RUN, decide.Reason.ALWAYS)
+    assert decision(flags=0) == decide.Decision(decide.Action.RUN, decide.Reason.NOT_CACHED)
 
 
 def test_a_task_with_pending_inputs_is_unknown():
-    result = decide.decide(decide.Facts(flags=CACHED, pending="r1"))
-    assert (result.outcome, result.reason) == (decide.Outcome.UNKNOWN, ("pending", "r1"))
+    result = decide.action_for(decide.RunFacts(flags=CACHED, pending="r1"))
+    assert result == decide.Decision(decide.Action.UNKNOWN, decide.Reason.PENDING, ("r1",))
 
 
 def test_a_modifies_task_runs():
-    result = decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=object(), modifies=1))
-    assert (result.outcome, result.reason) == (decide.Outcome.RUN, ("modifies",))
+    result = decide.action_for(decide.RunFacts(flags=CACHED, key=b"k", entry=object(), modifies=1))
+    assert result == decide.Decision(decide.Action.RUN, decide.Reason.MODIFIES, ())
+
+
+def test_a_modifies_task_runs_before_a_pending_input_is_considered():
+    facts_ = decide.RunFacts(flags=CACHED, modifies=1, pending="r1")
+    assert decide.action_for(facts_) == decide.Decision(decide.Action.RUN, decide.Reason.MODIFIES, ())
+
+
+def test_each_rule_wins_over_the_next_when_both_apply():
+    both = [
+        (decide.RunFacts(kind=ir.Kind.SOURCE, flags=ir.Flag.INTERACTIVE), decide.Reason.SOURCE),
+        (decide.RunFacts(flags=ir.Flag.INTERACTIVE, downstream_of_interactive=True), decide.Reason.INTERACTIVE),
+        (decide.RunFacts(downstream_of_interactive=True, rerun=True), decide.Reason.DOWNSTREAM_OF_INTERACTIVE),
+        (decide.RunFacts(rerun=True, flags=ir.Flag.ALWAYS), decide.Reason.RERUN),
+        (decide.RunFacts(flags=ir.Flag.ALWAYS), decide.Reason.ALWAYS),
+        (decide.RunFacts(flags=ir.Flag(0), modifies=1), decide.Reason.NOT_CACHED),
+        (decide.RunFacts(flags=CACHED, modifies=1, pending="r1"), decide.Reason.MODIFIES),
+        (decide.RunFacts(flags=CACHED, pending="r1", key=None), decide.Reason.PENDING),
+        (decide.RunFacts(flags=CACHED, key=None, locations=(HOLD,)), decide.Reason.NO_ENTRY),
+        (decide.RunFacts(flags=CACHED, key=b"k", entry=object(), locations=(HOLD,)), decide.Reason.UP_TO_DATE),
+    ]
+    for run_facts, reason in both:
+        assert decide.action_for(run_facts).reason == reason
