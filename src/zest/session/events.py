@@ -94,13 +94,23 @@ class RunEvents:
         """
         self._assumed.update({run_id: env.result_digest for run_id, env in results.items()})
 
-    def record(self, record: LogRecord) -> None:
+    def started(self, run_id: RunId) -> None:
+        """Tell the terminal that a run begins to execute.
+
+        Args:
+            run_id: The run.
+        """
+        run = self.graph.runs[run_id]
+        self.console.run_started(run_id, self.zestfiles.specs[run.task].name, run.own, run_id in self.graph.requested)
+
+    def record(self, run_id: RunId, record: LogRecord) -> None:
         """Show a log record.
 
         A task's warning about `local=` patterns that match nothing is shown once, however many runs of the task
         give it.
 
         Args:
+            run_id: The run that wrote the record.
             record: The record.
         """
         if record.kind == logs.LogKind.WARNING:
@@ -109,7 +119,7 @@ class RunEvents:
                 if text in self._local_warned:
                     return
                 self._local_warned.add(text)
-        self.console.record(record)
+        self.console.record(run_id, record)
 
     def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
         """Take in a run that finished, by running or by being restored.
@@ -124,6 +134,7 @@ class RunEvents:
         Raises:
             UsageError: The run ended with another result than the one a fan-out was planned from.
         """
+        self.console.run_ended(run_id, envelope.status != protocol.Status.OK)
         if envelope.outputs:
             self.workspace.index.merge(envelope.outputs)
         if envelope.restored and envelope.status == protocol.Status.OK and envelope.entry:

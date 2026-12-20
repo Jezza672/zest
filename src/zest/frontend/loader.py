@@ -9,7 +9,7 @@ from types import ModuleType
 from zest.core import ir
 from zest.core.errors import UsageError
 from zest.frontend import globbing, importhook, types
-from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, ParameterDecl, TaskDecl
+from zest.frontend.declarations import POOLS, ChooseDecl, EachDecl, Needs, ParameterDecl, TaskDecl
 from zest.frontend.importhook import ZestfileSource
 
 
@@ -18,10 +18,21 @@ class LoadedZestfile:
 
     It holds the module, the digest of its source, the tasks it owns in definition order and its shared parameters by
     name. `bound` holds every task or source it owns that is bound to a name at its top level, names that start with
-    `_` included.
+    `_` included. `pools` holds the limits of the pools it declares.
     """
 
-    __slots__ = ("bound", "digest", "directory", "module", "module_name", "parameters", "path", "source", "tasks")
+    __slots__ = (
+        "bound",
+        "digest",
+        "directory",
+        "module",
+        "module_name",
+        "parameters",
+        "path",
+        "pools",
+        "source",
+        "tasks",
+    )
 
     def __init__(
         self,
@@ -32,6 +43,7 @@ class LoadedZestfile:
         tasks: dict[str, TaskDecl],
         parameters: dict[str, ParameterDecl] | None = None,
         bound_names: dict[str, TaskDecl] | None = None,
+        pools: dict[str, int] | None = None,
     ) -> None:
         """Gather one Zestfile's module and what it declares.
 
@@ -43,11 +55,13 @@ class LoadedZestfile:
             tasks: The tasks the Zestfile owns, by name, in definition order.
             parameters: The shared parameters, by name.
             bound_names: Every task or source it owns that is bound to a name, by that name.
+            pools: The limit of each pool it declares, by name.
         """
         self.bound: dict[str, TaskDecl] = bound_names or {}
         self.path = path
         self.directory = os.path.dirname(path)
         self.parameters: dict[str, ParameterDecl] = parameters or {}
+        self.pools: dict[str, int] = pools or {}
         self.module = module
         self.module_name = module.__name__
         self.digest = digest
@@ -286,7 +300,14 @@ def _execute(root: str, zestfile: str, found: ZestfileSource) -> LoadedZestfile:
     except Exception as e:
         raise UsageError(_load_failure(zestfile, e)) from e
     return LoadedZestfile(
-        zestfile, module, found.digest, found.source, collect(module), collect_parameters(module), bound(module)
+        zestfile,
+        module,
+        found.digest,
+        found.source,
+        collect(module),
+        collect_parameters(module),
+        bound(module),
+        dict(vars(module).get(POOLS, {})),
     )
 
 

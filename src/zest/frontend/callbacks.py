@@ -296,6 +296,34 @@ class Callbacks:
         except Exception as e:  # noqa: BLE001 -- the user's function may fail with anything
             return CallbackError(f"the function given to `each` failed: {type(e).__name__}: {e}")
 
+    def amount(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> int | CallbackError:
+        """Call the function given to `@uses` for the amount of a resource.
+
+        Args:
+            callback: The key of the function.
+            assignment: The name and encoding of each parameter value the function can take.
+
+        Returns:
+            The amount, or a `CallbackError` when the function fails or doesn't return a whole number of at
+            least 0.
+        """
+        fn, directory = self.functions[callback]
+        try:
+            kwargs = {}
+            for name, enc in assignment:
+                value = self.values.python(enc)
+                if value is not NO_VALUE:
+                    kwargs[name] = value
+            with in_directory(directory):
+                got = fn(**kwargs)  # ty: ignore[not-callable]
+        except Exception as e:  # noqa: BLE001 -- the user's function may fail with anything
+            return CallbackError(f"the function given to `@uses` failed: {type(e).__name__}: {e}")
+        if isinstance(got, bool) or not isinstance(got, int) or got < 0:
+            return CallbackError(
+                f"the function given to `@uses` has to return a whole number of at least 0, not {got!r}"
+            )
+        return got
+
     def result_values(
         self, pickled: bytes | None, task: str = "", producer: str = "", kind: str = "task"
     ) -> list[Encoded] | CallbackError:

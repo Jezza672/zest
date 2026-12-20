@@ -20,8 +20,10 @@ from zest.core.errors import CheckError, RunFailed, UsageError, ZestError
 from zest.core.expand import Awaiting, Expander
 from zest.core.graph import Deferred, Graph
 from zest.core.ir import RunId, TaskSpec, Write
+from zest.core.resources import Offer
 from zest.frontend import globbing, loader, types, values
 from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, TaskDecl
+from zest.session.demands import Demands, describe
 from zest.session.loading import Zestfiles
 from zest.session.ports import CommandLine, Terminal
 
@@ -341,6 +343,7 @@ def expand_graph(
     outcome: Outcome,
     evaluate: Evaluate,
     evaluator: Callable[[], SourceEvaluator],
+    offers: Sequence[Offer] = (),
 ) -> Built:
     """Expand the requested tasks into a graph of runs, evaluating sources, and check it.
 
@@ -358,6 +361,8 @@ def expand_graph(
         evaluate: Which sources to evaluate.
         evaluator: Gives the object that evaluates sources. It is called only when a source has to be
             evaluated.
+        offers: What each executor in use can give. When there are some, a run that uses more of a resource than
+            a pool or every executor can give is an error. A command that doesn't run tasks gives none.
 
     Returns:
         The built graph.
@@ -391,7 +396,7 @@ def expand_graph(
                 evaluation.dropped.append((specs[waiting.requested].name, producer.name))
                 if not args.flag("plan"):
                     console.not_run(typed[waiting.requested])
-    growth = Growth(zestfiles, graph)
+    growth = Growth(zestfiles, graph, offers)
     growth.check_graph(evaluation.results)
     built = Built(expander, graph, wanted, typed, evaluation, growth)
     if evaluate is Evaluate.ALL:
@@ -584,14 +589,18 @@ class Growth(FanOut):
     It gives the scheduler the graph growth interface (wiki Architecture §7, *Scheduler*).
     """
 
-    def __init__(self, zestfiles: Zestfiles, graph: Graph) -> None:
+    def __init__(self, zestfiles: Zestfiles, graph: Graph, offers: Sequence[Offer] = ()) -> None:
         """Prepare to check the runs of a graph.
 
         Args:
             zestfiles: The loaded Zestfiles.
             graph: The graph; runs that fan-outs add later are checked as they are added.
+            offers: What each executor in use can give, which a run's resources are checked against. Without any,
+                resources aren't checked.
         """
         super().__init__(zestfiles, graph)
+        self.offers = offers
+        self.demands = Demands(zestfiles, graph)
         self.access = AccessSet(graph)
         self._written: list[tuple[RunPaths, Write]] = []  # every write of a run that passed the access check
         self._static: dict[str, tuple[RunPaths, _StaticSource]] = {}  # static source runs: label, what they list
@@ -611,6 +620,7 @@ class Growth(FanOut):
         errors += self._static_errors(self.graph.order, runs)
         for run_id, envelope in evaluated.items():
             errors += self._source_errors(run_id, envelope)
+        errors += self._resource_errors(self.graph.order)
         if errors:
             raise CheckError(format_errors(errors))
 
@@ -631,6 +641,10 @@ class Growth(FanOut):
             return str(e)
         errors = check_access(self.graph, paths, self.access)
         errors += self._static_errors(runs, paths)
+        try:
+            errors += self._resource_errors(runs)
+        except UsageError as e:
+            return str(e)
         if errors:
             self.access.forget(runs)
             return format_errors(errors)
@@ -648,6 +662,27 @@ class Growth(FanOut):
         """
         errors = self._source_errors(run_id, envelope)
         return format_errors(errors) if errors else None
+
+    def _resource_errors(self, run_ids: Sequence[RunId]) -> list[CheckError]:
+        """Find the errors for runs that use more of a resource than a pool or every executor can give.
+
+        Args:
+            run_ids: The runs to check.
+
+        Returns:
+            One error for each such run.
+
+        Raises:
+            UsageError: A function that gives an amount fails.
+        """
+        if not self.offers:
+            return []
+        specs = self.zestfiles.specs
+        errors = []
+        for run_id, unmet in self.demands.unmet(run_ids, self.offers):
+            run = self.graph.runs[run_id]
+            errors.append(CheckError(describe(unmet, label(specs[run.task].name, run.own))))
+        return errors
 
     def _static_errors(self, run_ids: Sequence[RunId], runs: list[RunPaths]) -> list[CheckError]:
         """Find the errors for static sources that cover a path some run writes.

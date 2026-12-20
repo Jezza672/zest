@@ -102,7 +102,7 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
     manifests.finish(layout, str(out), "r", entry=NAME)
     (out / "extra.txt").write_text("mine")
     workspace = SimpleNamespace(layout=layout, index=FileIndex(layout))
-    planner = Planner(None, None, None, None, workspace, None)  # ty: ignore[invalid-argument-type]
+    planner = Planner(None, None, None, None, workspace, None, None)  # ty: ignore[invalid-argument-type]
     spec = SimpleNamespace(id="tid", full_path="t")
     key = bytes.fromhex("ab" * 32)
     args = (spec, key, [str(out)], ())

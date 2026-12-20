@@ -6,11 +6,14 @@ import sys
 import pytest
 
 from zest.core.errors import UsageError
+from zest.core.resources import CPUS, Capacity
 from zest.exec import procs
 from zest.frontend import importhook
 from zest.session import loading
 from zest.session import workspace as session_workspace
 from zest.surfaces import args as argmod
+
+ONE_CPU = Capacity({CPUS: 1})
 
 
 @pytest.fixture
@@ -109,7 +112,7 @@ def executors(monkeypatch):
 
 
 def test_a_workspace_creates_nothing_until_its_executor_is_used(tmp_path, executors):
-    with session_workspace.Workspace(str(tmp_path)) as workspace:
+    with session_workspace.Workspace(str(tmp_path), ONE_CPU) as workspace:
         assert not workspace.exists
         assert workspace.executor is workspace.executor
         assert workspace.exists
@@ -120,14 +123,14 @@ def test_a_workspace_creates_nothing_until_its_executor_is_used(tmp_path, execut
 
 
 def test_a_workspace_left_by_an_interrupt_closes_its_executor_with_stop(tmp_path, executors):
-    with pytest.raises(KeyboardInterrupt), session_workspace.Workspace(str(tmp_path)) as workspace:
+    with pytest.raises(KeyboardInterrupt), session_workspace.Workspace(str(tmp_path), ONE_CPU) as workspace:
         workspace.executor  # noqa: B018 -- starts the executor
         raise KeyboardInterrupt
     assert executors == [True]
 
 
 def test_a_workspace_whose_executor_was_never_used_writes_no_usage_record(tmp_path):
-    with session_workspace.Workspace(str(tmp_path)) as workspace:
+    with session_workspace.Workspace(str(tmp_path), ONE_CPU) as workspace:
         pass
     assert not (tmp_path / ".zest").exists()
     assert workspace.used == [] and workspace.stored == []

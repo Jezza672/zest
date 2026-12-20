@@ -18,16 +18,18 @@ from zest.core.encoding import NotEncodable, paths_in
 from zest.core.errors import UsageError
 from zest.core.graph import Graph, Run
 from zest.core.ir import RunId, TaskSpec
+from zest.core.resources import Demand
 from zest.exec import protocol
 from zest.exec.protocol import ResultEnvelope, WorkItem
 from zest.exec.scheduler import Restore, Start, UpToDate
 from zest.frontend import codedigest, globbing
+from zest.session.demands import Demands
 from zest.session.graphing import Evaluation, run_location, run_paths
 from zest.session.items import Outputs, WorkItems
 from zest.session.loading import Zestfiles, relative
 from zest.session.ports import CommandLine, Terminal, rerun_for
 from zest.session.workspace import Workspace
-from zest.state import entries, facts, hashing, history, manifests, modifies, restore
+from zest.state import entries, facts, hashing, history, manifests, modifies, restore, usage
 
 
 class Phase(StrEnum):
@@ -168,6 +170,7 @@ class Planner:
         console: Terminal,
         workspace: Workspace,
         items: WorkItems,
+        demands: Demands,
     ) -> None:
         """Prepare to plan the runs of a graph.
 
@@ -178,6 +181,8 @@ class Planner:
             console: Where warnings go.
             workspace: The project's `.zest/`. When it doesn't exist, no run has an entry.
             items: Builds the work items of runs that have to run.
+            demands: What each run uses. Share the one the graph growth checks with, so that the functions that
+                give amounts run once for each run.
         """
         self.zestfiles = zestfiles
         self.graph = graph
@@ -187,12 +192,14 @@ class Planner:
         self.layout = workspace.layout
         self.index = workspace.index
         self.items = items
+        self.demands = demands
         self._code: dict[str, codedigest.CodeInfo] = {}
         self._content: dict[tuple, Content] = {}
         self._writes: dict[str, list[ir.Write]] = {}
         self._prep: dict[RunId, Prepared] = {}  # what `plan` learned making a key, for the runs about to start
         self._clashed: set[str] = set()  # output locations a hash-clash warning was shown for
         self._warned: set[str] = set()  # tasks whose f-string warnings were shown
+        self._durations: dict[str, float] = {}  # task id -> typical duration, read once for each task
 
     # decisions -------------------------------------------------------------------------------------------
 
@@ -457,6 +464,34 @@ class Planner:
             return protocol.cached_envelope(run_id, stored, name)
 
         return Restore(putting_back)
+
+    def demand(self, run_id: RunId) -> Demand:
+        """Find what a run uses.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The amount of each resource the run uses, and the limits of the pools it draws from.
+
+        Raises:
+            UsageError: A function that gives an amount fails.
+        """
+        return self.demands.of(run_id)
+
+    def typical_duration(self, run_id: RunId) -> float:
+        """Find how long a run of the same task usually takes.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The seconds from the task's totals; 0 when `.zest/` doesn't exist or has no totals for the task.
+        """
+        task_id = self.zestfiles.specs[self.graph.runs[run_id].task].id
+        if task_id not in self._durations:
+            self._durations[task_id] = usage.typical_duration(self.layout, task_id) if self.workspace.exists else 0.0
+        return self._durations[task_id]
 
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], start: Start) -> WorkItem:
         """Build the work item for a run that has to run.
