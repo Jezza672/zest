@@ -20,7 +20,7 @@ from zest.core import ir, keys
 from zest.exec import capture
 from zest.exec.protocol import UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, Status, WorkItem
 from zest.frontend import globbing, loader, points, types, values, walk
-from zest.frontend.declarations import TaskDecl, TaskFailed
+from zest.frontend.declarations import TaskDecl, TaskFailed, use_output_dir
 from zest.state import entries, hashing, history, logs, manifests, modifies, restore
 from zest.state import layout as state_layout
 from zest.state.fileindex import FileIndex
@@ -68,11 +68,15 @@ class Runtime:
         """
         locator = item.task.locator
         loaded = None
+        sources = {}
+        for snap in item.task.snapshots:
+            if snap.digest not in self._loaded:
+                sources[snap.digest] = state_layout.read_snapshot(self.layout, snap.digest)
+                loader.pin_snapshot(self.root, snap.path, snap.digest, sources[snap.digest])
         for snap in item.task.snapshots:
             found = self._loaded.get(snap.digest)
             if found is None:
-                source = state_layout.read_snapshot(self.layout, snap.digest)
-                found = loader.load_snapshot(self.root, snap.path, snap.digest, source)
+                found = loader.load_snapshot(self.root, snap.path, snap.digest, sources[snap.digest])
                 self._loaded[snap.digest] = found
             if snap.module == locator.module:
                 loaded = found
@@ -130,6 +134,7 @@ class Runtime:
             Exception: Whatever the task raises.
         """
         loaded, decl = self._locate(item)
+        use_output_dir(item.output_dir)
         given = {}
         for name, payload, raw in item.values:
             if payload is not None:

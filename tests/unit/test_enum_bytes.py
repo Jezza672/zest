@@ -86,6 +86,8 @@ def test_change_kind_and_value_origin_words():
     assert _members(keys.ChangeKind) == {"ADDED": "added", "REMOVED": "removed", "CHANGED": "changed"}
     assert _members(values.Origin) == {
         "COMMAND_LINE": "command line",
+        "PRESET": "preset",
+        "LOCAL": "zest.local.toml",
         "DEFAULT": "default",
         "BOUND": "bind",
         "LINKED": "link",

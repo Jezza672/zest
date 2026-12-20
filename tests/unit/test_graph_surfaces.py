@@ -10,6 +10,8 @@ from zest.core import decide, ir
 from zest.core.encoding import encode
 from zest.core.ir import Each, Link, ParamSlot, TaskSpec
 from zest.exec.protocol import ErrorInfo
+from zest.frontend.settings import Settings
+from zest.session.loading import Project, Zestfiles
 from zest.surfaces import reports
 from zest.surfaces.console import Console
 
@@ -136,7 +138,6 @@ def test_the_chain_uses_plain_arrows_when_the_terminal_cant_show_them():
 def plan_rows(specs, requested, raw=None, flags=None):
     from zest.core.expand import Expander
     from zest.session.graphing import Evaluation
-    from zest.session.loading import Project, Zestfiles
     from zest.session.planning import SUMMARY_CHANGES, Forecast
     from zest.session.planning import plan_rows as rows_of
 
@@ -152,7 +153,14 @@ def plan_rows(specs, requested, raw=None, flags=None):
             return [encode(v) for v in range(3)]
 
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
-    zestfiles = Zestfiles(Project("/z", "/z", "/z"), None, {}, {"/z": {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
+    zestfiles = Zestfiles(
+        Project("/z", "/z", "/z"),
+        None,  # ty: ignore[invalid-argument-type]
+        {},
+        {"/z": {s.name: s for s in specs}},
+        {},
+        Settings("/z", {}, {}),
+    )
     forecasts = {}
     for r in graph.order:
         task = zestfiles.specs[graph.runs[r].task]

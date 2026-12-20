@@ -39,6 +39,8 @@ from zest.frontend.declarations import (
     needs,
     parameter,
     pools,
+    presets,
+    settings,
     source,
     test,
     uses,
@@ -57,10 +59,13 @@ __all__ = [
     "creates",
     "each",
     "hidden",
+    "include",
     "modifies",
     "needs",
     "parameter",
     "pools",
+    "presets",
+    "settings",
     "sh",
     "source",
     "test",
@@ -69,20 +74,26 @@ __all__ = [
 
 
 def __getattr__(name: str) -> object:
-    """Load `sh` on first use.
+    """Load `sh` and `include` on first use.
 
     Args:
         name: The attribute a caller asked for.
 
     Returns:
-        The `sh` function, which is also stored in the module so later lookups skip this function.
+        The `sh` or `include` function, which is also stored in the module so later lookups skip this function.
 
     Raises:
-        AttributeError: `name` isn't `sh`.
+        AttributeError: `name` isn't `sh` or `include`.
     """
     if name == "sh":
         # Loaded on first use: zest.exec.sh imports subprocess and threading, which a Zestfile's top level avoids.
         value = importlib.import_module("zest.exec.sh").sh
         globals()["sh"] = value
+        return value
+    if name == "include":
+        # Loaded on first use: zest.frontend.loader imports tomllib, datetime, importlib.machinery and the Zestfile
+        # import hook, which a Zestfile that doesn't call `include` doesn't need.
+        value = importlib.import_module("zest.frontend.loader").include
+        globals()["include"] = value
         return value
     raise AttributeError(f"module 'zest' has no attribute {name!r}")

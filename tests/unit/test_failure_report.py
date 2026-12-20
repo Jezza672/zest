@@ -7,6 +7,7 @@ from zest.core.encoding import encode
 from zest.core.expand import Expander
 from zest.core.ir import Link, ParamSlot, TaskSpec
 from zest.exec.protocol import ErrorInfo
+from zest.frontend.settings import Settings
 from zest.session.events import RunEvents
 from zest.session.graphing import Outcome
 from zest.session.loading import Project, Zestfiles
@@ -56,7 +57,14 @@ def report(specs, requested, failed, raw=None):
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
     console = RecordingConsole()
     project = Project("/z", "/z/Zestfile.py", "/z")
-    zestfiles = Zestfiles(project, None, {}, {project.zestfile: {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
+    zestfiles = Zestfiles(
+        project,
+        None,  # ty: ignore[invalid-argument-type]
+        {},
+        {project.zestfile: {s.name: s for s in specs}},  # ty: ignore[invalid-argument-type]
+        {},
+        Settings(project.root, {}, {}),
+    )
     outcome = Outcome()
     events = RunEvents(
         zestfiles,

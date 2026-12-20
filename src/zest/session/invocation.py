@@ -40,6 +40,8 @@ class Invocation:
         self.args = args
         self.console = console
         self.project = project
+        self.settings = loading.project_settings(project, args)
+        """The invocation's settings, shared by everything that reads one."""
         self.outcome = Outcome()
         """Whether a task or source has failed, which decides the exit code."""
 
@@ -72,7 +74,7 @@ class Invocation:
         Raises:
             UsageError: A setting has the wrong form.
         """
-        return Workspace(self.project.root, local_capacity(self.args, self.project.root))
+        return Workspace(self.project.root, local_capacity(self.settings))
 
     def plan(self, full: bool = False) -> list[PlanRow] | None:
         """Work out what a run would do, for `--plan` and `--why` (wiki Architecture §1, *Lifecycle of an invocation*).
@@ -125,7 +127,7 @@ class Invocation:
         Raises:
             UsageError: A Zestfile can't be loaded or lowered, or a `path:task` names no Zestfile.
         """
-        return loading.load(self.project, self.args)
+        return loading.load(self.project, self.args, self.settings)
 
     def build(self, zestfiles: Zestfiles, runner: Runner) -> Built:
         """Expand the requested tasks into a graph, evaluating the sources that need no task, and check it.

@@ -275,7 +275,7 @@ class TestCommandLinePaths:
         project.zestfile(self.TASK, dir="proj")
         project.write("proj/data.txt", "at the Zestfile\n")
         project.write("elsewhere/data.txt", "at the invoking directory\n")
-        r = project.zest("proj:show", "p=data.txt", cwd="elsewhere")
+        r = project.zest("../proj:show", "p=data.txt", cwd="elsewhere")
         assert r.ok, r
         (event,) = project.events("show")
         assert event["text"] == "at the invoking directory\n"

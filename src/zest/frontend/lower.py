@@ -128,9 +128,7 @@ class _Targets:
                 "declare it as a function in a Zestfile, or with `@source`"
             )
         if target.owner not in (None, loaded.module_name):
-            raise UsageError(
-                f"`{what}` names `{target.name}`, which belongs to another Zestfile\nbring it in with `include(...)`"
-            )
+            return self._included(target, what)
         known = self.by_decl.get(id(target))
         if known is not None:
             return known
@@ -148,6 +146,34 @@ class _Targets:
             self.extra[key] = extra
             self.todo.append(key)
         return key
+
+    def _included(self, target: decl.TaskDecl, what: str) -> ir.TaskId:
+        """Find the key of a task that another Zestfile owns and this one includes.
+
+        The included Zestfile makes the spec when it is lowered.
+
+        Args:
+            target: The task.
+            what: How to refer to the link in a message.
+
+        Returns:
+            The task's key.
+
+        Raises:
+            UsageError: The task belongs to a Zestfile this one doesn't include, or is no public task of its own.
+        """
+        for other in self.loaded.included_files():
+            if other.module_name == target.owner:
+                name = next((n for n, d in other.tasks.items() if d is target), None)
+                if name is not None:
+                    key = _key(other, name)
+                    self.by_decl[id(target)] = key
+                    self.decls.setdefault(key, target)
+                    return key
+        raise UsageError(
+            f"`{what}` names `{target.name}`, which belongs to another Zestfile\n"
+            "bring it in with `include(...)`, and name one of that Zestfile's public tasks"
+        )
 
 
 def _bound_name(bound: dict[str, decl.TaskDecl], target: decl.TaskDecl) -> str | None:
@@ -208,7 +234,12 @@ _SHOWN_PATTERNS = 2
 _SOURCE_FLAGS = (ir.Flag.CACHED, ir.Flag.INTERACTIVE, ir.Flag.TEST)
 
 
-def lower(loaded: LoadedZestfile, callbacks: Callbacks | None = None, root: str | None = None) -> LoweredSpecs:
+def lower(
+    loaded: LoadedZestfile,
+    callbacks: Callbacks | None = None,
+    root: str | None = None,
+    preset: values.Preset = values.NO_PRESET,
+) -> LoweredSpecs:
     """Make the specs of a Zestfile: one for each of its public tasks, by name, and the linked ones.
 
     An alias made with `bind` is a spec of its own name whose runs are runs of the original task: it has
@@ -224,6 +255,7 @@ def lower(loaded: LoadedZestfile, callbacks: Callbacks | None = None, root: str 
         loaded: The executed Zestfile.
         callbacks: Receives the Python side. A new one is made when it isn't given.
         root: The project root, where a task that no Zestfile owns runs.
+        preset: The chosen preset, which sets parameter defaults.
 
     Returns:
         The public specs and the linked ones.
@@ -240,13 +272,13 @@ def lower(loaded: LoadedZestfile, callbacks: Callbacks | None = None, root: str 
     for name, task in loaded.tasks.items():
         base_name = next((n for n, d in loaded.tasks.items() if d is task.base), name)
         full_path = f"{loaded.path}:{base_name}"
-        public[name] = _spec(loaded, task, name, full_path, name, _key(loaded, name), cb, targets)
+        public[name] = _spec(loaded, task, name, full_path, name, _key(loaded, name), cb, targets, preset=preset)
     while targets.todo:
         key = targets.todo.pop(0)
         extra = targets.extra[key]
         directory = (root or loaded.directory) if extra.decl.owner is None else ""
         linked[key] = _spec(
-            loaded, extra.decl, extra.name, extra.full_path, extra.locator, key, cb, targets, directory, False
+            loaded, extra.decl, extra.name, extra.full_path, extra.locator, key, cb, targets, directory, False, preset
         )
     return LoweredSpecs(public, linked)
 
@@ -262,6 +294,7 @@ def _spec(
     targets: _Targets,
     directory: str = "",
     named: bool = True,
+    preset: values.Preset = values.NO_PRESET,
 ) -> ir.TaskSpec:
     """Make the spec of one task or source.
 
@@ -276,6 +309,7 @@ def _spec(
         targets: The tasks that links reach, which the signature adds to.
         directory: The directory the task runs in; empty for the Zestfile's own directory.
         named: Whether the task can be run or listed by name.
+        preset: The chosen preset.
 
     Returns:
         The spec.
@@ -285,7 +319,7 @@ def _spec(
             link or value can't be lowered.
     """
     cb.tasks.setdefault(key, (loaded, task))
-    params, links = _signature(loaded, task, key, cb, targets, (locator, full_path))
+    params, links = _signature(loaded, task, key, cb, targets, (locator, full_path), preset)
     spec = ir.TaskSpec(
         id=ir.task_id(full_path),
         full_path=full_path,
@@ -462,6 +496,7 @@ def _signature(
     cb: Callbacks,
     targets: _Targets,
     here: tuple[str, str],
+    preset: values.Preset = values.NO_PRESET,
 ) -> tuple[tuple[ir.ParamSlot, ...], tuple[ir.Link, ...]]:
     """Lower the parameters and links of a task.
 
@@ -472,6 +507,7 @@ def _signature(
         cb: Receives the Python side.
         targets: The tasks that links reach, which this adds to.
         here: The locator name and full path of the task, which name the tasks its links reach.
+        preset: The chosen preset.
 
     Returns:
         The lowered parameters and the links.
@@ -481,7 +517,7 @@ def _signature(
             branches.
     """
     directory = loaded.directory
-    slots = values.slots(loaded, task)
+    slots = values.slots(loaded, task, preset=preset)
     found: dict[str, ir.ParamSlot] = {}
     by_name: dict[str, values.Slot] = {}
     links: list[ir.Link] = []
@@ -612,7 +648,8 @@ def _signature(
         by_name[slot.name] = slot
         found[slot.name] = _ir_param(slot, directory, cb)
     for p in types.read_parameters(task.fn):
-        if isinstance(p.default, decl.EachDecl):
+        # A value from a preset or `zest.local.toml` replaces the sweep, as one from the command line does.
+        if isinstance(p.default, decl.EachDecl) and by_name[p.name].supplied == values.Origin.DEFAULT:
             sweeps.append((p.name, p.default))
     for name, each in sweeps:
         sweep = lower_each(name, each, f"`{name}` of `{task.name}`", [task], name)

@@ -4,7 +4,6 @@ The amounts of a task are declared with `@uses`. A run's amounts can depend on i
 out per run, once the graph is expanded (wiki Architecture §4, *Checks before anything runs*, and §7, *Scheduler*).
 """
 
-import os
 from collections.abc import Sequence
 
 from zest.core.errors import CallbackError, UsageError
@@ -13,7 +12,6 @@ from zest.core.ir import RunId
 from zest.core.resources import CPUS, DEFAULT_CPUS, Capacity, Demand, Offer, Unmet, exceeds_executors, exceeds_pool
 from zest.frontend.settings import Settings
 from zest.session.loading import Zestfiles
-from zest.session.ports import CommandLine
 
 
 class Demands:
@@ -121,12 +119,11 @@ def describe(unmet: Unmet, name: str) -> str:
     )
 
 
-def local_capacity(args: CommandLine, root: str) -> Capacity:
+def local_capacity(settings: Settings) -> Capacity:
     """Work out what the local machine can give: its CPUs and the `local-resources` setting.
 
     Args:
-        args: The parsed command line, whose `-j` sets the CPUs.
-        root: The project root, where the settings files are.
+        settings: The invocation's settings, with `-j` among its flags.
 
     Returns:
         The capacity of the local executor. It takes at most as many runs at once as it has CPUs, so a run that
@@ -135,7 +132,5 @@ def local_capacity(args: CommandLine, root: str) -> Capacity:
     Raises:
         UsageError: A setting has the wrong form.
     """
-    jobs = args.value("jobs")
-    settings = Settings(root, {} if jobs is None else {"cpus": jobs}, os.environ)
     cpus = settings.cpus()
     return Capacity({**settings.local_resources(), CPUS: cpus}, max_jobs=cpus)

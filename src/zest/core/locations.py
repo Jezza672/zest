@@ -124,6 +124,25 @@ def render_template(
     return _FIELD.sub(fill, template)
 
 
+def output_root(zestfile_dir: str, project_root: str, output_dir: str = DEFAULT_OUTPUT_DIR) -> str:
+    """Find the directory that holds the default output directories of a Zestfile's tasks.
+
+    A relative `output-dir` is taken next to the Zestfile. An absolute one gets the Zestfile's path within the
+    project added beneath it, so that Zestfiles that share it don't clash.
+
+    Args:
+        zestfile_dir: The directory of the Zestfile.
+        project_root: The project root.
+        output_dir: The `output-dir` setting.
+
+    Returns:
+        The directory, absolute and normalised.
+    """
+    if os.path.isabs(output_dir):
+        return os.path.normpath(os.path.join(output_dir, os.path.relpath(zestfile_dir, project_root)))
+    return os.path.normpath(os.path.join(zestfile_dir, output_dir))
+
+
 def default_location(zestfile_dir: str, task: str, run_hash: str, output_dir: str = DEFAULT_OUTPUT_DIR) -> str:
     """Name the default output directory of a run: `<output_dir>/<task>/<hash>`.
 

@@ -165,6 +165,8 @@ class WorkItem(NamedTuple):
 
     The entry records those files by digest and doesn't store them.
     """
+    output_dir: str = "zest-out"
+    """The `output-dir` setting, resolved by the invoker, which a static source uses to skip output directories."""
     modifies: tuple[str, ...] = ()
     """The `@modifies` patterns of the task, relative to `modifies_base`; empty for a task without any."""
     modifies_base: str = ""

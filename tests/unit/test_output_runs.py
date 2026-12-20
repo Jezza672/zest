@@ -18,7 +18,8 @@ from zest.core.expand import Expander
 from zest.core.ir import Each, Link, Outputs, ParamSlot, TaskSpec
 from zest.exec import protocol
 from zest.exec.runtime import Runtime, _unmatched_local, _unmatched_local_warning
-from zest.frontend import importhook
+from zest.frontend import declarations, importhook
+from zest.frontend.settings import Settings
 from zest.session.events import RunEvents
 from zest.session.graphing import run_paths
 from zest.session.loading import Project, Zestfiles
@@ -404,6 +405,23 @@ def test_a_worker_evaluates_a_static_source_without_the_template_directories_of_
     assert [Path(p).relative_to(project).as_posix() for p in envelope.paths] == ["rtl/a.sv"]
 
 
+def test_a_worker_evaluates_a_static_source_with_the_output_dir_its_item_carries(project, monkeypatch):
+    for name in ["built/g.sv", "rtl/a.sv", "elsewhere/b.sv"]:
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("")
+    # The root Zestfile's own `settings(...)` isn't what the worker uses: the invoker resolved the setting.
+    source = """
+        from zest import settings, source
+
+        settings(output_dir="elsewhere")
+        configs = source("**/*.sv")
+    """
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(declarations._StaticSources, "output_dir", "zest-out")  # restored after the test
+    envelope, _ = run_in_worker(project, source, name="configs", output_dir="built")
+    assert sorted(Path(p).relative_to(project).as_posix() for p in envelope.paths) == ["elsewhere/b.sv", "rtl/a.sv"]
+
+
 def test_a_static_source_covering_a_creates_path_is_reported_before_the_source_is_evaluated(project):
     write_zestfile(
         project,
@@ -570,7 +588,14 @@ def test_points_a_check_rejects_leave_no_writes_behind_for_later_fan_outs(projec
 
 def _zestfiles(specs):
     files = {"/z": SimpleNamespace(directory="/proj", pools={})}
-    return Zestfiles(Project("/proj", "/z", "/proj"), None, files, {"/z": {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
+    return Zestfiles(
+        Project("/proj", "/z", "/proj"),
+        None,  # ty: ignore[invalid-argument-type]
+        files,  # ty: ignore[invalid-argument-type]
+        {"/z": {s.name: s for s in specs}},
+        {},
+        Settings("/proj", {}, {}),
+    )
 
 
 def _hashed_spec(name):

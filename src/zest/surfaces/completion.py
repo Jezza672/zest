@@ -133,7 +133,7 @@ def _load(before: list[str], cwd: str) -> tuple[Args, Zestfiles] | None:
     except UsageError:
         return None
     with contextlib.redirect_stdout(io.StringIO()):
-        return args, loading.load(project, args)
+        return args, loading.load(project, args, loading.project_settings(project, args))
 
 
 def _named(zestfiles: Zestfiles, tasks: list[tuple[str | None, str]]) -> list[_Named]:

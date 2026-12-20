@@ -6,6 +6,7 @@ from zest.core import decide, ir
 from zest.core.encoding import encode
 from zest.core.expand import Expander
 from zest.core.ir import Each, Link, ParamSlot, TaskSpec
+from zest.frontend.settings import Settings
 from zest.session.graphing import Evaluation
 from zest.session.loading import Project, Zestfiles
 from zest.session.planning import SUMMARY_CHANGES, Forecast, plan_rows
@@ -32,7 +33,14 @@ def graph_of(specs, requested):
 
     table = {s.id: s for s in specs}
     graph = Expander(table, {}, Ask())([ir.task_id(r) for r in requested])
-    zestfiles = Zestfiles(Project("/z", "/z", "/z"), None, {}, {"/z": {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
+    zestfiles = Zestfiles(
+        Project("/z", "/z", "/z"),
+        None,  # ty: ignore[invalid-argument-type]
+        {},
+        {"/z": {s.name: s for s in specs}},
+        {},
+        Settings("/z", {}, {}),
+    )
     return zestfiles, graph
 
 
