@@ -14,7 +14,7 @@ import zest as zest_package
 from zest.core import ir
 from zest.core.encoding import encode, unencodable
 from zest.frontend import importhook, loader, lower, values
-from zest.session.invocation import Invocation, run_id
+from zest.session.items import Pickles, run_id
 
 
 @pytest.fixture
@@ -51,8 +51,8 @@ def zest(project, *args, cwd=None):
     )
 
 
-def invocation():
-    return Invocation(None, None)  # ty: ignore[invalid-argument-type]
+def pickles():
+    return Pickles("/cwd")
 
 
 def test_runs_sharing_a_value_get_the_same_pickled_bytes_pickled_once(project, monkeypatch):
@@ -65,8 +65,8 @@ def test_runs_sharing_a_value_get_the_same_pickled_bytes_pickled_once(project, m
         "dumps",
         lambda value, *a, **k: calls.append(value) or real(value, *a, **k),
     )
-    inv = invocation()
-    (a_values, _), (b_values, _) = inv._payload(first), inv._payload(second)
+    cache = pickles()
+    (a_values, _), (b_values, _) = cache.payload(first), cache.payload(second)
     assert a_values[0][1] is b_values[0][1]
     assert calls == [5]
 
@@ -82,20 +82,20 @@ def _resolved(value, encoded, origin=values.Origin.BOUND):
 
 
 def test_values_with_no_encoding_are_not_shared_through_the_cache(project):
-    inv = invocation()
+    cache = pickles()
     stand_in = unencodable("Opaque")
-    (first, _) = inv._payload(_resolved(Opaque(1), stand_in))
-    (second, _) = inv._payload(_resolved(Opaque(2), stand_in))
+    (first, _) = cache.payload(_resolved(Opaque(1), stand_in))
+    (second, _) = cache.payload(_resolved(Opaque(2), stand_in))
     assert pickle.loads(first[0][1]).n == 1
     assert pickle.loads(second[0][1]).n == 2
-    assert inv._pickled == {}
+    assert cache._pickled == {}
 
 
 def test_values_that_encode_equal_but_differ_in_type_are_pickled_apart(project):
-    inv = invocation()
+    cache = pickles()
     assert encode({1}).data == encode(frozenset({1})).data
-    (first, _) = inv._payload(_resolved({1}, encode({1})))
-    (second, _) = inv._payload(_resolved(frozenset({1}), encode(frozenset({1}))))
+    (first, _) = cache.payload(_resolved({1}, encode({1})))
+    (second, _) = cache.payload(_resolved(frozenset({1}), encode(frozenset({1}))))
     assert type(pickle.loads(first[0][1])) is set
     assert type(pickle.loads(second[0][1])) is frozenset
 

@@ -554,16 +554,15 @@ class _Executor:
         return ended
 
 
-class _Hooks:
-    def cached(self, run_id, results):
-        return None
-
-    def finished(self, run_id, envelope):
-        pass
+class _Planner:
+    def plan(self, run_id, results):
+        return scheduler.Start()
 
     def item(self, run_id, results):
         return protocol.WorkItem("i", run_id, protocol.TaskRef("", ir.Locator("", "", ""), ()), "/nonexistent/log")
 
+
+class _Growth:
     def fan_out(self, node, results):
         return {}
 
@@ -573,11 +572,20 @@ class _Hooks:
     def check_source(self, run_id, envelope):
         return None
 
+
+class _Events:
+    def finished(self, run_id, envelope):
+        pass
+
     def record(self, record):
         pass
 
     def failed(self, run_id, error):
         raise AssertionError(error)
+
+
+def _parts():
+    return _Planner(), _Growth(), _Events()
 
 
 def _two_sources(project):
@@ -605,11 +613,11 @@ def _two_sources(project):
 def test_the_scheduler_runs_only_the_runs_it_is_given_and_not_the_ones_that_are_done(project):
     table, expander, graph, first, second = _two_sources(project)
     executor = _Executor()
-    summary = scheduler.Scheduler(graph, table, expander, executor, _Hooks(), only={first}).run()  # ty: ignore[invalid-argument-type]
+    summary = scheduler.Scheduler(graph, table, expander, executor, *_parts(), only={first}).run()  # ty: ignore[invalid-argument-type]
     assert executor.started == [first] and summary.status == {first: scheduler.RunStatus.DONE}
     executor = _Executor()
     done = {first: summary.results[first]}
-    after = scheduler.Scheduler(graph, table, expander, executor, _Hooks(), done=done).run()  # ty: ignore[invalid-argument-type]
+    after = scheduler.Scheduler(graph, table, expander, executor, *_parts(), done=done).run()  # ty: ignore[invalid-argument-type]
     assert second in executor.started and first not in executor.started and len(executor.started) == 2
     assert set(after.status.values()) == {scheduler.RunStatus.DONE}
 
@@ -618,7 +626,7 @@ def test_a_done_run_that_failed_stops_what_depends_on_it_without_being_reported_
     table, expander, graph, first, second = _two_sources(project)
     executor = _Executor()
     failed = {first: protocol.ResultEnvelope(first, protocol.Status.FAILED)}
-    after = scheduler.Scheduler(graph, table, expander, executor, _Hooks(), keep_going=True, done=failed).run()  # ty: ignore[invalid-argument-type]
+    after = scheduler.Scheduler(graph, table, expander, executor, *_parts(), keep_going=True, done=failed).run()  # ty: ignore[invalid-argument-type]
     assert executor.started == [second]
     assert after.status[first] == scheduler.RunStatus.FAILED
     (consumer,) = (r for r in graph.runs if r not in (first, second))
@@ -629,11 +637,11 @@ def test_a_scheduler_given_some_runs_says_so_when_one_waits_for_another(project)
     table, expander, graph, first, second = _two_sources(project)
     (consumer,) = (r for r in graph.runs if r not in (first, second))
     with pytest.raises(ValueError, match="wasn't given"):
-        scheduler.Scheduler(graph, table, expander, _Executor(), _Hooks(), only={consumer}).run()  # ty: ignore[invalid-argument-type]
+        scheduler.Scheduler(graph, table, expander, _Executor(), *_parts(), only={consumer}).run()  # ty: ignore[invalid-argument-type]
 
 
 def _scheduler(graph, table, expander, executor, **options):
-    return scheduler.Scheduler(graph, table, expander, executor, _Hooks(), **options)
+    return scheduler.Scheduler(graph, table, expander, executor, *_parts(), **options)
 
 
 def test_a_scheduler_given_a_second_source_that_shares_a_dependency_with_a_done_one_runs_only_the_second(project):

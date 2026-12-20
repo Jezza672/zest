@@ -1,4 +1,13 @@
-"""Formats the task list, a task's `--help` and the `--plan` table as text, from rows of strings that the session builds."""
+"""Formats the text the user reads: the task list, a task's `--help`, the `--plan` table, and what a failed run
+reports (its chain, the command that runs it again and the tasks that didn't run). The session passes facts and
+rows of strings; this module words them."""
+
+from collections.abc import Sequence
+
+from zest.core.encoding import Encoded
+
+MAX_NOT_RUN_LISTED = 10
+"""How many requested tasks that couldn't run are listed after a failure; the rest are counted."""
 
 USAGE = "usage: zest [options] [task ...] [name=value ...]"
 
@@ -80,7 +89,7 @@ def task_help(
     return "\n".join(parts) + "\n"
 
 
-def plan(rows: list[tuple[str, str, str, str]]) -> str:
+def plan(rows: Sequence[tuple[str, str, str, str]]) -> str:
     """The plan: `rows` are (task, number of runs or "?", outcome, reason).
 
     A task with several runs, or a fan-out that waits for a result, shows its count after its name.
@@ -92,3 +101,72 @@ def plan(rows: list[tuple[str, str, str, str]]) -> str:
     for label, (_, _, outcome, reason) in zip(labels, rows, strict=True):
         lines.append(f"  {label.ljust(width)}  {outcome.ljust(outcome_width)}  {reason}".rstrip())
     return "\n".join(lines) + "\n"
+
+
+def run_label(task: str, own: Sequence[tuple[str, Encoded]]) -> str:
+    """A run as a line names it: its task and every value it receives.
+
+    Args:
+        task: The task's name.
+        own: The values the run receives.
+
+    Returns:
+        `task (name=value ...)`, or the task alone when the run receives nothing.
+    """
+    given = [f"{n}={e.text}" for n, e in own]
+    return f"{task} ({' '.join(given)})" if given else task
+
+
+def chain_text(chain: Sequence[str], label: str) -> str:
+    """The chain from a requested task to the failed run, as the failure line shows it.
+
+    Args:
+        chain: The names of the tasks from the requested one down to the one the failed run belongs to.
+        label: The failed run as `run_label` words it.
+
+    Returns:
+        The names and the label joined with arrows.
+    """
+    return " \u2192 ".join([*chain, label])
+
+
+def rerun_command(task: str, given: Sequence[str], directory: str, passthrough: Sequence[str]) -> str:
+    """The command that runs a task again.
+
+    Args:
+        task: The task as it is named on the command line.
+        given: The `key=value` pairs the task needs.
+        directory: The `-C` directory, empty for none.
+        passthrough: The arguments after `--`, empty for none.
+
+    Returns:
+        The command, with each argument quoted for a shell.
+    """
+    # Imported here: it costs about 0.2 ms, which `--version` and a bare `--help` don't need to pay.
+    import shlex
+
+    parts = ["zest"]
+    if directory:
+        parts.append(f"-C {shlex.quote(directory)}")
+    parts.append(shlex.quote(task))
+    parts.extend(shlex.quote(g) for g in given)
+    if passthrough:
+        parts.append("--")
+        parts.extend(shlex.quote(a) for a in passthrough)
+    return " ".join(parts)
+
+
+def not_run_lines(chains: Sequence[Sequence[str]], label: str) -> list[str]:
+    """The lines that name the requested tasks that couldn't run because of a failure.
+
+    Args:
+        chains: For each such task, the names of the tasks from it down to the one the failed run belongs to.
+        label: The failed run as `run_label` words it.
+
+    Returns:
+        One chain for each of the first `MAX_NOT_RUN_LISTED` tasks, then a count of the rest.
+    """
+    lines = [chain_text(chain, label) for chain in chains[:MAX_NOT_RUN_LISTED]]
+    if len(chains) > MAX_NOT_RUN_LISTED:
+        lines.append(f"{len(chains) - MAX_NOT_RUN_LISTED} more")
+    return lines

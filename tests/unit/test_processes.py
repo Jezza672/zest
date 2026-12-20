@@ -290,33 +290,39 @@ def test_start_replaces_an_idle_worker_that_died(tmp_path):
     executor.close(stop=True)
 
 
-def test_finish_removes_the_run_state_when_closing_the_executor_fails(tmp_path, monkeypatch):
-    from zest.session import invocation as inv
+def test_closing_the_workspace_removes_the_run_state_when_closing_the_executor_fails(tmp_path, monkeypatch):
+    from zest.session import workspace as session_workspace
     from zest.state import live
-    from zest.state.layout import Layout
 
-    layout = Layout(str(tmp_path))
     steps = []
+    stops = []
 
     class Failing:
+        def __init__(self, *args):
+            pass
+
+        def prestart(self):
+            pass
+
         def close(self, stop=False):
             steps.append("close")
+            stops.append(stop)
             raise KeyboardInterrupt
 
+    monkeypatch.setattr(session_workspace, "LocalExecutor", Failing)
+    monkeypatch.setattr(procs, "subreap", lambda: False)
     monkeypatch.setattr(procs, "stop_orphans", lambda *a, **k: steps.append("orphans"))
     monkeypatch.setattr(live, "unregister", lambda token: steps.append("unregister"))
-    run_dir = layout.run_dir("inv")
-    os.makedirs(run_dir)
-    invocation_ = object.__new__(inv.Invocation)
-    invocation_.executor = Failing()  # ty: ignore[invalid-assignment]
-    invocation_.layout = layout
-    invocation_.id = "inv"
-    invocation_._live = "token"
+    workspace = session_workspace.Workspace(str(tmp_path))
+    run_dir = workspace.layout.run_dir(workspace.id)
     try:
-        invocation_.finish()
+        with workspace:
+            workspace.executor  # noqa: B018 -- starts the executor
+            assert os.path.isdir(run_dir)
     except KeyboardInterrupt:
         pass
     else:
         raise AssertionError("the interrupt should propagate")
     assert steps == ["close", "orphans", "unregister"]
+    assert stops == [False]
     assert not os.path.exists(run_dir)

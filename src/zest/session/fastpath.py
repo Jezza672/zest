@@ -1,16 +1,13 @@
-"""The commands that stop after loading: the task list and `--help` (wiki Architecture §8)."""
+"""The text of the commands that stop after loading: the task list and `--help` (wiki Architecture §8).
 
-from typing import TYPE_CHECKING
+This module and what it imports stay off the executor and the state layer, so these commands start fast (J45).
+"""
 
-from zest.core import ir, keys
-from zest.core.errors import UsageError
+from zest.core import ir
 from zest.core.ir import TaskSpec
 from zest.frontend import values
-from zest.session.invocation import Invocation, Plan
-
-if TYPE_CHECKING:
-    # Imported only for annotations.
-    from zest.state.logs import LogRecord
+from zest.session.graphing import Plan
+from zest.session.loading import Zestfiles
 
 
 def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str, bool]]:
@@ -29,9 +26,9 @@ def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str
     ]
 
 
-def shared_parameters(inv: Invocation) -> list[tuple[str, str, str, str]]:
+def shared_parameters(zestfiles: Zestfiles) -> list[tuple[str, str, str, str]]:
     """The `@parameter`s of the nearest Zestfile as (name, type or choices, description, default)."""
-    loaded = inv.nearest_loaded()
+    loaded = zestfiles.nearest_loaded()
     return [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
 
 
@@ -57,9 +54,7 @@ class TaskHelp:
         self.needs = needs  # (dependency, what it depends on in turn), nearest first
 
 
-def task_help(
-    inv: Invocation, plan: Plan, resolved: list[values.Resolved], index: int, locations: list[str]
-) -> TaskHelp:
+def task_help(plan: Plan, resolved: list[values.Resolved], index: int, locations: list[str]) -> TaskHelp:
     """The parameters of a task and of everything it depends on, each with the task it comes from and
     where its value comes from, the pass-through arguments, the dependency chain and where outputs go.
     `locations` are the output directories of the task's runs, which are known when no value is missing."""
@@ -90,43 +85,3 @@ def task_help(
         below = [resolved[i].request.spec.name for i in plan.closure(direct)[1:]]
         needs.append((resolved[direct].request.spec.name, below))
     return TaskHelp(spec.name, spec.doc, rows, outputs, values.args_names(root), needs)
-
-
-def logs_of(inv: Invocation) -> list[tuple[str, list[LogRecord]]]:
-    """The log of each requested run, as (the run as shown, its records).
-
-    A run's log is the one of the entry that its output location holds, found through the location's
-    manifest, and otherwise the log of the latest run of its parameter assignment, from history.
-
-    Raises:
-        UsageError: a requested run has no stored log.
-    """
-    # Kept off the fast path (J45): zest.state.
-    from zest.state import entries, history, layout, logs, manifests
-
-    assert inv.root is not None, "locate() runs before the command"
-    state = layout.Layout(inv.root)
-    _, graph, _ = inv.expand_graph("sweeps")
-    specs = inv.all_specs()
-    found = []
-    for run_id in graph.requested:
-        run = graph.runs[run_id]
-        spec = specs[run.task]
-        log_id = None
-        if spec.kind != ir.Kind.SOURCE:
-            for write in inv.run_paths(graph, [run_id], False)[0].writes:
-                manifest = manifests.read(state, write.path)
-                if manifest is not None and manifest.entry:
-                    task_id, _, key = manifest.entry.partition("/")
-                    header = entries.read_header(state, task_id, key)
-                    log_id = header.log if header is not None else None
-                    if log_id is not None:
-                        break
-            if log_id is None:
-                record = history.read(state, spec.id, keys.assignment_digest(run.assignment, run.keyed))
-                log_id = record.log if record is not None else None
-        records = logs.read_stored(state, log_id) if log_id is not None else None
-        if records is None:
-            raise UsageError(f"`{spec.name}` has no recorded log\nrun it with `zest {spec.name}`, which records one")
-        found.append((spec.name, records))
-    return found

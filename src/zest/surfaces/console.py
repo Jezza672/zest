@@ -4,12 +4,16 @@ See wiki Architecture §7, Output and cancellation."""
 
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, TextIO
+
+from zest.core.encoding import Encoded
+from zest.surfaces import reports
 
 if TYPE_CHECKING:
     # The state and exec layers are imported inside the functions that need them (J45).
     from zest.exec.protocol import ErrorInfo
+    from zest.session.ports import FailedRun
     from zest.state.logs import LogRecord
 
 
@@ -91,6 +95,23 @@ class Console:
             self.err.write(f"  {note}\n")
         self.err.write(f"  rerun with: {rerun}\n")
         self.err.flush()
+
+    def run_failed(self, failure: FailedRun) -> None:
+        """A run failed: show its chain, its error and the command that runs it again, then the requested
+        tasks that couldn't run because of it."""
+        label = reports.run_label(failure.task, failure.own)
+        rerun = failure.rerun
+        self.failure(
+            reports.chain_text(failure.chain, label),
+            failure.error,
+            reports.rerun_command(rerun.task, rerun.given, rerun.directory, rerun.passthrough),
+        )
+        for line in reports.not_run_lines(failure.others, label):
+            self.not_run(line)
+
+    def run_restored(self, task: str, own: Sequence[tuple[str, Encoded]], started: float, saved: float) -> None:
+        """A run was restored, or was already up to date: show it with when it ran and the time it saved."""
+        self.restored(reports.run_label(task, own), started, saved)
 
     def restored(self, label: str, started: float, saved: float) -> None:
         """A run was restored, or was already up to date: `synth (top=soc)  restored — ran 3 days ago, saved 2h04m`."""

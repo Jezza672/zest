@@ -6,7 +6,8 @@ from enum import IntEnum
 from typing import BinaryIO, NamedTuple
 
 from zest._version import __version__
-from zest.core.ir import Locator
+from zest.core.ir import Locator, RunId
+from zest.state.entries import Entry
 
 PROTOCOL = 1
 MARKER = b"ZEST"
@@ -155,6 +156,31 @@ class ResultEnvelope(NamedTuple):
     warnings: tuple = ()
     started: float = 0.0
     duration: float = 0.0
+
+
+def cached_envelope(run_id: RunId, entry: Entry, name: str) -> ResultEnvelope:
+    """The envelope of a run whose result came from the cache instead of from a worker.
+
+    Args:
+        run_id: The run the entry belongs to.
+        entry: The cache entry, which holds the run's result and when it ran.
+        name: The entry's name, as `state.entries.entry_id` gives it.
+
+    Returns:
+        An OK envelope that has `restored` set, which is how the invoker shows a run that was found up to
+        date or restored.
+    """
+    return ResultEnvelope(
+        run=run_id,
+        status=Status.OK,
+        value=entry.value,
+        result_digest=entry.header.result,
+        paths=entry.paths,
+        restored=True,
+        entry=name,
+        started=entry.header.started,
+        duration=entry.header.duration,
+    )
 
 
 _LENGTH = struct.Struct(">Q")

@@ -3,6 +3,8 @@
 `__complete` is dispatched before anything else is imported (J43).
 """
 
+import contextlib
+import functools
 import os
 import sys
 from typing import TYPE_CHECKING
@@ -12,7 +14,7 @@ from zest.core.errors import UsageError
 
 if TYPE_CHECKING:
     # Imported only for annotations: the fast path imports these modules inside the functions that need them (J43).
-    from zest.session.invocation import Invocation
+    from zest.session.loading import Zestfiles
     from zest.surfaces.args import Args
     from zest.surfaces.console import Console
 
@@ -77,62 +79,78 @@ def _run(argv: list[str]) -> int:
         console.text(reports.usage())
         return 0
 
-    # Imported here so that `--version` and `--help` don't import the session and the Zestfile frontend (J43).
-    from zest.session.invocation import Invocation
+    # Imported here so that `--version` and a bare `--help` don't import the session and the Zestfile frontend (J43).
+    from zest.session import loading, ports
 
-    inv = Invocation(args, console)
-    try:
-        inv.locate()
-        goes_on = inv.will_execute()
-        if goes_on:
-            inv.start()
-        inv.load()
-        if not goes_on:
-            return _answer(inv, args, console)
-        return inv.execute()
-    finally:
-        inv.finish()
+    project = loading.locate_project(args, os.getcwd())
+    will_execute = ports.will_execute(args)
+    if will_execute or args.flag("plan"):
+        # Running or planning tasks needs the executor and the state layer, which the fast path keeps out (J43, J45):
+        # `Invocation` imports them.
+        from zest.session.invocation import Invocation
 
-
-def _answer(inv: Invocation, args: Args, console: Console) -> int:
-    """The fast-path commands: the task list, `--help` for named tasks and `--where`."""
-    # Imported here for the same reason as in `_run`: only the commands that reach this point need them (J43).
-    from zest.session import fastpath
-    from zest.surfaces import reports
-
-    if args.flag("plan"):
+        inv = Invocation(args, console, project)
+        if will_execute:
+            return inv.run()
         rows = inv.plan()
         if rows is not None:
             console.text(reports.plan(rows))
-        return 1 if inv.failed() else 0
-    if args.flag("log"):
-        if not args.tasks:
-            raise UsageError("`--log` needs a task: `zest <task> --log`")
-        for _, records in fastpath.logs_of(inv):
-            console.show_log(records)
-        return 0
-    if args.flag("where") and not args.tasks:
-        raise UsageError("`--where` needs a task: `zest <task> --where`")
-    if args.flag("where"):
-        _, graph, _ = inv.expand_graph("sweeps")
-        for run_id in graph.requested:
-            console.text(inv.run_location(graph, run_id) + "\n")
-        return 0
-    if args.flag("help"):
-        plan = inv.expand([spec for _, spec in inv.wanted()])
-        resolved = inv.resolve(plan, allow_missing=True)
-        try:
-            _, graph, _ = inv.expand_graph()
-        except UsageError:
-            graph = None  # a value is missing, so the output locations aren't known yet
-        for index in dict.fromkeys(plan.roots):
-            spec = plan.requests[index].spec
-            locations = inv.locations_of(graph, spec) if graph is not None else []
-            h = fastpath.task_help(inv, plan, resolved, index, locations)
-            console.text(reports.task_help(h.name, h.doc, h.rows, h.outputs, h.args, h.needs))
-        return 0
-    rows, parameters = fastpath.task_list(inv.default_specs(), bool(args.flag("all"))), fastpath.shared_parameters(inv)
-    console.text(reports.task_list(rows, parameters))
+        return 1 if inv.outcome.failed else 0
+    return _answer(loading.load(project, args), args, console)
+
+
+def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
+    """The commands that stop after loading: the task list, `--help` for named tasks, `--where` and `--log`."""
+    # Imported here for the same reason as in `_run`: only the commands that reach this point need them (J43).
+    from zest.session import fastpath, graphing
+    from zest.surfaces import reports
+
+    outcome = graphing.Outcome()
+    with contextlib.ExitStack() as cleanup:
+
+        @functools.cache
+        def evaluator() -> graphing.SourceEvaluator:
+            # A sweep over a source needs a worker, which the fast path keeps out. This is called only then (J45).
+            from zest.session.running import Runner
+            from zest.session.workspace import Workspace
+
+            workspace = cleanup.enter_context(Workspace(zestfiles.project.root))
+            return Runner(zestfiles, args, console, workspace, outcome)
+
+        def build(evaluate: graphing.Evaluate) -> graphing.Built:
+            return graphing.expand_graph(zestfiles, args, console, outcome, evaluate, evaluator)
+
+        if args.flag("log"):
+            if not args.tasks:
+                raise UsageError("`--log` needs a task: `zest <task> --log`")
+            # Reading a stored log needs the state layer, which the other commands here keep out (J45).
+            from zest.session import runlogs
+
+            for _, records in runlogs.logs_of(zestfiles, build(graphing.Evaluate.SWEEPS).graph):
+                console.show_log(records)
+            return 0
+        if args.flag("where") and not args.tasks:
+            raise UsageError("`--where` needs a task: `zest <task> --where`")
+        if args.flag("where"):
+            graph = build(graphing.Evaluate.SWEEPS).graph
+            for run_id in graph.requested:
+                console.text(graphing.run_location(zestfiles, graph, run_id) + "\n")
+            return 0
+        if args.flag("help"):
+            plan = graphing.expand(zestfiles, [spec for _, spec in zestfiles.wanted(args.tasks)])
+            resolved = graphing.resolve(plan, zestfiles, args, console, allow_missing=True)
+            try:
+                graph = build(graphing.Evaluate.NONE).graph
+            except UsageError:
+                graph = None  # a value is missing, so the output locations aren't known yet
+            for index in dict.fromkeys(plan.roots):
+                spec = plan.requests[index].spec
+                locations = graphing.locations_of(zestfiles, graph, spec) if graph is not None else []
+                h = fastpath.task_help(plan, resolved, index, locations)
+                console.text(reports.task_help(h.name, h.doc, h.rows, h.outputs, h.args, h.needs))
+            return 0
+    rows = fastpath.task_list(zestfiles.default_specs(), bool(args.flag("all")))
+    console.text(reports.task_list(rows, fastpath.shared_parameters(zestfiles)))
     return 0
 
 

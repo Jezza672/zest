@@ -1,12 +1,17 @@
 """What the invocation reports when a run fails: the chain, the rerun command and the other tasks that couldn't run."""
 
+import io
+
 from zest.core import ir
 from zest.core.encoding import encode
 from zest.core.expand import Expander
 from zest.core.ir import Link, ParamSlot, TaskSpec
 from zest.exec.protocol import ErrorInfo
-from zest.session.invocation import Invocation, _Hooks
+from zest.session.events import RunEvents
+from zest.session.graphing import Outcome
+from zest.session.loading import Project, Zestfiles
 from zest.surfaces import args as argmod
+from zest.surfaces.console import Console
 
 
 def spec(name, params=(), links=()):
@@ -32,28 +37,40 @@ class Ask:
         return []
 
 
-class FakeConsole:
+class RecordingConsole(Console):
+    """The real console, which words a failed run through `run_failed`, with the lines it would write recorded."""
+
     def __init__(self):
+        super().__init__(out=io.StringIO(), err=io.StringIO())
         self.lines = []
 
-    def failure(self, text, error, rerun):
-        self.lines.append(("failure", text, error.message, rerun))
+    def failure(self, name, error, rerun):
+        self.lines.append(("failure", name, error.message, rerun))
 
-    def not_run(self, text):
-        self.lines.append(("not run", text))
+    def not_run(self, chain):
+        self.lines.append(("not run", chain))
 
 
 def report(specs, requested, failed, raw=None):
     table = {s.id: s for s in specs}
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
-    console = FakeConsole()
-    inv = Invocation(argmod.parse(requested), console)  # ty: ignore[invalid-argument-type]
-    inv.zestfile = "/z/Zestfile.py"
-    inv._specs = {"/z/Zestfile.py": {s.name: s for s in specs}}
-    hooks = _Hooks(inv, graph, {ir.task_id(r): r for r in requested})
+    console = RecordingConsole()
+    project = Project("/z", "/z/Zestfile.py", "/z")
+    zestfiles = Zestfiles(project, None, {}, {project.zestfile: {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
+    outcome = Outcome()
+    events = RunEvents(
+        zestfiles,
+        graph,
+        argmod.parse(requested),
+        console,
+        None,  # ty: ignore[invalid-argument-type]
+        None,  # ty: ignore[invalid-argument-type]
+        outcome,
+        {ir.task_id(r): r for r in requested},
+    )
     run_id = next(r for r, run in graph.runs.items() if table[run.task].name == failed)
-    hooks.failed(run_id, ErrorInfo("TaskFailed", "why", "", True))
-    return console.lines, inv
+    events.failed(run_id, ErrorInfo("TaskFailed", "why", "", True))
+    return console.lines, outcome
 
 
 def test_the_chain_runs_from_the_requested_task_to_the_failure():
@@ -62,9 +79,9 @@ def test_the_chain_runs_from_the_requested_task_to_the_failure():
         spec("middle", [needs("x")], [Link("x", ir.task_id("broken"))]),
         spec("final", [needs("y")], [Link("y", ir.task_id("middle"))]),
     ]
-    lines, inv = report(specs, ["final"], "broken")
+    lines, outcome = report(specs, ["final"], "broken")
     assert lines == [("failure", "final → middle → broken", "why", "zest broken")]
-    assert inv._failed
+    assert outcome.failed
 
 
 def test_the_failed_task_shows_its_values_and_the_rerun_command_gives_them():
