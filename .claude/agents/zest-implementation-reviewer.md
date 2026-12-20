@@ -61,7 +61,8 @@ Cache and state correctness
 
 Architecture rules the code has to respect
 - The invoker doesn't run task or source bodies. Workers do.
-- Plain data at the core: graph, planning and hashing take ids, strings, bytes and numbers, not Python objects from Zestfiles.
+- Typed values at the core: graph, planning and hashing take immutable values (ids, strings, bytes, numbers, enums, and named tuples of these), not Python objects from Zestfiles.
+- The code conventions in the wiki's Implementation page hold: imports, type hints, enums, Google-style docstrings, no attributes that start as None, no guards for cases that can't happen.
 - Each command pays only for what it uses. Listing, `--help`, `--where` and completion load Zestfiles and nothing more. Check that the change doesn't pull heavy imports into the fast path.
 - The layer rules between packages hold.
 

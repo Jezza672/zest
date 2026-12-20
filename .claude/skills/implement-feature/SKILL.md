@@ -19,10 +19,11 @@ The agents are defined in `.claude/agents/`: `zest-implementer`, `zest-implement
 - If the job isn't specified well enough to implement (the docs don't say what it delivers, or contradict each other in a way that changes the code), stop and ask the user. Don't start agents on a vague job.
 - Write the job as a short brief: what it delivers, the doc sections that specify it, and the paths it will probably touch. The agents can't see this conversation, so every prompt you write has to carry what that agent needs.
 - Record the starting state: `git status --short` and the list of files that differ from `HEAD`. You use it at the end to tell which changes belong to this job.
+- Take the baseline before any agent starts, while the tree is clean: `uv run ruff check`, `uv run ruff format --check`, `uv run ty check` and `uv run pytest -q` over the whole project. Keep the counts and the failing test names, and put them in the implementer's prompt.
 
 ## 2. Implement
 
-Start one `zest-implementer` agent with the brief. It works top down (assessment, interfaces, interface tests, then function by function), checks its work with `ruff`, `ty` and the tests, and may split the job into chunks for further `zest-implementer` agents itself.
+Start one `zest-implementer` agent with the brief and the baseline. It works top down (assessment, interfaces, interface tests, then function by function), checks its work with `ruff`, `ty` and the tests, and may split the job into chunks for further `zest-implementer` agents itself.
 
 Wait for its report. Don't poll. If it reports a blocking question or a spec problem, decide whether you can settle it from the docs. If you can't, ask the user before going on.
 

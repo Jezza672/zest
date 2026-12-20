@@ -49,6 +49,10 @@ The repository already has findings from these tools in code you didn't write. T
 
 Work top down. Don't start a lower step until the one above it is done.
 
+### 0. Take the baseline
+
+Before you read the specification or change any file, run the four baseline commands from "Checking your work" over the whole project and keep the counts and the failing test names. If the job's prompt already gives a baseline, use it and skip the run. Don't take the baseline later: once you've changed files, it no longer describes the code you started from.
+
 ### 1. Assess the job at a high level
 
 Read the specification before writing code. Work out:
@@ -65,7 +69,7 @@ If the job description already has this, check it against the docs and move on. 
 
 Create the interfaces first: the signatures, types, dataclasses and protocols of the new code, and the seams to code that exists already, code in other modules and code that isn't written yet. Use `.wiki/Implementation.md` (*Key interfaces*) where it pins them down.
 
-- Each public function, class and method gets a full signature with types and a docstring that states what it does, its arguments, what it returns and what it raises. Docstrings describe behaviour only.
+- Each function, class and method gets a full signature with types and a Google-style docstring: what a caller uses it for, `Args:`, `Returns:` and `Raises:`. Anything Zestfile authors use also gets `Examples:`. The wiki's Implementation page, *Code conventions*, has the full rules. Docstrings describe behaviour only.
 - Bodies of new functions raise `NotImplementedError` for now.
 - Where the code has to call something that isn't written yet, define the interface it will have in the module that owns it, and call that.
 - Respect the layer rules (`tests/unit/test_layers.py` checks them) and keep heavy imports off the fast path.
@@ -126,7 +130,7 @@ When the chunks come back, you own the result. Read each report, check the files
 
 - Build what was requested and nothing else. No extra options, no abstractions "for later", no refactors of unrelated code. If you notice something unrelated that needs work, list it in the report.
 - Don't make silent decisions. Where the docs leave a choice open, record the choice in the report.
-- The architecture rules hold: the invoker doesn't run task or source bodies; the core takes and returns plain data (ids, strings, bytes, numbers) and not Python objects from Zestfiles; each command pays only for what it uses; writes under `.zest/` are atomic; platform differences sit behind the adapters.
+- The architecture rules hold: the invoker doesn't run task or source bodies; the core takes and returns immutable typed values (ids, strings, bytes, numbers, enums, and named tuples of these) and not Python objects from Zestfiles; each command pays only for what it uses; writes under `.zest/` are atomic; platform differences sit behind the adapters.
 - Standard library only. `pyproject.toml` has no runtime dependencies.
 - Don't edit the docs unless the job says to. If a doc is wrong or two docs disagree, report it.
 - Don't edit `tests/integration/` to make it pass. If you think an integration test is wrong, report it.
