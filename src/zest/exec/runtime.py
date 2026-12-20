@@ -184,7 +184,7 @@ class Runtime:
         old = {location: manifests.read(self.layout, location) for location in (*outs, *creates)}
         before = {location: (manifests.scan(location), old[location]) for location in creates}
         for location in (*outs, *creates):
-            manifests.begin(self.layout, location, item.run, values.get(location, ()))
+            manifests.begin(self.layout, location, item.run, item.task.full_path, values.get(location, ()))
         for location in outs:
             moved = restore.empty(self.layout, location, old[location])
             if moved:
@@ -243,6 +243,7 @@ class Runtime:
                 self.layout,
                 location,
                 item.run,
+                item.task.full_path,
                 values.get(location, ()),
                 entry=entry,
                 known=known,
@@ -254,6 +255,7 @@ class Runtime:
                 self.layout,
                 location,
                 item.run,
+                item.task.full_path,
                 values.get(location, ()),
                 entry=entry,
                 before=held,

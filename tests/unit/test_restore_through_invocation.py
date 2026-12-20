@@ -99,7 +99,7 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
         "t", "tid", "ab" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {}, [entries.OutLocation(str(out), files)]
     )
     entries.store(layout, new)
-    manifests.finish(layout, str(out), "r", entry=NAME)
+    manifests.finish(layout, str(out), "r", "z:t", entry=NAME)
     (out / "extra.txt").write_text("mine")
     workspace = SimpleNamespace(layout=layout, index=FileIndex(layout))
     planner = Planner(None, None, None, None, workspace, None, None)  # ty: ignore[invalid-argument-type]

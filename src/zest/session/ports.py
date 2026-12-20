@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from zest.state.logs import LogRecord
 
 # Flags that the command answers without running tasks. A command that names tasks and has none of them runs them.
-_STOPS_AT_LOADING = ("help", "list", "version", "where", "plan", "log")
+_STOPS_AT_LOADING = ("help", "list", "version", "where", "plan", "why", "log", "what")
 
 
 class CommandLine(Protocol):

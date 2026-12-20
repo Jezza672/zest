@@ -99,6 +99,27 @@ class Evaluation:
         self.dropped: list[tuple[str, str]] = []
         """Requested tasks left out under `--keep-going`, as (task, name of the source whose failure stopped
         it)."""
+        self.unknown: list[tuple[str, str]] = []
+        """Requested tasks `--where` leaves out, as (task, name of the run they sweep over), because the points
+        of the sweep aren't known until that run has finished."""
+
+
+class SweepNeedsTask(UsageError):
+    """A task sweeps one of its own parameters over a run that needs a task, so its points can't be known yet.
+
+    Attributes:
+        producer: The name of the source or task the sweep is over.
+    """
+
+    def __init__(self, message: str, producer: str) -> None:
+        """Describe the sweep.
+
+        Args:
+            message: What the user is told.
+            producer: The name of the source or task the sweep is over.
+        """
+        super().__init__(message)
+        self.producer = producer
 
 
 class Outcome:
@@ -128,7 +149,8 @@ class SourceEvaluator(Protocol):
             False when the source fails, after reporting it.
 
         Raises:
-            UsageError: The source needs a task, which hasn't run, or its result can't be swept over.
+            SweepNeedsTask: The source needs a task, which hasn't run.
+            UsageError: The source's result can't be swept over.
         """
         ...
 
@@ -368,7 +390,9 @@ def expand_graph(
         The built graph.
 
     Raises:
-        UsageError: A value or a name that no task takes, or a sweep over a source that isn't evaluated.
+        UsageError: A value or a name that no task takes, or a sweep over a source that isn't evaluated. Under
+            `--where`, a task that sweeps over a run that needs a task is left out instead, and listed in
+            `Built.evaluation.unknown`.
         CheckError: A structural error in the graph, or a failed output or read check.
         RunFailed: A source that a sweep needs fails.
     """
@@ -388,7 +412,16 @@ def expand_graph(
                 raise UsageError(
                     f"`{waiting.task}` sweeps `{waiting.param}` over a source, which this command doesn't evaluate"
                 ) from None
-            if not evaluator().sweep(expander, waiting, typed, evaluation):
+            try:
+                swept = evaluator().sweep(expander, waiting, typed, evaluation)
+            except SweepNeedsTask as e:
+                if not args.flag("where") or waiting.requested is None:
+                    raise
+                # `--where` says which locations it can't give, and prints the others (J44).
+                requested.remove(waiting.requested)
+                evaluation.unknown.append((specs[waiting.requested].name, e.producer))
+                continue
+            if not swept:
                 if not keep_going or waiting.requested not in requested:
                     raise RunFailed("a source that a sweep needs failed") from None
                 requested.remove(waiting.requested)  # it can't expand: it isn't run, the others go on

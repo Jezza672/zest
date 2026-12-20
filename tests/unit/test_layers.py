@@ -99,7 +99,17 @@ FAST_PATH_SESSION = ["ports", "loading", "demands", "graphing", "fastpath"]
 # Layers and modules that the fast path keeps off (J45).
 HEAVY_PREFIXES = ("zest.exec.", "zest.state.")
 # Session modules that run tasks or read the cache, and so import the executor or the state layer.
-HEAVY_SESSION = ["invocation", "running", "planning", "items", "events", "workspace", "runlogs"]
+HEAVY_SESSION = [
+    "invocation",
+    "running",
+    "planning",
+    "explain",
+    "items",
+    "events",
+    "workspace",
+    "runlogs",
+    "provenance",
+]
 
 
 @pytest.mark.parametrize("name", FAST_PATH_SESSION)

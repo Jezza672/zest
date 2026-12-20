@@ -18,6 +18,9 @@ FLAG_HELP = """\
   --list [--all]        list tasks; --all includes hidden ones
   --where               print the output directory of each named task
   --plan                show what would run, without running anything
+  --why                 explain why tasks would rerun
+  --log                 show the log of a task's most recent run
+  --what <path>         show the task and values that produced a file or directory
   --keep-going, -k      keep running independent tasks after one fails
   -C <dir>              run as if zest were started in <dir>
   --version             print the version"""
@@ -137,6 +140,23 @@ def plan(rows: Sequence[tuple[str, str, str, str]]) -> str:
     for label, (_, _, outcome, reason) in zip(labels, rows, strict=True):
         lines.append(f"  {label.ljust(width)}  {outcome.ljust(outcome_width)}  {reason}".rstrip())
     return "\n".join(lines) + "\n"
+
+
+def what(shown: str, task: str, given: Sequence[str], directory: str) -> str:
+    """Word `--what`: the task and values that produced a path, and the command that rebuilds it.
+
+    Args:
+        shown: The path as the user is shown it.
+        task: The task as it is typed on the command line.
+        given: The `name=value` pairs of the run that produced the path.
+        directory: The `-C` directory, empty for none.
+
+    Returns:
+        Two lines, the second of which is the command, ending in a newline.
+    """
+    label = f"{task} ({' '.join(given)})" if given else task
+    command = rerun_command(task, given, directory, ())
+    return f"{shown} was made by {label}\n  rebuild with: {command}\n"
 
 
 def run_label(task: str, own: Sequence[tuple[str, Encoded]]) -> str:

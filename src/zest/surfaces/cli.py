@@ -22,8 +22,6 @@ if TYPE_CHECKING:
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
-    "why",
-    "what",
     "on",
     "preset",
     "cache",
@@ -124,8 +122,19 @@ def _command(args: Args, console: Console) -> int:
     from zest.session import loading, ports
 
     project = loading.locate_project(args, os.getcwd())
+    what = args.value("what")
+    if what is not None:
+        if args.tasks:
+            raise UsageError("`--what` takes a path and no task: `zest --what <path>`")
+        # Reading the manifests needs the state layer, which the other commands that stop after loading keep out
+        # (J45).
+        from zest.session import provenance
+
+        found = provenance.produced(project, what)
+        console.text(reports.what(found.path, found.task, found.given, args.value("directory") or ""))
+        return 0
     will_execute = ports.will_execute(args)
-    if will_execute or args.flag("plan"):
+    if will_execute or args.flag("plan") or args.flag("why"):
         # Running or planning tasks needs the executor and the state layer, which the fast path keeps out (J43, J45):
         # `Invocation` imports them.
         from zest.session.invocation import Invocation
@@ -133,7 +142,8 @@ def _command(args: Args, console: Console) -> int:
         inv = Invocation(args, console, project)
         if will_execute:
             return inv.run()
-        rows = inv.plan()
+        # `--why` shows the same table as `--plan`, with every difference named instead of the first few.
+        rows = inv.plan(full=args.flag("why"))
         if rows is not None:
             console.text(reports.plan(rows))
         return 1 if inv.outcome.failed else 0
@@ -203,10 +213,17 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
             from zest.session.demands import local_capacity
 
             offers = [Offer(LOCAL_EXECUTOR, local_capacity(args, zestfiles.project.root))]
-            graph = build(graphing.Evaluate.SWEEPS, offers).graph
-            for run_id in graph.requested:
-                console.text(graphing.run_location(zestfiles, graph, run_id) + "\n")
-            return 0
+            built = build(graphing.Evaluate.SWEEPS, offers)
+            for run_id in built.graph.requested:
+                console.text(graphing.run_location(zestfiles, built.graph, run_id) + "\n")
+            for task, producer in built.evaluation.unknown:
+                # The points of a sweep over a run that needs a task aren't known until that task has run (J44).
+                console.error(
+                    f"the locations of `{task}` can't be known until `{producer}` has run\n"
+                    "a task can sweep its own parameter only over a source that needs no task, so give the values of "
+                    "the sweep on the command line"
+                )
+            return 1 if built.evaluation.unknown else 0
         if args.flag("help"):
             plan = graphing.expand(zestfiles, [spec for _, spec in zestfiles.wanted(args.tasks)])
             resolved = graphing.resolve(plan, zestfiles, args, console, allow_missing=True)
