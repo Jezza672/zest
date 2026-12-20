@@ -344,8 +344,8 @@ class Runtime:
     def _modified_before(self, item: WorkItem, started: float) -> modifies.Snapshot | None:
         """Take the state of the files a `@modifies` task changes, and store them so they can be put back.
 
-        The files are stored as the entry of their state (`modifies.state_key`), unless it exists already. A state that can't be stored
-        is still recorded: it only costs the ability to restore it.
+        The files are stored as the entry of their state (`modifies.state_key`), unless it exists already. A state
+        that can't be stored is still recorded: it only costs the ability to restore it.
 
         Args:
             item: The work item.
@@ -515,6 +515,7 @@ class Runtime:
         stored: entries.Stored | None = None
         entry_name = None
         log = _store_log(self.layout, item) if item.assignment else None
+        # `after` is set only when `before` is; the second test lets the type checker see it
         entry_key = (
             item.key if after is None or before is None else modifies.run_key(item.key, before.digest, after.digest)
         )

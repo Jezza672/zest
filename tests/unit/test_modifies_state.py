@@ -4,7 +4,6 @@ import os
 
 import pytest
 
-from zest.core.decide import differing
 from zest.state import entries, modifies, restore
 from zest.state.fileindex import FileIndex
 from zest.state.layout import create_root
@@ -54,8 +53,12 @@ def test_a_file_that_isnt_there_is_left_out_of_the_state(layout, files):
     assert take(layout, a, str(files / "gone.sv")).files == take(layout, a).files
 
 
-def test_the_empty_state_has_a_digest(layout):
-    assert take(layout).digest == take(layout).digest
+def test_the_empty_state_has_a_digest(layout, files):
+    empty = take(layout).digest
+    assert len(empty) == 64
+    assert int(empty, 16) >= 0
+    assert empty == take(layout).digest
+    assert empty != take(layout, write(files / "a.sv", "x")).digest
 
 
 def test_the_state_key_depends_on_the_run_key_and_the_state():
@@ -126,8 +129,9 @@ def test_a_record_of_another_format_is_no_record(layout, files):
     assert modifies.read_records(layout, TASK, KEY) == []
 
 
-def put_back(entry, current, target, *args, **kwargs):
-    modifies.put_back(entry, differing(current, target), current, target, *args, **kwargs)
+def put_back(entry, current, target, index, copy_stored, force=False):
+    modifies.check_put_back(entry, current, target, index, copy_stored, force)
+    modifies.put_back(entry, current, target, index)
 
 
 def store(layout, state, key=None):
@@ -182,7 +186,9 @@ def test_put_back_replaces_only_the_files_that_differ(layout, files):
     index = FileIndex(layout)
     entry = read_entry(layout, after)
     current = {a: dict(modifies.listing(before))[a], b: dict(modifies.listing(after))[b]}
+    seen = os.stat(b)
     put_back(entry, current, dict(modifies.listing(after)), index, copy_stored=True)
+    assert (os.stat(b).st_ino, os.stat(b).st_mtime_ns) == (seen.st_ino, seen.st_mtime_ns)
     assert (files / "a.sv").read_text() == "a-new"
     assert (files / "b.sv").read_text() == "b-new"
 

@@ -100,3 +100,9 @@ def test_always_rerun_and_not_cached_tasks_run_whatever_is_recorded():
     rec = record("r1", {A: "o"}, {A: "n"})
     assert decision({A: "n"}, rec, flags=CACHED | ir.Flag.ALWAYS).reason == decide.Reason.ALWAYS
     assert decision({A: "n"}, rec, rerun=True).reason == decide.Reason.RERUN
+
+
+def test_an_after_state_with_several_records_chooses_one_whose_files_are_stored():
+    evicted = record("r1", {A: "o"}, {A: "n"}, stored=False)
+    kept = record("r2", {A: "m"}, {A: "n"})
+    assert decision({A: "n"}, evicted, kept) == decide.Decision(decide.Action.SKIP, decide.Reason.AFTER_STATE, ("r2",))

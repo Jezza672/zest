@@ -5,25 +5,7 @@ Each test or class docstring quotes the sentence(s) of the guide that it checks.
 
 import re
 
-# A task that edits files in place and is *not* idempotent: each run appends another block, so
-# whether it ran (and how often its change was applied) shows in the files.
-INSERT_ZESTFILE = """
-    from pathlib import Path
-    from zest import modifies
-    from zest_testing import record
-
-    _HERE = Path(__file__).parent
-
-    @modifies("rtl/**/*.sv")
-    def insert_block(tag: str = "A"):
-        \"\"\"Insert a block into every RTL file.\"\"\"
-        record("insert_block", tag=tag)
-        for f in sorted((_HERE / "rtl").rglob("*.sv")):
-            f.write_text(f.read_text() + f"// block {tag}\\n")
-"""
-
-ORIGINAL = "module a;\n"
-AFTER_A = "module a;\n// block A\n"
+from support.modifies_cases import AFTER_A, INSERT_ZESTFILE, ORIGINAL
 
 
 def _setup(project, zestfile=INSERT_ZESTFILE):

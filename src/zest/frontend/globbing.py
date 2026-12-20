@@ -14,6 +14,8 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
+from zest.core.errors import UsageError
+
 WILDCARDS = "*?"
 DEFAULT_OUTPUT_DIR = "zest-out"
 SKIPPED_DIRECTORIES = (DEFAULT_OUTPUT_DIR,)  # `**` doesn't enter these or any directory whose name starts with `.`
@@ -165,8 +167,9 @@ def expand(
 def files_matching(patterns: Sequence[str], base: str) -> list[str]:
     """List the files that `@modifies` patterns match now.
 
-    A glob that matches nothing, and a file name that doesn't exist yet, add no file and are no error: the files a
-    task edits can be missing before it runs.
+    A glob that matches nothing, a file name that doesn't exist yet and a link at a file name whose target
+    doesn't exist add no file and are no error: the files a task edits can be missing before it runs, and
+    writing through a dangling link creates the file.
 
     Args:
         patterns: The patterns, as given to `@modifies`. Relative ones start at `base`.
@@ -176,13 +179,23 @@ def files_matching(patterns: Sequence[str], base: str) -> list[str]:
         The absolute normalised paths, each once, sorted.
 
     Raises:
-        EvaluationError: A file name that exists but isn't a regular file, such as a directory.
+        UsageError: A file name that exists but isn't a regular file, such as a directory, a pipe or a socket.
     """
     found: set[str] = set()
     for pattern in patterns:
-        if not is_glob(pattern) and not os.path.lexists(os.path.join(base, pattern)):
-            continue
-        found.update(str(p) for p in expand([pattern], base, allow_empty=True))
+        if not is_glob(pattern):
+            path = os.path.join(base, pattern)
+            if not os.path.lexists(path) or (os.path.islink(path) and not os.path.exists(path)):
+                continue
+            if not os.path.isdir(path) and not os.path.isfile(path):
+                raise UsageError(
+                    f"`@modifies` names `{pattern}`, which isn't a regular file\n"
+                    "name a regular file, or a glob that matches regular files"
+                )
+        try:
+            found.update(str(p) for p in expand([pattern], base, allow_empty=True))
+        except EvaluationError as e:
+            raise UsageError(f"`@modifies` can't list `{pattern}`: {e}\nfix the `@modifies` pattern") from e
     return sorted(found)
 
 

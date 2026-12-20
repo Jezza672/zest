@@ -6,6 +6,7 @@ import pytest
 
 from zest.core import ir
 from zest.core.check import Reader, RunPaths, check_access
+from zest.core.errors import UsageError
 from zest.core.graph import Graph
 from zest.core.locations import modifies_start
 from zest.frontend import globbing
@@ -49,8 +50,20 @@ def test_files_matching_skips_a_file_name_that_doesnt_exist_yet_and_keeps_the_re
 
 def test_files_matching_rejects_a_file_name_that_is_a_directory(tmp_path):
     (tmp_path / "dir").mkdir()
-    with pytest.raises(globbing.EvaluationError, match="directory"):
+    with pytest.raises(UsageError, match="directory"):
         globbing.files_matching(["dir"], str(tmp_path))
+
+
+def test_files_matching_counts_a_dangling_link_at_a_file_name_as_missing(tmp_path):
+    os.symlink("target.txt", tmp_path / "link.txt")
+    assert globbing.files_matching(["link.txt"], str(tmp_path)) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_files_matching_rejects_a_file_name_that_is_a_pipe_and_names_it(tmp_path):
+    os.mkfifo(tmp_path / "fifo")
+    with pytest.raises(UsageError, match=r"`@modifies` names `fifo`, which isn't a regular file"):
+        globbing.files_matching(["fifo"], str(tmp_path))
 
 
 def test_directory_error_names_a_directory_and_nothing_else(tmp_path):
@@ -84,7 +97,8 @@ def test_runs_modifying_different_files_of_one_directory_are_fine():
 def test_a_task_writing_a_directory_over_a_modified_file_is_an_error():
     one = _run("a", [ir.Write("/p/rtl/a.sv", ir.WriteKind.MODIFIES)], "fmt")
     two = _run("b", [ir.Write("/p/rtl", ir.WriteKind.OUT)], "gen")
-    assert len(check_access(Graph(), [one, two])) == 1
+    [error] = check_access(Graph(), [one, two])
+    assert "/p/rtl" in str(error) and "fmt" in str(error) and "gen" in str(error)
 
 
 def test_modifies_start_joins_with_the_os_separator():

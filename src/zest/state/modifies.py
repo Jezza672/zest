@@ -294,48 +294,67 @@ def read_records(layout: Layout, task_id: str, key: str) -> list[Record]:
     return found
 
 
-def put_back(
+def check_put_back(
     entry: entries.Entry,
-    changes: Iterable[str],
     current: Mapping[str, str],
     target: Mapping[str, str],
     index: FileIndex,
     copy_stored: bool,
     force: bool = False,
 ) -> None:
-    """Change the files of a state to the content of another, writing only the files that differ.
+    """Check that `put_back` can change the files of a state to the content of another, and change nothing.
 
-    Before any file is changed, the entry has to hold every file that is written, and each file that has to be
-    replaced or removed has to still have the content `current` says, with a copy of that content in the cache
-    (`copy_stored`). Otherwise nothing is changed: the entry is gone, or the restore is blocked unless `force`.
+    The entry has to hold every file that is written, and each file that has to be replaced or removed has to still
+    have the content `current` says, with a copy of that content in the cache (`copy_stored`), unless `force`.
 
     Args:
         entry: The entry that holds the files of the target state, read with its data.
-        changes: The paths whose content in `current` and `target` differs.
         current: The hex content digest of each file now, by path.
         target: The hex content digest each file should have, by path. A path that isn't in it is removed.
-        index: The file index, which learns the digests of the files written.
+        index: The file index, which gives the digests of the files now.
         copy_stored: Whether the files that are replaced or removed are stored in the cache.
         force: Replace or remove files without checking them.
 
     Raises:
         entries.EntryGone: The entry has no file that the target state needs.
         restore.RestoreBlocked: A file to replace or remove has changed since `current` was read, or has no copy.
-        OSError: A file can't be written or removed.
     """
-    changes = list(changes)
+    changes = _changed_paths(current, target)
     stored = {path: files for path, files in entry.outputs}
     if any(not stored.get(path) for path in changes if path in target):
         raise entries.EntryGone(entry.path)
-    if not force:
-        stopped = []
-        for path in changes:
-            there = _digest_now(path, index)
-            if there != current.get(path) or (there is not None and not copy_stored):
-                stopped.append(path)
-        if stopped:
-            raise restore.RestoreBlocked(stopped)
+    if force:
+        return
+    stopped = []
     for path in changes:
+        there = _digest_now(path, index)
+        if there != current.get(path) or (there is not None and not copy_stored):
+            stopped.append(path)
+    if stopped:
+        raise restore.RestoreBlocked(stopped)
+
+
+def put_back(
+    entry: entries.Entry,
+    current: Mapping[str, str],
+    target: Mapping[str, str],
+    index: FileIndex,
+) -> None:
+    """Change the files of a state to the content of another, writing only the files that differ.
+
+    Call `check_put_back` first: this doesn't check the files it replaces or removes.
+
+    Args:
+        entry: The entry that holds the files of the target state, read with its data.
+        current: The hex content digest of each file now, by path.
+        target: The hex content digest each file should have, by path. A path that isn't in it is removed.
+        index: The file index, which learns the digests of the files written.
+
+    Raises:
+        OSError: A file can't be written or removed.
+    """
+    stored = {path: files for path, files in entry.outputs}
+    for path in _changed_paths(current, target):
         if path not in target:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(path)
@@ -353,6 +372,21 @@ def put_back(
         digest = files[0].digest
         if digest is not None:
             index.record(path, hashing.stat_key(os.stat(path)), digest)
+
+
+def _changed_paths(current: Mapping[str, str], target: Mapping[str, str]) -> list[str]:
+    """Find the paths whose content differs between two states.
+
+    `decide.differing` does the same for the decision function; the `state` layer doesn't import `core`.
+
+    Args:
+        current: The hex content digest of each file now, by path.
+        target: The hex content digest each file should have, by path.
+
+    Returns:
+        The paths, sorted, that are missing from one of them or have a different digest.
+    """
+    return sorted(p for p in current.keys() | target.keys() if current.get(p) != target.get(p))
 
 
 def _digest_now(path: str, index: FileIndex) -> str | None:

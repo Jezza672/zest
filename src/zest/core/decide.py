@@ -180,7 +180,8 @@ def modifies_action(state: ModifiesState) -> Decision:
     A record is one run's *before* and *after* states. The first rule that matches decides:
 
     1. The files are a record's *after* state: skip, because the change is applied. This wins over a record
-       whose *before* state is the same files.
+       whose *before* state is the same files. When several records have this *after* state, one whose files
+       are stored is chosen.
     2. The files are a record's *before* state: restore its *after* state, or run when the files of the *after*
        state are no longer stored.
     3. Each file has the content it has in a record's *before* state or its *after* state, so the files are a mix
@@ -195,9 +196,10 @@ def modifies_action(state: ModifiesState) -> Decision:
     Returns:
         The action, the reason and, for the actions that use a record, its id.
     """
-    for record in state.records:
-        if record.after == state.current:
-            return Decision(Action.SKIP, Reason.AFTER_STATE, (record.id,))
+    applied = [r for r in state.records if r.after == state.current]
+    if applied:
+        chosen = next((r for r in applied if r.stored), applied[0])
+        return Decision(Action.SKIP, Reason.AFTER_STATE, (chosen.id,))
     for record in state.records:
         if record.before == state.current:
             if record.stored:
