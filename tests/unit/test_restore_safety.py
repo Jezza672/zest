@@ -318,16 +318,14 @@ def test_a_location_being_written_is_never_up_to_date(layout, tmp_path):
     for check_files in (False, True):
         assert facts.location_state(layout, out, NAME, check_files) == facts.LocationState.BEING_WRITTEN
     state = facts.location_state(layout, out, NAME, False)
-    outcome = decide.decide(decide_facts([state])).outcome
-    assert outcome == decide.Outcome.RESTORE
+    outcome = decide.action_for(decide_facts([state])).action
+    assert outcome == decide.Action.RESTORE
 
 
 def decide_facts(states):
     from zest.core.ir import Flag, Kind
 
-    return decide.Facts(
-        kind=Kind.TASK, flags=Flag.CACHED, key=b"k", entry=object(), locations=tuple(states), phase=decide.Phase.EXECUTE
-    )
+    return decide.RunFacts(kind=Kind.TASK, flags=Flag.CACHED, key=b"k", entry=object(), locations=tuple(states))
 
 
 def test_planning_reads_the_manifest_alone_and_execution_compares_every_file(layout, tmp_path):

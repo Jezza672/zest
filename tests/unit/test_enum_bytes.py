@@ -33,7 +33,7 @@ def test_flags_combine_as_a_bit_set():
 
 
 def test_decision_and_location_words_are_plain_strings():
-    assert _members(decide.Outcome) == {
+    assert _members(decide.Action) == {
         "EVALUATE": "evaluate",
         "UP_TO_DATE": "up-to-date",
         "RESTORE": "restore",
@@ -44,7 +44,7 @@ def test_decision_and_location_words_are_plain_strings():
     states = {"HOLDS": "holds", "BEING_WRITTEN": "being-written", "OTHER": "other", "MISSING": "missing"}
     assert _members(decide.LocationState) == states
     assert _members(facts.LocationState) == states
-    assert f"{decide.Outcome.UP_TO_DATE}" == "up-to-date"
+    assert f"{decide.Action.UP_TO_DATE}" == "up-to-date"
 
 
 def test_envelope_status_and_run_status_values():
