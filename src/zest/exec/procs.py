@@ -3,17 +3,24 @@
 import os
 import subprocess
 from collections.abc import Sequence
-from typing import Any
+from typing import IO
 
 from zest.platform import adapter
 
 
 def popen_in_group(
     argv: Sequence[str] | str,
-    **kwargs: Any,  # noqa: ANN401 -- forwarded to Popen
+    *,
+    stdin: int | IO[bytes] | None = None,
+    stdout: int | IO[bytes] | None = None,
+    stderr: int | IO[bytes] | None = None,
+    cwd: str | None = None,
+    close_fds: bool = True,
 ) -> subprocess.Popen:
     """Start a process that leads its own session and process group."""
-    return subprocess.Popen(argv, **adapter.start_in_group(), **kwargs)
+    return subprocess.Popen(
+        argv, **adapter.start_in_group(), stdin=stdin, stdout=stdout, stderr=stderr, cwd=cwd, close_fds=close_fds
+    )
 
 
 def subreap() -> bool:

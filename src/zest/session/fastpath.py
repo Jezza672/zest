@@ -6,10 +6,10 @@ from zest.core import ir, keys
 from zest.core.errors import UsageError
 from zest.core.ir import TaskSpec
 from zest.frontend import values
+from zest.session.invocation import Invocation, Plan
 
 if TYPE_CHECKING:
-    # Invocation imports this module, and the fast path doesn't import the session at run time.
-    from zest.session.invocation import Invocation, Plan
+    # Imported only for annotations.
     from zest.state.logs import LogRecord
 
 
