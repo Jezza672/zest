@@ -43,8 +43,11 @@ class FileKind(StrEnum):
 
 
 class Storage(StrEnum):
-    """Where an entry keeps a file's content: not at all (`@cached(local=...)`), in a separate large file, or
-    inline in the entry's data section. The codes are written into the entry."""
+    """Where an entry keeps a file's content.
+
+    That is not at all (`@cached(local=...)`), in a separate large file, or inline in the entry's data section.
+    The codes are written into the entry.
+    """
 
     LOCAL = "x"
     LARGE = "l"
@@ -56,33 +59,47 @@ Values = tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...]
 
 
 class Header(NamedTuple):
-    """The part of an entry that lookups and planning read: the task and the values it ran with, its result
-    digest, size on disk, how long the run took, when it started, its log, the listings its components refer
-    to, and whether the entry is a directory."""
+    """The part of an entry that lookups and planning read."""
 
     task: str
+    """The task's name."""
     key: str
+    """The run's cache key in hex."""
     values: Values
+    """The keyed values the run had."""
     result: bytes
+    """The result digest."""
     size: int
+    """The size on disk, in bytes."""
     duration: float
+    """How long the run took, in seconds."""
     started: float
+    """When the run started, as seconds since the epoch."""
     log: str | None
+    """The id of the run's stored log."""
     listings: tuple[str, ...]
+    """The digests of the listings its components refer to."""
     directory: bool
+    """Whether the entry is a directory, because it has large files."""
 
 
 class OutFile(NamedTuple):
-    """An output: its path relative to its location (`""` for the location itself), its kind, permission
-    bits and size, the digests recorded for it and, for a file, where to read it from now."""
+    """An output of a run."""
 
     rel: str
+    """The path relative to its location; empty for the location itself."""
     kind: FileKind
+    """Whether it is a file, a link or a directory."""
     mode: int
+    """The permission bits."""
     size: int = 0
+    """The size in bytes."""
     digest: bytes | None = None
+    """The content digest recorded for it."""
     fingerprint: bytes | None = None
+    """The fingerprint digest recorded for it."""
     source: str = ""
+    """For a file, where to read it from now."""
     target: str = ""
     """What a link holds."""
     seen: tuple | None = None
@@ -92,7 +109,10 @@ class OutFile(NamedTuple):
 
 
 class OutLocation(NamedTuple):
+    """The outputs of one output location."""
+
     path: str
+    """The location's absolute path."""
     files: tuple[OutFile, ...]
 
 
@@ -100,46 +120,78 @@ class NewEntry(NamedTuple):
     """What a run hands over to be stored."""
 
     task: str
+    """The task's name."""
     task_id: str
+    """The task's id."""
     key: str
+    """The run's cache key in hex."""
     values: Values
+    """The keyed values the run had."""
     result: bytes
+    """The result digest."""
     duration: float
+    """How long the run took, in seconds."""
     started: float
+    """When the run started, as seconds since the epoch."""
     log: str | None
+    """The id of the run's stored log."""
     listings: tuple[str, ...]
+    """The digests of the listings its components refer to."""
     value: bytes | None
+    """The pickled return value; None when the task returned nothing to store."""
     paths: tuple[str, ...]
+    """The paths the result contains."""
     components: Mapping[str, bytes]
+    """The key component map."""
     outputs: Sequence[OutLocation]
+    """The outputs, by location."""
 
 
 class Stored(NamedTuple):
+    """The outcome of storing an entry."""
+
     published: bool
+    """Whether this call published the entry; False when an entry was already there."""
     size: int
+    """The entry's size on disk, in bytes."""
 
 
 class Entry(NamedTuple):
-    """An entry read in full. `outputs` holds, for each location, its path and its files; `data` is the
-    inline file data that their `inline` offsets point into."""
+    """An entry read in full."""
 
     header: Header
+    """The entry's header."""
     value: bytes | None
+    """The pickled return value."""
     paths: tuple[str, ...]
+    """The paths the result contains."""
     components: dict[str, bytes]
+    """The key component map."""
     outputs: tuple[tuple[str, tuple[StoredFile, ...]], ...]
+    """For each location, its path and its files."""
     path: str
+    """Where the entry is stored."""
     data: bytes
+    """The inline file data that the files' `inline` offsets point into; empty when it wasn't read."""
 
 
 class StoredFile(NamedTuple):
+    """An output file as an entry records it."""
+
     rel: str
+    """The path relative to its location; empty for the location itself."""
     kind: FileKind
+    """Whether it is a file, a link or a directory."""
     mode: int
+    """The permission bits."""
     size: int
+    """The size in bytes."""
     digest: bytes | None
+    """The content digest."""
     fingerprint: bytes | None
+    """The fingerprint digest."""
     target: str
+    """What a link holds."""
     inline: tuple[int, int] | None
     """Offset and length in the entry's data."""
     large: int | None
@@ -149,9 +201,18 @@ class StoredFile(NamedTuple):
 
 
 class SourceChanged(OSError):
-    """An output file changed between being hashed and being stored. `path` is the file."""
+    """An output file changed between being hashed and being stored.
+
+    Attributes:
+        path: The file.
+    """
 
     def __init__(self, path: str) -> None:
+        """Record the file that changed.
+
+        Args:
+            path: The file.
+        """
         super().__init__(f"`{path}` changed after it was hashed")
         self.path = path
 
@@ -161,23 +222,50 @@ class EntryGone(Exception):
 
 
 def entry_id(task_id: str, key: str) -> str:
-    """The name a manifest or a history record uses for an entry."""
+    """The name a manifest or a history record uses for an entry.
+
+    Args:
+        task_id: The task's id.
+        key: The run's cache key in hex.
+    """
     return f"{task_id}/{key}"
 
 
 def entry_path(layout: Layout, task_id: str, key: str) -> str:
+    """The path of the entry for a key.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        key: The run's cache key in hex.
+    """
     return layout.sub("cache", task_id, key)
 
 
 def _round(size: int) -> int:
+    """Round a size up to whole blocks, which is what an entry is charged.
+
+    Args:
+        size: The size in bytes.
+    """
     return -(-size // BLOCK) * BLOCK
 
 
 def _hex(value: bytes | None) -> str | None:
+    """Write bytes as hex, keeping None.
+
+    Args:
+        value: The bytes, or None.
+    """
     return None if value is None else value.hex()
 
 
 def _unhex(value: str | None) -> bytes | None:
+    """Read bytes from hex, keeping None.
+
+    Args:
+        value: The hex text, or None.
+    """
     return None if value is None else bytes.fromhex(value)
 
 
@@ -190,6 +278,14 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
     Where the name exists, the new entry is discarded and `published` is False, unless `replace`: then the
     existing entry is replaced. A file is replaced by a rename; a directory, or an entry that changes between a
     file and a directory, is moved to `trash/` first.
+
+    Args:
+        layout: The project's `.zest/`.
+        new: What to store.
+        replace: Replace an entry that already has the name.
+
+    Returns:
+        Whether the entry was published, and its size on disk.
 
     Raises:
         SourceChanged: an output file isn't the one that was hashed.
@@ -277,11 +373,26 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
 
 
 def _check_seen(f: OutFile, info: os.stat_result) -> None:
+    """Check that an output file is still the one that was hashed.
+
+    Args:
+        f: The output.
+        info: The stat of the file now.
+
+    Raises:
+        SourceChanged: The stat differs from the one recorded when the file was hashed.
+    """
     if f.seen is not None and stat_key(info) != tuple(f.seen):
         raise SourceChanged(f.source)
 
 
 def _write_file(path: str, data: bytes) -> None:
+    """Create a file that must not exist and write all of the data to it.
+
+    Args:
+        path: The file.
+        data: Its content.
+    """
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     try:
         view = memoryview(data)
@@ -292,6 +403,18 @@ def _write_file(path: str, data: bytes) -> None:
 
 
 def _publish(layout: Layout, scratch: str, final: str, directory: bool, replace: bool) -> bool:
+    """Move a stored entry from `tmp/` to its name.
+
+    Args:
+        layout: The project's `.zest/`.
+        scratch: The entry as written under `tmp/`.
+        final: The entry's name.
+        directory: Whether the entry is a directory.
+        replace: Replace an entry that already has the name.
+
+    Returns:
+        Whether the entry was published.
+    """
     exists = os.path.lexists(final)
     if exists and not replace:
         return False
@@ -306,6 +429,11 @@ def _publish(layout: Layout, scratch: str, final: str, directory: bool, replace:
 
 
 def _discard(path: str) -> None:
+    """Remove what is left of an entry under `tmp/`.
+
+    Args:
+        path: The entry as written under `tmp/`, which may be gone.
+    """
     if os.path.isdir(path):
         shutil.rmtree(path, ignore_errors=True)
     else:
@@ -319,7 +447,11 @@ def _discard(path: str) -> None:
 
 
 def _open(path: str) -> BinaryIO:
-    """The entry file at `path`, which is the entry itself or `entry` inside a directory entry."""
+    """Open the entry file at a path, which is the entry itself or `entry` inside a directory entry.
+
+    Args:
+        path: The entry's path.
+    """
     try:
         return open(path, "rb")
     except IsADirectoryError:
@@ -327,6 +459,17 @@ def _open(path: str) -> BinaryIO:
 
 
 def _read_header(f: BinaryIO) -> tuple[Header, dict]:
+    """Read the start of an entry.
+
+    Args:
+        f: The entry file, at its start.
+
+    Returns:
+        The header, and the raw header fields, which hold the section offsets.
+
+    Raises:
+        ValueError: The file isn't an entry of this format.
+    """
     prefix = f.read(PREFIX.size)
     if len(prefix) < PREFIX.size:
         raise ValueError("short entry")
@@ -350,8 +493,18 @@ def _read_header(f: BinaryIO) -> tuple[Header, dict]:
 
 
 def read_header(layout: Layout, task_id: str, key: str) -> Header | None:
-    """The header of the entry for `key`, or None when there is none or it can't be read. Only the header is
-    read, so the cost doesn't grow with the size of the outputs."""
+    """Read the header of the entry for a key.
+
+    Only the header is read, so the cost doesn't grow with the size of the outputs.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        key: The run's cache key in hex.
+
+    Returns:
+        The header; None when there is none or it can't be read.
+    """
     try:
         with _open(entry_path(layout, task_id, key)) as f:
             return _read_header(f)[0]
@@ -360,8 +513,18 @@ def read_header(layout: Layout, task_id: str, key: str) -> Header | None:
 
 
 def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entry | None:
-    """The whole entry for `key`, or None when there is none or it can't be read. Without `with_data` the
-    inline file data isn't read, which is enough for a run that is up to date."""
+    """Read the whole entry for a key.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        key: The run's cache key in hex.
+        with_data: Read the inline file data. Without it `Entry.data` is empty, which is enough for a run that
+            is up to date.
+
+    Returns:
+        The entry; None when there is none or it can't be read.
+    """
     path = entry_path(layout, task_id, key)
     try:
         with _open(path) as f:
@@ -392,18 +555,27 @@ def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entr
 
 
 def is_local(rel: str, patterns: Sequence[str]) -> bool:
-    """Whether the file at `rel`, relative to an output directory, matches one of the `@cached(local=...)`
-    `patterns`.
+    """Say whether a file matches one of the patterns of `@cached(local=...)`.
 
     A pattern is a `/`-separated list of components. In a component `*` matches any run of characters except
     `/`, `?` one character and `[...]` a set; a component `**` matches any number of directories, including
     none. A pattern ending in `**` matches every file below its directory.
+
+    Args:
+        rel: The file's path relative to the output directory.
+        patterns: The patterns.
     """
     parts = rel.split("/")
     return any(_match_parts(pattern.strip("/").split("/"), parts) for pattern in patterns)
 
 
 def _match_parts(pattern: list[str], parts: list[str]) -> bool:
+    """Match the components of a path against the components of a pattern.
+
+    Args:
+        pattern: The pattern's components.
+        parts: The path's components.
+    """
     if not pattern:
         return not parts
     head = pattern[0]
@@ -415,7 +587,14 @@ def _match_parts(pattern: list[str], parts: list[str]) -> bool:
 
 
 def local_files(entry: Entry) -> list[tuple[str, StoredFile]]:
-    """The files of `entry` that are kept in their output location only, as (absolute path, file)."""
+    """List the files of an entry that are kept in their output location only.
+
+    Args:
+        entry: The entry.
+
+    Returns:
+        (absolute path, file) for each such file.
+    """
     found = []
     for location, files in entry.outputs:
         for f in files:
@@ -425,13 +604,24 @@ def local_files(entry: Entry) -> list[tuple[str, StoredFile]]:
 
 
 def large_path(entry: Entry, number: int) -> str:
-    """Where large file `number` of a directory entry is kept."""
+    """Say where a large file of a directory entry is kept.
+
+    Args:
+        entry: The directory entry.
+        number: The file's number in `large/`.
+    """
     return os.path.join(entry.path, "large", str(number))
 
 
 def unchanged(entry: Entry) -> bool:
-    """Whether the entry at `entry.path` still has the header `entry` was read with, so that files taken from
-    its `large/` directory belong to the entry that was read and not to one that replaced it."""
+    """Say whether the entry at `entry.path` still has the header `entry` was read with.
+
+    Files taken from its `large/` directory then belong to the entry that was read and not to one that
+    replaced it.
+
+    Args:
+        entry: The entry as it was read.
+    """
     try:
         with _open(entry.path) as f:
             return _read_header(f)[0] == entry.header
@@ -440,7 +630,13 @@ def unchanged(entry: Entry) -> bool:
 
 
 def touch(layout: Layout, task_id: str, key: str) -> None:
-    """Record a use of the entry: its modification time is its last use."""
+    """Record a use of an entry: its modification time is its last use.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        key: The run's cache key in hex.
+    """
     now = time.time()
     try:
         os.utime(entry_path(layout, task_id, key), (now, now))

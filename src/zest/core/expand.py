@@ -43,11 +43,27 @@ class Instance(NamedTuple):
 
 
 class Awaiting(Exception):
-    """Expansion needs the result of a run before it can go on: a task sweeps one of its own parameters over
-    the result of a source. `producer` is that run, which is in `Expander.graph` with what it waits for. Once
-    its values are given to `Expander.supply`, the same expansion can be asked for again."""
+    """Raised when expansion needs the result of a run before it can go on.
+
+    That happens when a task sweeps one of its own parameters over the result of a source. The producer is in
+    `Expander.graph` with what it waits for. Once its values are given to `Expander.supply`, the same expansion
+    can be asked for again.
+
+    Attributes:
+        producer: The run whose result is needed.
+        task: The name of the task that sweeps.
+        param: The swept parameter.
+        requested: The requested task whose expansion was waiting; set by `Expander.__call__`.
+    """
 
     def __init__(self, producer: RunId, task: str, param: str) -> None:
+        """Record what expansion is waiting for.
+
+        Args:
+            producer: The run whose result is needed.
+            task: The name of the task that sweeps.
+            param: The swept parameter.
+        """
         super().__init__(f"{task} sweeps {param} over the result of run {producer}")
         self.producer = producer
         self.task = task
@@ -59,11 +75,28 @@ class Callbacks(Protocol):
     """The way out of `expand`. Arguments are ids and encodings, so a compiled core could call it."""
 
     def convert(self, task: TaskId, name: str, raw: str) -> Encoded | CallbackError:
-        """The value of the parameter `name` of `task` from its command-line text."""
+        """Convert a command-line value to the value of a parameter.
+
+        Args:
+            task: The task the parameter belongs to.
+            name: The parameter's name.
+            raw: The text from the command line.
+
+        Returns:
+            The encoded value, or the error to show the user.
+        """
         ...
 
     def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | CallbackError:
-        """The values of an `each` function given the parameters it asks for."""
+        """Call an `each` function.
+
+        Args:
+            callback: The name that identifies the function.
+            assignment: The values of the parameters the function asks for.
+
+        Returns:
+            The encoded values, or the error to show the user.
+        """
         ...
 
 
@@ -71,21 +104,32 @@ class _Pending(NamedTuple):
     """A link that waits for the result of a source before it can be expanded."""
 
     target: TaskId
+    """The task the link depends on."""
     flow: dict[str, Encoded]
+    """The values passed through from the consumer."""
     fixed: dict[str, Encoded]
+    """The values the link fixes."""
     each_args: tuple[ir.Each, ...]
+    """The link's sweeps."""
     known: dict[str, list[Encoded]]
+    """The values of the sweeps that don't wait, by parameter."""
     awaiting: tuple[tuple[str, RunId], ...]
+    """(parameter, producer run) pairs for the sweeps that wait."""
 
 
 class _Resolved(NamedTuple):
     """An expanded link."""
 
     param: str | None
+    """The parameter that receives the result; None for the decorator form."""
     producers: tuple[RunId, ...]
+    """The runs the link depends on."""
     swept: tuple[str, ...]
+    """The swept parameter names."""
     points: tuple[tuple[Encoded, ...], ...]
+    """The swept values of each producer, in the order of `producers`."""
     fixed: dict[str, Encoded]
+    """The values the link fixes."""
 
 
 class Expander:
@@ -100,6 +144,13 @@ class Expander:
         raw: Mapping[str, str],
         ask: Callbacks,
     ) -> None:
+        """Make an expander for one invocation.
+
+        Args:
+            specs: The spec of every task that can be reached, by id.
+            raw: The command-line values, by name, with a `task.` prefix where one was given.
+            ask: How to convert values and call `each` functions.
+        """
         self.specs = specs
         self.raw = raw
         self.ask = ask
@@ -117,11 +168,22 @@ class Expander:
         return self._graph
 
     def supply(self, producer: RunId, values: Sequence[Encoded]) -> None:
-        """Give the values of the result of a run that expansion waited for (see `Awaiting`)."""
+        """Give the result of a run that expansion waited for (see `Awaiting`).
+
+        Args:
+            producer: The run `Awaiting` named.
+            values: The values of its result.
+        """
         self._supplied[producer] = list(values)
 
     def __call__(self, requested: Sequence[TaskId]) -> Graph:
-        """The graph of runs for the requested tasks.
+        """Expand the requested tasks into a graph of runs.
+
+        Args:
+            requested: The tasks named on the command line.
+
+        Returns:
+            The graph, with the requested runs in `graph.requested`.
 
         Raises:
             UsageError: a command-line name no task takes, a value that can't be converted, a required
@@ -152,6 +214,17 @@ class Expander:
 
         `values` maps each awaited parameter to the values of its producer's result. The graph gains the
         new runs and the node's edge gets its producers; the node leaves `graph.deferred`.
+
+        Args:
+            graph: The graph the node is in.
+            node: The deferred node.
+            values: The values of each awaited parameter.
+
+        Returns:
+            The new runs and the edge that replaces the node's placeholder.
+
+        Raises:
+            UsageError: The sweep is over a source that is only reached after another task has run.
         """
         pending = self._pending.pop(node)
         d = graph.deferred.pop(node)
@@ -182,6 +255,11 @@ class Expander:
     # names -----------------------------------------------------------------------------------------------
 
     def _reachable(self, requested: Sequence[TaskId]) -> dict[TaskId, ir.TaskSpec]:
+        """Every task that the requested tasks depend on, directly or not, including themselves.
+
+        Args:
+            requested: The tasks named on the command line.
+        """
         seen: dict[TaskId, ir.TaskSpec] = {}
         todo = list(requested)
         while todo:
@@ -203,8 +281,14 @@ class Expander:
         return seen
 
     def _linked(self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, set[str]]:
-        """For each task, the names that every link reaching it fixes. A requested task has none: the command
-        line reaches it directly."""
+        """Find the names that every link reaching a task fixes, for each task.
+
+        A requested task has none: the command line reaches it directly.
+
+        Args:
+            reachable: The tasks the requested tasks depend on.
+            requested: The tasks named on the command line.
+        """
         fixed: dict[TaskId, set[str]] = {}
         for spec in reachable.values():
             for link in spec.links:
@@ -218,6 +302,14 @@ class Expander:
         return fixed
 
     def _check_names(self, requested: Sequence[TaskId]) -> None:
+        """Check that every command-line name reaches a parameter the command line can set.
+
+        Args:
+            requested: The tasks named on the command line.
+
+        Raises:
+            UsageError: A name matches no task, no parameter, or only parameters that can't be set.
+        """
         reachable = self._reachable(requested)
         linked = self._linked(reachable, requested)
         for given in self.raw:
@@ -248,10 +340,27 @@ class Expander:
     # runs ------------------------------------------------------------------------------------------------
 
     def _text(self, spec: ir.TaskSpec, name: str, prefixed: bool) -> str | None:
-        """The command-line text for a parameter: the one prefixed with the task's name, or the unprefixed one."""
+        """The command-line text for a parameter, or None when there is none.
+
+        Args:
+            spec: The task the parameter belongs to.
+            name: The parameter's name.
+            prefixed: Look for the value prefixed with the task's name; otherwise for the unprefixed one.
+        """
         return self.raw.get(f"{spec.name}.{name}") if prefixed else self.raw.get(name)
 
     def _convert(self, tid: TaskId, spec: ir.TaskSpec, name: str, text: str) -> Encoded:
+        """Convert command-line text to a parameter's value, once for each distinct text.
+
+        Args:
+            tid: The task.
+            spec: The task's spec.
+            name: The parameter's name.
+            text: The text from the command line.
+
+        Raises:
+            UsageError: The text can't be converted.
+        """
         key = (tid, name, text)
         if key not in self._converted:
             got = self.ask.convert(tid, name, text)
@@ -261,6 +370,15 @@ class Expander:
         return self._converted[key]
 
     def _each_values(self, each: ir.Each, vals: Mapping[str, Encoded]) -> list[Encoded]:
+        """The values an `each` that isn't over a task's result sweeps.
+
+        Args:
+            each: The sweep.
+            vals: The values of the consumer's parameters, from which a function's arguments are taken.
+
+        Raises:
+            UsageError: The function fails.
+        """
         if each.kind == EachKind.LIST:
             return list(each.values)
         assignment = tuple((a, vals[a]) for a in each.args if a in vals)
@@ -271,6 +389,17 @@ class Expander:
         return list(got)
 
     def _instantiate(self, tid: TaskId, flow: Mapping[str, Encoded], fixed: Mapping[str, Encoded]) -> Instance:
+        """Make the runs one request of a task needs, one for each point of its own sweeps.
+
+        Args:
+            tid: The task.
+            flow: The values passed through from the consumer, used for a parameter the link doesn't fix.
+            fixed: The values the link fixes.
+
+        Raises:
+            UsageError: A parameter has no value, a value is bad, or the tasks depend on each other in a cycle.
+            Awaiting: A sweep needs the result of a source that hasn't been supplied.
+        """
         spec = self.specs[tid]
         if tid in self._stack:
             names = [self.specs[t].name for t in [*self._stack[self._stack.index(tid) :], tid]]
@@ -337,6 +466,16 @@ class Expander:
             self._stack.pop()
 
     def _run(self, tid: TaskId, spec: ir.TaskSpec, vals: dict[str, Encoded]) -> RunId:
+        """Make the run of a task for one set of parameter values, with its dependencies, or find it again.
+
+        Args:
+            tid: The task.
+            spec: The task's spec.
+            vals: The value of each of the task's own parameters.
+
+        Returns:
+            The run's id, which depends on the task and every value it receives, including those it passes on.
+        """
         own = tuple((s.name, vals[s.name], s.keyed) for s in spec.params if s.role in _VALUES)
         memo_key = (spec.id, tuple((n, e.tag, e.data) for n, e, _ in own))
         if memo_key in self._memo:
@@ -391,6 +530,15 @@ class Expander:
         return run_id
 
     def _producer(self, each: ir.Each, flow: Mapping[str, Encoded]) -> RunId:
+        """The run whose result an `each` over a task sweeps.
+
+        Args:
+            each: The sweep.
+            flow: The values passed through from the consumer.
+
+        Raises:
+            UsageError: The task runs more than once.
+        """
         assert each.target is not None, "an `each` over a task names it"
         inst = self._instantiate(each.target, flow, {})
         if len(inst.points) != 1 or inst.swept:
@@ -401,6 +549,20 @@ class Expander:
     def _plan_link(
         self, spec: ir.TaskSpec, link: ir.Link, vals: Mapping[str, Encoded]
     ) -> tuple[TaskId, tuple[ir.Each, ...], dict[str, Encoded], dict[str, list[Encoded]], bool]:
+        """Work out what a link needs before it can be expanded.
+
+        Args:
+            spec: The task that declares the link.
+            link: The link.
+            vals: The values of the task's parameters.
+
+        Returns:
+            The target task, the link's sweeps, the values it fixes, the values of the sweeps that are known, and
+            whether a sweep waits for the result of a task.
+
+        Raises:
+            UsageError: A `choose` has a value that none of its branches offers.
+        """
         target = link.target
         if link.choose is not None:
             label = vals[link.choose.param].text
@@ -423,6 +585,16 @@ class Expander:
         each_args: tuple[ir.Each, ...],
         lists: list[list[Encoded]],
     ) -> _Resolved:
+        """Make the runs a link depends on, one request for each combination of its sweeps.
+
+        Args:
+            param: The parameter that receives the result; None for the decorator form.
+            target: The task the link depends on.
+            flow: The values passed through from the consumer.
+            fixed: The values the link fixes.
+            each_args: The link's sweeps.
+            lists: The values of each sweep, in the order of `each_args`.
+        """
         producers: list[RunId] = []
         points: list[tuple[Encoded, ...]] = []
         inner: tuple[str, ...] = ()
@@ -441,7 +613,13 @@ class Expander:
 
 
 def _why_not(slot: ir.ParamSlot, task: str, linked: bool) -> str:
-    """Why a command-line value can't reach a parameter."""
+    """The message that says why a command-line value can't reach a parameter.
+
+    Args:
+        slot: The parameter.
+        task: The task's name.
+        linked: Whether a `needs` link that reaches the task fixes the parameter.
+    """
     name = f"`{slot.name}` of `{task}`"
     if linked and slot.role in _VALUES:
         return f"{name} is fixed by the `needs` link that reaches it, so it can't be set from the command line"

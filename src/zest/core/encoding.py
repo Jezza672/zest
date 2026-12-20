@@ -33,27 +33,59 @@ class NotEncodable(UsageError):
 
 
 def _frame(tag: str, payload: bytes) -> bytes:
+    """Prefix a payload with its tag and lengths, so that different values give different bytes.
+
+    Args:
+        tag: The value's type tag.
+        payload: The bytes of the value.
+    """
     name = tag.encode()
     return len(name).to_bytes(4, "big") + name + len(payload).to_bytes(8, "big") + payload
 
 
 def _make(tag: str, payload: bytes, text: str) -> Encoded:
+    """Build an `Encoded` from a tag, payload and display text.
+
+    Args:
+        tag: The value's type tag.
+        payload: The bytes of the value, before framing.
+        text: The display form.
+    """
     return Encoded(tag, _frame(tag, payload), text)
 
 
 def _items(encoded: list[Encoded]) -> bytes:
+    """The payload of a collection: the item count, then each item's framed bytes.
+
+    Args:
+        encoded: The encoded items, in the order they are kept.
+    """
     return len(encoded).to_bytes(8, "big") + b"".join(e.data for e in encoded)
 
 
 def _quote(e: Encoded) -> str:
+    """The display text of an item inside a set or dict, with a string in quotes.
+
+    Args:
+        e: The encoded item.
+    """
     return repr(e.text) if e.tag == "str" else e.text
 
 
 def encode(value: object) -> Encoded:
-    """The canonical encoding of `value`.
+    """Encode a parameter value in the canonical form that is hashed into keys and shown to the user.
 
     Supported: `None`, `bool`, `int`, `float`, `str`, absolute `PurePath`s, `Enum` members, and lists,
-    tuples, dicts and sets of those. Raises `NotEncodable` for any other type, and for a relative path.
+    tuples, dicts and sets of those.
+
+    Args:
+        value: The value to encode.
+
+    Returns:
+        The tag, the canonical bytes and the display text.
+
+    Raises:
+        NotEncodable: `value` has any other type, or is a relative path.
     """
     if value is None:
         return _make("none", b"", "none")
@@ -95,30 +127,57 @@ def encode(value: object) -> Encoded:
 
 
 def param_tag(owner: str, name: str) -> str:
-    """The tag of the value of the `@parameter` called `name` in the Zestfile module `owner`."""
+    """The tag of the value of a `@parameter`.
+
+    Args:
+        owner: The module name of the Zestfile that defines the parameter.
+        name: The parameter's name.
+    """
     return f"param:{owner}::{name}"
 
 
 def encode_param(owner: str, name: str, argument: Encoded) -> Encoded:
-    """The encoding of a `@parameter` value: the argument its function takes, under the parameter's tag."""
+    """Encode the value of a `@parameter`, which is the argument its function takes under the parameter's tag.
+
+    Args:
+        owner: The module name of the Zestfile that defines the parameter.
+        name: The parameter's name.
+        argument: The encoded argument the parameter's function receives.
+    """
     tag = param_tag(owner, name)
     return Encoded(tag, _frame(tag, argument.data), argument.text)
 
 
 def unencodable(type_name: str) -> Encoded:
-    """A stand-in for a default value that has no canonical encoding. Its data is empty."""
+    """Make a stand-in for a default value that has no canonical encoding. Its data is empty.
+
+    Args:
+        type_name: The name of the value's type, for display.
+    """
     return Encoded(f"unencodable:{type_name}", b"", f"<{type_name}>")
 
 
 def paths_in(encoded: Encoded) -> list[str]:
-    """The paths a value holds, in order: the value itself when it is a `Path`, and every `Path` inside a list,
-    tuple, set or dict (keys included) or behind a `@parameter`."""
+    """List the paths a value holds, in order.
+
+    That is the value itself when it is a `Path`, and every `Path` inside a list, tuple, set or dict (keys
+    included) or behind a `@parameter`.
+
+    Args:
+        encoded: The encoded value.
+    """
     found: list[str] = []
     _collect(encoded.data, found)
     return found
 
 
 def _collect(data: bytes, found: list[str]) -> None:
+    """Add the paths in a framed value to a list, descending into collections.
+
+    Args:
+        data: The framed bytes of a value.
+        found: The list to append to.
+    """
     taglen = int.from_bytes(data[:4], "big")
     tag = data[4 : 4 + taglen].decode()
     start = 4 + taglen + 8

@@ -37,18 +37,35 @@ class Change(NamedTuple):
     """One component that differs between two maps."""
 
     name: str
+    """The component's name."""
     kind: ChangeKind
+    """Whether the component was added, removed or changed."""
     old: bytes | None
-    """The component's bytes; None where it is missing."""
+    """The component's bytes in the old map; None where it is missing."""
     new: bytes | None
+    """The component's bytes in the new map; None where it is missing."""
 
 
 def _frame(*parts: bytes) -> bytes:
+    """Join byte strings, each preceded by its length, so that no two sequences give the same bytes.
+
+    Args:
+        *parts: The byte strings to join.
+    """
     return b"".join(len(p).to_bytes(8, "big") + p for p in parts)
 
 
 def key(components: ComponentMap) -> bytes:
-    """The digest of a component map: its entries in name order, each name and value framed by length."""
+    """Compute the cache key of a component map.
+
+    The key is the digest of the entries in name order, each name and value framed by its length.
+
+    Args:
+        components: The component names and their bytes.
+
+    Returns:
+        The key.
+    """
     h = hashlib.sha256()
     for name in sorted(components):
         h.update(_frame(name.encode(), components[name]))
@@ -56,7 +73,15 @@ def key(components: ComponentMap) -> bytes:
 
 
 def diff(old: ComponentMap, new: ComponentMap) -> list[Change]:
-    """The components that differ between `old` and `new`, in name order."""
+    """Find the components that differ between two maps.
+
+    Args:
+        old: The map of the earlier run.
+        new: The map to compare it with.
+
+    Returns:
+        One change for each component that differs, in name order.
+    """
     changes = []
     for name in sorted(old.keys() | new.keys()):
         before, after = old.get(name), new.get(name)
@@ -68,12 +93,21 @@ def diff(old: ComponentMap, new: ComponentMap) -> list[Change]:
 
 
 def combine(parts: Iterable[bytes]) -> bytes:
-    """One digest for a sequence of digests or other bytes, which keeps their order."""
+    """Join digests or other bytes into one digest, keeping their order.
+
+    Args:
+        parts: The bytes to join.
+    """
     return hashlib.sha256(_frame(*parts)).digest()
 
 
 def result_digest(value: bytes, outputs: bytes) -> bytes:
-    """A run's result digest: the digest of its return value and the digest of its output files."""
+    """The result digest of a run, which stands for what its dependants receive.
+
+    Args:
+        value: The digest of the run's return value.
+        outputs: The digest of the run's output files.
+    """
     return combine([b"result", value, outputs])
 
 
@@ -82,6 +116,13 @@ def assignment_digest(assignment: Iterable[tuple[str, Encoded]], keyed: Iterable
 
     It covers the keyed values only, so a run that differs in an `Unkeyed` value replaces the record of the
     other, as it shares its output location.
+
+    Args:
+        assignment: Every parameter's name and encoded value.
+        keyed: The names of the parameters that count; the others are left out.
+
+    Returns:
+        32 hex characters.
     """
     wanted = set(keyed)
     h = hashlib.sha256()
