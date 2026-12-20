@@ -287,7 +287,7 @@ class Scheduler:
         """Say whether a new run may start.
 
         Returns:
-            True with `keep_going`, otherwise until a run has failed.
+            Always True with `keep_going`. Otherwise True until a run has failed.
         """
         return self.keep_going or not self._failed
 

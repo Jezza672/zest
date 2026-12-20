@@ -39,7 +39,7 @@ class ZestfileSource:
     __slots__ = ("digest", "path", "source")
 
     def __init__(self, path: str, source: bytes) -> None:
-        """Record a Zestfile's source and digests it.
+        """Record a Zestfile's source and its digest.
 
         Args:
             path: The Zestfile's path.
@@ -169,7 +169,7 @@ def register(path: str, source: bytes | None = None) -> ZestfileSource:
 
 
 def import_zestfile(path: str) -> ModuleType:
-    """Execute a Zestfile, once for each source, as its module.
+    """Execute a Zestfile as its module, once.
 
     Args:
         path: The Zestfile's path.
@@ -209,7 +209,7 @@ class Finder(importlib.abc.MetaPathFinder):
 
         Returns:
             A spec for a package whose loader runs the Zestfile if its source is registered, or None for a name outside
-            the package or a directory with no Zestfile and no registered source.
+            the package, or for a name that has no registered source, no Zestfile and no directory.
         """
         root = _State.root
         if root is None or not fullname.startswith(PACKAGE + "."):

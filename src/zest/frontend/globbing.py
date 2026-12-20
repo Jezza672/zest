@@ -305,8 +305,8 @@ class _Skips:
             parts: The directory's components; the last is the name `**` reached.
 
         Returns:
-            False for a name that starts with `.`, a skipped name, an output location or a directory below a `/**`
-        exclude.
+            False for a name that starts with `.`, a skipped name, an output location or a directory below a
+            `/**` exclude.
         """
         name = parts[-1]
         if name.startswith(".") or name in SKIPPED_DIRECTORIES:

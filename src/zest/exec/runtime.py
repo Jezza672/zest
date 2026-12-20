@@ -376,7 +376,7 @@ class Runtime:
         return found
 
     def run(self, item: WorkItem) -> ResultEnvelope:
-        """Run one work item and returns what it reported.
+        """Run one work item and return what it reported.
 
         Whatever the task does, including failing, is in the returned envelope.
 
@@ -509,10 +509,10 @@ class Runtime:
             duration: How long the run took, in seconds.
 
         Returns:
-            What was stored, and whether it was published.
+            Whether this call published the entry, and the entry's size.
 
         Raises:
-            SourceChanged: A source file of the entry changed while it was stored.
+            SourceChanged: An output file changed after it was hashed.
             OSError: The entry can't be written.
         """
         new = entries.NewEntry(

@@ -106,7 +106,7 @@ class WorkItem(NamedTuple):
     log: str
     """Absolute path of the run's live log."""
     interactive: bool = False
-    """Whether the task is `@interactive`."""
+    """Whether the run is interactive."""
     values: tuple = ()
     """The task's parameter values.
 
