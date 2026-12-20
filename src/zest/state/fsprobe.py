@@ -2,6 +2,7 @@
 
 import errno
 import os
+import shutil
 
 from zest.state import atomic
 from zest.state.errors import StateError
@@ -77,6 +78,4 @@ def _check(fs, base: str, directory: str, step: list[str]) -> None:
 
 
 def _clean(fs, base: str) -> None:
-    import shutil
-
     shutil.rmtree(base, ignore_errors=True)

@@ -14,6 +14,7 @@ entries aren't rewritten; their modification time is their last use.
 import fnmatch
 import json
 import os
+import shutil
 import struct
 import time
 import uuid
@@ -305,8 +306,6 @@ def _publish(layout: Layout, scratch: str, final: str, directory: bool, replace:
 
 
 def _discard(path: str) -> None:
-    import shutil
-
     if os.path.isdir(path):
         shutil.rmtree(path, ignore_errors=True)
     else:

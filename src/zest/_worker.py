@@ -1,7 +1,10 @@
 """Local worker: runs work items from its pipe, one at a time, for the length of one invocation."""
 
 import os
+import pickle
 import sys
+
+from zest.exec import procs, protocol, runtime
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,8 +22,6 @@ def main(argv: list[str] | None = None) -> int:
     os.dup2(null, 1)
     os.close(null)
 
-    from zest.exec import procs, protocol, runtime
-
     reader = os.fdopen(inp, "rb")
     try:
         protocol.check_header(reader.readline(), root)
@@ -28,8 +29,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"zest._worker: {e}", file=sys.stderr)
         return 2
     procs.subreap()
-    import pickle
-
     rt = runtime.Runtime(root)
     while True:
         frame = protocol.read_frame(reader)

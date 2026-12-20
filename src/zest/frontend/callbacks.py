@@ -15,10 +15,11 @@ from zest.core import ir
 from zest.core.encoding import Encoded, NotEncodable, encode
 from zest.core.errors import CallbackError, UsageError
 from zest.core.ir import TaskId
+from zest.frontend.declarations import TaskDecl
+from zest.frontend.loader import LoadedZestfile
 
 if TYPE_CHECKING:
-    from zest.frontend.declarations import TaskDecl
-    from zest.frontend.loader import LoadedZestfile
+    # zest.frontend.values imports this module, so this import is for annotations only.
     from zest.frontend.values import Slot
 
 SHOWN = 3  # how many choices a listing shows when there are more than SHOWN + 1
@@ -123,6 +124,7 @@ class ValueTable:
             return NO_VALUE
         key = (enc.tag, enc.data)
         if key not in self._python:
+            # Deferred because zest.frontend.values imports this module.
             from zest.frontend import values
 
             slot, directory = self._defaults[key]
@@ -147,6 +149,7 @@ class Callbacks:
 
     def convert(self, task: TaskId, name: str, raw: str) -> Encoded | CallbackError:
         """The value of the parameter `name` of `task` from its command-line text, or a `CallbackError`."""
+        # Deferred because zest.frontend.values imports this module.
         from zest.frontend import values
 
         loaded, decl = self.tasks[task]
@@ -170,6 +173,7 @@ class Callbacks:
         Raises:
             UsageError: a text can't be read as the type of the parameter.
         """
+        # Deferred because zest.frontend.values imports this module.
         from zest.frontend import values
 
         _, decl = self.tasks[task]
@@ -199,6 +203,7 @@ class Callbacks:
         A list, a tuple or a range is accepted. `task` is the task that fans out, `producer` the task or
         source whose result it is, and `kind` says which of the two it is, for the message of a `CallbackError`.
         """
+        # Kept off the fast path (J45): pickle.
         import pickle
 
         who = f"{task}: each({producer})" if task else "each"

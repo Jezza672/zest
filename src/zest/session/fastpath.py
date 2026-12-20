@@ -1,13 +1,14 @@
 """The commands that stop after loading: the task list and `--help` (wiki Architecture §8)."""
 
+from zest.core import ir, keys
+from zest.core.errors import UsageError
 from zest.core.ir import TaskSpec
+from zest.frontend import values
 
 
 def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str, bool]]:
     """(name, one-line description, cached) for each task, in the order the Zestfile defines them. A task is
     marked cached from its declarations: it produces files or is `@cached` or `@test`, and isn't `@always` or `@interactive`."""
-    from zest.core import ir
-
     return [
         (
             name,
@@ -23,8 +24,6 @@ def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str
 
 def shared_parameters(inv) -> list[tuple[str, str, str, str]]:
     """The `@parameter`s of the nearest Zestfile as (name, type or choices, description, default)."""
-    from zest.frontend import values
-
     loaded = inv.nearest_loaded()
     return [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
 
@@ -47,9 +46,6 @@ def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp
     """The parameters of a task and of everything it depends on, each with the task it comes from and
     where its value comes from, the pass-through arguments, the dependency chain and where outputs go.
     `locations` are the output directories of the task's runs, which are known when no value is missing."""
-    from zest.core import ir
-    from zest.frontend import values
-
     root = resolved[index]
     spec = root.request.spec
     merged: dict[str, tuple[values.Row, list[str]]] = {}
@@ -88,8 +84,7 @@ def logs_of(inv) -> list[tuple[str, list]]:
     Raises:
         UsageError: a requested run has no stored log.
     """
-    from zest.core import ir, keys
-    from zest.core.errors import UsageError
+    # Kept off the fast path (J45): zest.state.
     from zest.state import entries, history, layout, logs, manifests
 
     state = layout.Layout(inv.root)
