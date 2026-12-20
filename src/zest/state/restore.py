@@ -1,11 +1,12 @@
 """Putting a location in the state a run needs (wiki Architecture §6, J32, J36).
 
 Emptying `out` before a run moves what Zest didn't write to `.zest/rescued/`; it deletes only files the manifest
-shows Zest wrote and that are unchanged. Restoring an entry replaces or removes a file only when the manifest
-shows Zest wrote it and it is unchanged; any other file stops the restore, before anything is changed, unless
-the restore is forced. Large files are cloned from the entry, never hard linked.
+shows Zest wrote and that are unchanged. Restoring an entry replaces or removes a file only when Zest has a
+copy of it: the manifest shows Zest wrote it, it is unchanged and it isn't a `local=` output. Any other file stops
+the restore, before anything is changed, unless the restore is forced. Large files are cloned from the entry, never hard linked.
 """
 
+import contextlib
 import os
 import shutil
 import stat
@@ -43,8 +44,8 @@ def empty(
     are empty. A `location` that is a file or a link is moved aside, or deleted, the same way, and replaced by
     a directory. Returns what was moved.
 
-    With `verify` (and `destroy`), a file or link that `manifest` doesn't show Zest wrote, unchanged, isn't
-    deleted: the call raises `RestoreBlocked` naming it, after deleting what came before it.
+    With `verify` (and `destroy`), a file or link that Zest has no copy of isn't deleted: the call raises
+    `RestoreBlocked` naming it, after deleting what came before it.
     """
     moved: list[Rescued] = []
     rescue = None if destroy else os.path.join(layout.sub("rescued"), f"{uuid.uuid4().hex[:12]}")
@@ -55,7 +56,7 @@ def empty(
         return moved
     if not stat.S_ISDIR(top.st_mode):
         if rescue is None:
-            if verify and not manifests.accounts_for(manifest, "", manifests.stat_of(location, top)):
+            if verify and not manifests.has_copy(manifest, "", location, manifests.stat_of(location, top)):
                 raise RestoreBlocked([location])
             os.unlink(location)
         else:
@@ -90,10 +91,9 @@ def _empty(
         if child in keep:
             continue
         now = manifests.stat_of(entry.path, info)
-        accounted = manifests.accounts_for(manifest, child, now)
-        if rescue is None and verify and not accounted:
+        if rescue is None and verify and not manifests.has_copy(manifest, child, entry.path, now):
             raise RestoreBlocked([entry.path])
-        if rescue is None or accounted:
+        if rescue is None or manifests.accounts_for(manifest, child, entry.path, now):
             os.unlink(entry.path)
         else:
             moved.append(_rescue(entry.path, os.path.join(rescue, child)))
@@ -131,25 +131,37 @@ class RestoreBlocked(Exception):
 
 
 def local_intact(entry: entries.Entry, index: FileIndex | None = None) -> bool:
-    """Whether every `local=` file of `entry` is in its location with the content the entry records."""
-    for path, f in entries.local_files(entry):
-        try:
-            info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode):
+    """Whether every `local=` file of `entry` is in its location with the content and permissions the entry
+    records, reached through real directories from the location down."""
+    for location, files in entry.outputs:
+        for f in files:
+            if not f.local:
+                continue
+            path = location
+            try:
+                for part in f.rel.split("/"):
+                    if not stat.S_ISDIR(os.lstat(path).st_mode):
+                        return False
+                    path = os.path.join(path, part)
+                info = os.lstat(path)
+                if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != f.mode:
+                    return False
+                if _digest_of(path, index) != f.digest:
+                    return False
+            except OSError:
                 return False
-            digest = index.raw_digest(path, os.stat(path)) if index is not None else hashing.digest_file(path)
-        except OSError:
-            return False
-        if digest != f.digest:
-            return False
     return True
+
+
+def _digest_of(path: str, index: FileIndex | None) -> bytes:
+    return index.raw_digest(path, os.stat(path)) if index is not None else hashing.digest_file(path)
 
 
 def blocked(layout: Layout, entry: entries.Entry) -> list[str]:
     """The files that restoring `entry` would have to replace or remove and that Zest has no copy of.
 
-    A file is one Zest has a copy of when its location's manifest is complete and lists it with the stat it has
-    now. The `local=` files of the entry that are in place are left alone, so they aren't counted.
+    Zest has a copy of a file when its location's manifest is complete and records it as it is now, and not as a
+    `local=` output. The `local=` files of the entry that are in place are left alone, so they aren't counted.
     """
     found: list[str] = []
     for location, files in entry.outputs:
@@ -160,14 +172,15 @@ def blocked(layout: Layout, entry: entries.Entry) -> list[str]:
         except FileNotFoundError:
             continue
         if not stat.S_ISDIR(top.st_mode):
-            if not manifests.accounts_for(old, "", manifests.stat_of(location, top)):
+            if not manifests.has_copy(old, "", location, manifests.stat_of(location, top)):
                 found.append(location)
             continue
         for rel, info in sorted(manifests.scan(location).items()):
             if not rel or info.kind == manifests.DIR or rel in kept:
                 continue
-            if not manifests.accounts_for(old, rel, info):
-                found.append(os.path.join(location, rel))
+            path = os.path.join(location, rel)
+            if not manifests.has_copy(old, rel, path, info):
+                found.append(path)
     return found
 
 
@@ -184,18 +197,18 @@ def restore(
 
     Before anything is changed, every file the restore would replace or remove is checked: one that Zest
     has no copy of stops the restore, unless `force`, which replaces or removes it. A location's manifest says it
-    is being written until its files are in place. A file is checked again when it is about to be replaced or
-    removed, so one edited since the first check stops the restore too. The `local=` files of the entry stay
-    where they are.
+    is being written until its files are in place, and lists the files as the restore wrote them. A file is checked
+    again when it is about to be removed, and nothing is written over a file that arrives after that, so one edited
+    or added since the first check stops the restore too. The `local=` files of the entry stay where they are.
     `values` are the (name, tag, text) triples behind each location's hash, by location. When `index` is given,
     it learns the digests of the files that were written, with their new stats.
 
+    A location the restore doesn't finish is left with a manifest that names no entry and lists what the restore
+    wrote and what was there before that is still unchanged.
+
     Raises:
-        RestoreBlocked: a file Zest has no copy of is in the way and `force` isn't set. When a file edited after
-            the first check stops a location, that location's manifest lists the files Zest wrote that are still
-            in place, unchanged, and names no entry; no location is left being written.
+        RestoreBlocked: a file Zest has no copy of is in the way and `force` isn't set.
         entries.EntryGone: the entry was removed or replaced by another invocation while it was being restored.
-            The location being written is left with a manifest that lists what is in place and names no entry.
         OSError: a file can't be written.
     """
     if not force:
@@ -208,36 +221,56 @@ def restore(
         manifests.begin(layout, location, run, behind)
         kept = {f.rel for f in files if f.local}
         root = next((f for f in files if not f.rel), None)
+        written: dict[str, manifests.FileStat] = {}
         try:
             if root is not None and root.kind == entries.FILE:
                 _clear_file(location, old, not force)
             else:
                 empty(layout, location, old, kept, destroy=True, verify=not force)
-        except RestoreBlocked:
-            # The files already removed are gone. The manifest lists what Zest wrote that is still in place and
-            # unchanged, and names no entry, so the next run empties it and moves the edited file aside.
-            manifests.finish(layout, location, run, behind, before=manifests.scan(location), old=old)
-            raise
-        try:
             try:
-                _write(entry, location, files, index)
-                if any(f.large is not None for f in files) and not entries.unchanged(entry):
+                _write(entry, location, files, index, force, written)
+                if not entries.unchanged(entry):
                     raise entries.EntryGone(entry.path)
             except FileNotFoundError as e:
                 if not os.path.exists(entry.path):
                     raise entries.EntryGone(entry.path) from e
                 raise
-        except entries.EntryGone:
-            # What is in place was written by this restore. The manifest lists it as no entry's, so the next run
-            # empties it without treating it as someone else's files.
-            manifests.finish(layout, location, run, behind)
+            _record_local(location, files, old, index, written)
+        except BaseException:
+            # A manifest that can't be written stays "being written", and the first error is the one to report.
+            with contextlib.suppress(OSError):
+                there = manifests.still_there(location, old) | written
+                manifests.record(layout, location, run, behind, None, there)
             raise
-        manifests.finish(layout, location, run, behind, entry=entry_name)
+        manifests.record(layout, location, run, behind, entry_name, written)
+
+
+def _record_local(
+    location: str,
+    files: tuple[entries.StoredFile, ...],
+    old: manifests.Manifest | None,
+    index: FileIndex | None,
+    written: dict[str, manifests.FileStat],
+) -> None:
+    """Add to `written` the `local=` files that stay in place: the ones `old` accounts for or whose content is the
+    entry's."""
+    for f in files:
+        if not f.local:
+            continue
+        path = os.path.join(location, f.rel)
+        try:
+            now = manifests.stat_of(path, os.lstat(path))
+        except FileNotFoundError:
+            continue
+        if old is not None and manifests.accounts_for(old, f.rel, path, now):
+            written[f.rel] = now._replace(digest=old.files[f.rel].digest, local=True)
+        elif now.kind == manifests.FILE and f.digest is not None and _digest_of(path, index) == f.digest:
+            written[f.rel] = now._replace(digest=f.digest.hex(), local=True)
 
 
 def _clear_file(location: str, manifest: manifests.Manifest | None, verify: bool) -> None:
-    """Make room for a file at `location`: remove what is there. With `verify`, whatever `manifest` doesn't show
-    Zest wrote, unchanged, stops it with `RestoreBlocked`."""
+    """Make room for a file at `location`: remove what is there. With `verify`, whatever Zest has no copy of stops
+    it with `RestoreBlocked`."""
     try:
         info = os.lstat(location)
     except FileNotFoundError:
@@ -247,34 +280,71 @@ def _clear_file(location: str, manifest: manifests.Manifest | None, verify: bool
         _empty(location, "", manifest, None, set(), [], verify)
         os.rmdir(location)
         return
-    if verify and not manifests.accounts_for(manifest, "", manifests.stat_of(location, info)):
+    if verify and not manifests.has_copy(manifest, "", location, manifests.stat_of(location, info)):
         raise RestoreBlocked([location])
     os.unlink(location)
 
 
-def _write(entry: entries.Entry, location: str, files: tuple[entries.StoredFile, ...], index: FileIndex | None) -> None:
-    dirs: list[tuple[str, int]] = []
-    for f in files:
-        path = location if not f.rel else os.path.join(location, f.rel)
-        if f.local:
-            continue
-        if f.kind == entries.DIR:
-            os.makedirs(path, exist_ok=True)
-            dirs.append((path, f.mode))
-            continue
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if f.kind == entries.LINK:
-            os.symlink(f.target, path)
-            continue
+def _write(
+    entry: entries.Entry,
+    location: str,
+    files: tuple[entries.StoredFile, ...],
+    index: FileIndex | None,
+    force: bool,
+    written: dict[str, manifests.FileStat],
+) -> None:
+    """Write the files of one location, adding to `written` each path as it is once it is in place.
+
+    Every file and link is created anew. Without `force`, one that is there already stops with `RestoreBlocked`.
+    """
+    dirs: list[tuple[str, str, int]] = []
+    try:
+        for f in files:
+            path = location if not f.rel else os.path.join(location, f.rel)
+            if f.local:
+                continue
+            if f.kind == entries.DIR:
+                os.makedirs(path, exist_ok=True)
+                dirs.append((f.rel, path, f.mode))
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if force:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+            _create(entry, f, path)
+            now = manifests.stat_of(path, os.lstat(path))
+            written[f.rel] = now._replace(digest=(f.digest or b"").hex()) if f.kind == entries.FILE else now
+            if index is not None and f.digest is not None:
+                index.record(path, stat_key(os.stat(path)), f.digest, f.fingerprint)
+        for _, path, mode in reversed(dirs):
+            os.chmod(path, mode)
+    except (FileExistsError, NotADirectoryError) as e:
+        if force:
+            raise
+        raise RestoreBlocked([e.filename2 or e.filename]) from e
+    finally:
+        for rel, path, _ in dirs:
+            with contextlib.suppress(OSError):
+                written[rel] = manifests.stat_of(path, os.lstat(path))
+
+
+def _create(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
+    """Create the file or link `f` at `path`, which must not exist. A file that can't be written in full is removed."""
+    if f.kind == entries.LINK:
+        os.symlink(f.target, path)
+        return
+    try:
         if f.large is not None:
             adapter.clone_file(entries.large_path(entry, f.large), path)
         else:
             assert f.inline is not None, "a file is stored inline or apart"
             offset, length = f.inline
-            with open(path, "wb") as out:
+            with open(path, "xb") as out:
                 out.write(entry.data[offset : offset + length])
         os.chmod(path, f.mode)
-        if index is not None and f.digest is not None:
-            index.record(path, stat_key(os.stat(path)), f.digest, f.fingerprint)
-    for path, mode in reversed(dirs):
-        os.chmod(path, mode)
+    except FileExistsError:
+        raise
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise

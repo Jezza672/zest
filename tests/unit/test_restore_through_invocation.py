@@ -1,5 +1,6 @@
 """The invocation's side of restoring and of hash-clash warnings (wiki Architecture §5, §6)."""
 
+import os
 import subprocess
 import sys
 import threading
@@ -149,3 +150,74 @@ def test_a_file_index_isnt_changed_by_another_thread_while_it_reads_or_merges_th
     second.join(10)
     assert recorded.is_set()
     assert set(index._records) >= {"/f/first", "/f/second"}
+
+
+LOCAL = """
+from zest import Out, cached
+
+@cached(local=["big.vcd"])
+def sim(*, out: Out):
+    with open("@COUNTER@", "a") as f:
+        f.write("x")
+    with open("@COUNTER@") as f:
+        (out / "big.vcd").write_text("run %d" % len(f.read()))
+"""
+
+
+def local_project(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text("")
+    counter = tmp_path / "counter"
+    (project / "Zestfile.py").write_text(LOCAL.replace("@COUNTER@", str(counter)))
+    done = zest(project, "sim")
+    assert done.returncode == 0, done.stderr
+    (big,) = project.rglob("big.vcd")
+    return project, counter, big
+
+
+def test_a_local_miss_replaces_the_entry_so_the_next_run_is_up_to_date(tmp_path):
+    project, counter, big = local_project(tmp_path)
+    big.unlink()  # the rerun writes other content than the entry records
+    assert zest(project, "sim").returncode == 0
+    assert zest(project, "sim").returncode == 0
+    assert counter.read_text() == "xx"
+
+
+def test_an_up_to_date_run_checks_the_content_of_its_local_copies(tmp_path):
+    project, counter, big = local_project(tmp_path)
+    then = big.stat()
+    big.write_text("RUN 1")
+    os.utime(big, ns=(then.st_atime_ns, then.st_mtime_ns))
+    assert zest(project, "sim").returncode == 0
+    assert counter.read_text() == "xx"
+
+
+def test_changing_what_is_local_gives_the_run_another_entry(tmp_path):
+    project, counter, big = local_project(tmp_path)
+    zestfile = project / "Zestfile.py"
+    zestfile.write_text(zestfile.read_text().replace('@cached(local=["big.vcd"])\n', ""))
+    assert zest(project, "sim").returncode == 0
+    assert counter.read_text() == "xx"
+    big.unlink()
+    assert zest(project, "sim").returncode == 0
+    assert counter.read_text() == "xx", "the outputs are stored, so they are restored"
+    assert big.read_text() == "run 2"
+
+
+CLASH = """
+from zest import Out, always
+
+@always
+def join(a: str, b: str, *, out: Out = ".build/{a}{b}/"):
+    (out / "x").write_text(a)
+"""
+
+
+def test_a_task_without_a_cache_key_warns_about_a_hash_clash(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "Zestfile.py").write_text(CLASH)
+    assert zest(tmp_path, "join", "a=1", "b=23").returncode == 0
+    second = zest(tmp_path, "join", "a=12", "b=3")
+    assert second.returncode == 0, second.stderr
+    assert "hash clash" in second.stderr

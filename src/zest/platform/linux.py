@@ -94,17 +94,19 @@ def process_start_time(pid: int) -> int:
 
 def clone_file(src: str, dst: str) -> None:
     """Copy-on-write clone with FICLONE, or a plain copy when the filesystem can't clone: overlayfs and tmpfs
-    refuse the ioctl, and so does a clone between two filesystems."""
+    refuse the ioctl, and so does a clone between two filesystems.
+
+    Raises:
+        FileExistsError: `dst` exists.
+    """
     import fcntl
     import shutil
 
-    with open(src, "rb") as s, open(dst, "wb") as d:
+    with open(src, "rb") as s, open(dst, "xb") as d:
         try:
             fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
-            return
         except OSError:
-            pass
-    shutil.copyfile(src, dst)
+            shutil.copyfileobj(s, d)
 
 
 def open_pty() -> tuple[int, int]:

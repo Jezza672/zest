@@ -1066,6 +1066,7 @@ class _Hooks:
         self._planner: Planner | None = None
         self._prep: dict[str, Prepared] = {}  # key and what was learned making it, for the runs about to start
         self._clashed: set[str] = set()
+        self._stale: set[str] = set()  # runs whose entry needs `local=` copies that aren't there
         self._warned: set[str] = set()  # tasks whose f-string warnings were shown
         self._local_warned: set[str] = set()  # the unmatched `local=` warnings shown, by text
         self._assumed: dict[str, bytes | None] = {}  # runs whose cached result a fan-out was expanded from
@@ -1168,7 +1169,7 @@ class _Hooks:
                 history.store_listing(inv.layout, digest, data)
             extra = {
                 "cached": True,
-                "replace": inv.rerun_for(spec),
+                "replace": inv.rerun_for(spec) or rid in self._stale,
                 "key": prep.key.hex(),
                 "components": tuple(sorted(prep.components.items())),
                 "listings": tuple(prep.listings),
@@ -1267,12 +1268,12 @@ class _Hooks:
         prep = self.planner.prepare(rid, results) if self._cacheable(spec) else None
         header = None
         states: tuple[str, ...] = ()
-        outs, creates, keyed = self._outputs(rid) if prep is not None else ((), (), ())
+        outs, creates, keyed = self._outputs(rid)
+        locations = [p for _, p in outs] + [p for _, p in creates]
+        read = {location: manifests.read(inv.layout, location) for location in locations}
+        self._warn_clashes(spec, keyed, read)
         if prep is not None:
             self._prep[rid] = prep
-            locations = [p for _, p in outs] + [p for _, p in creates]
-            read = {location: manifests.read(inv.layout, location) for location in locations}
-            self._warn_clashes(spec, keyed, read)
             if not rerun:
                 header, states = self.planner.entry_facts(spec, prep.key, locations, keyed, read=read)
         facts = decide.Facts(
@@ -1294,9 +1295,12 @@ class _Hooks:
         if entry is None:
             return None
         if decision.outcome == decide.UP_TO_DATE:
+            if not restore.local_intact(entry, inv.index):
+                self._stale.add(rid)
+                return None
             entries.touch(inv.layout, spec.id, key)
             self._prep.pop(rid, None)
-            return self._cached_envelope(rid, header, entry, name)
+            return self._cached_envelope(rid, entry, name)
 
         def restoring():
             """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
@@ -1306,6 +1310,7 @@ class _Hooks:
             if stored is None:
                 return None
             if not restore.local_intact(stored, inv.index):
+                self._stale.add(rid)
                 return None
             try:
                 restore.restore(
@@ -1323,11 +1328,11 @@ class _Hooks:
                 ) from e
             entries.touch(inv.layout, spec.id, key)
             self._prep.pop(rid, None)
-            return self._cached_envelope(rid, header, stored, name)
+            return self._cached_envelope(rid, stored, name)
 
         return restoring
 
-    def _cached_envelope(self, rid: str, header, entry, name: str):
+    def _cached_envelope(self, rid: str, entry, name: str):
         """The envelope of a run whose outputs came from the entry `name`, which is up to date or was restored."""
         from zest.exec import protocol
 
@@ -1335,12 +1340,12 @@ class _Hooks:
             run=rid,
             status=protocol.OK,
             value=entry.value,
-            result_digest=header.result,
+            result_digest=entry.header.result,
             paths=entry.paths,
             restored=True,
             entry=name,
-            started=header.started,
-            duration=header.duration,
+            started=entry.header.started,
+            duration=entry.header.duration,
         )
 
     def known_result(self, run, results):

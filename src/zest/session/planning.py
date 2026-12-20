@@ -163,6 +163,9 @@ class Planner:
                 comps[f"param:{name}"] = enc.data
         if inv.args.passthrough and any(s.role == ir.ARGS for s in spec.params):
             comps["args"] = hashing.frame(*(a.encode("utf-8", "surrogateescape") for a in inv.args.passthrough))
+        if spec.outputs.local:
+            # An entry holds no content for these files, so another policy needs another entry.
+            comps["local"] = hashing.frame(*(str(x).encode() for x in sorted(spec.outputs.local)))
         writes = self.writes(rid)
         for w in writes:
             if w.kind == ir.WRITE_OUT:

@@ -75,21 +75,22 @@ def process_start_time(pid: int) -> int:
 
 
 def clone_file(src: str, dst: str) -> None:
-    """Copy-on-write clone with `clonefile`, or a plain copy when the filesystem can't clone."""
+    """Copy-on-write clone with `clonefile`, or a plain copy when the filesystem can't clone.
+
+    Raises:
+        FileExistsError: `dst` exists.
+    """
     import ctypes
     import shutil
 
-    try:
-        os.unlink(dst)
-    except FileNotFoundError:
-        pass
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
             return
     except OSError, AttributeError:
         pass
-    shutil.copyfile(src, dst)
+    with open(src, "rb") as s, open(dst, "xb") as d:
+        shutil.copyfileobj(s, d)
 
 
 def open_pty() -> tuple[int, int]:
