@@ -244,10 +244,22 @@ class Planner:
         phase: decide.Phase = decide.Phase.EXECUTE,
         read: Mapping[str, manifests.Manifest | None] | None = None,
     ) -> tuple[entries.Header | None, tuple[str, ...]]:
-        """The entry header for `key`, when there is one for this task and these values, and the state of each
-        output location against it: by its manifest alone when `phase` is `decide.Phase.PLAN`, and by every file's
-        stat when it is `decide.Phase.EXECUTE`. A location in `read` isn't read again: the mapping holds its manifest,
-        None when it has none."""
+        """Looks up the cache entry for a run and checks its output locations against it.
+
+        Args:
+            spec: The task.
+            key: The run's cache key.
+            locations: The run's output locations.
+            keyed: The run's keyed parameter values.
+            phase: `decide.Phase.PLAN` checks a location by its manifest alone; `decide.Phase.EXECUTE` checks every
+                file's stat.
+            read: Manifests already read, by location, with None for a location that has none. These aren't
+                read again.
+
+        Returns:
+            The entry header, or None when there is no entry for this task and these values, and the state of
+            each output location against the entry (empty when there is no entry).
+        """
         layout = self.inv.layout
         assert layout is not None
         header = facts.lookup(layout, spec.id, spec.full_path, key.hex(), keyed)

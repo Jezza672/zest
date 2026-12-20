@@ -23,7 +23,7 @@ class Reader(IntEnum):
 
 
 class RunPaths(NamedTuple):
-    """What a run writes and reads, as plain data."""
+    """What a run writes and reads, for checking it against other runs."""
 
     run: RunId
     label: str

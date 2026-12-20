@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from zest.state.fileindex import FileIndex
     from zest.state.layout import Layout
 
-# Flags that the command goes past step 4 for: a command that names tasks and asks for nothing else.
+# Flags that the command answers without running tasks. A command that names tasks and has none of them runs them.
 _STOPS_AT_LOADING = ("help", "list", "version", "where", "plan", "log")
 
 
@@ -80,7 +80,7 @@ class Invocation:
         self._specs: dict[str, dict[str, TaskSpec]] = {}
         self._linked: dict[str, TaskSpec] = {}  # specs of tasks that links reach without a public name, by key
         self._failed = False
-        self._evaluated: dict[str, ResultEnvelope] = {}  # runs finished by step 6, by run id
+        self._evaluated: dict[str, ResultEnvelope] = {}  # runs finished while sources are evaluated, by run id
         self._plain_names: dict[str, str] = {}  # key -> name of a linked spec before `_separate_names`
         self._unusable: set[str] = set()  # source runs that failed or couldn't run
         self._dropped: list[tuple[str, str]] = []  # requested tasks left out under -k: (task, failed source name)
@@ -90,7 +90,6 @@ class Invocation:
         self._written: list[tuple[RunPaths, Write]] = []  # every write of a run that passed the access check
         self._static: dict[str, tuple[RunPaths, _StaticSource]] = {}  # static source runs: label, what they list
 
-    # step 2
     def locate(self) -> None:
         from zest.frontend import locate
 
@@ -116,7 +115,7 @@ class Invocation:
         return bool(flag) and spec.name in str(flag).split(",")
 
     def will_execute(self) -> bool:
-        """Whether the command goes past step 4: it names tasks and no flag stops at loading."""
+        """Whether the command will run tasks: it names tasks and has none of the flags in `_STOPS_AT_LOADING`."""
         return bool(self.args.tasks) and not any(self.args.flag(f) for f in _STOPS_AT_LOADING)
 
     def start(self) -> None:
@@ -151,7 +150,6 @@ class Invocation:
             self.index = FileIndex(self.layout)
         return True
 
-    # step 3
     def load(self) -> None:
         from zest.frontend import loader, locate, lower
         from zest.frontend.callbacks import Callbacks
@@ -296,7 +294,8 @@ class Invocation:
         return plan
 
     def resolve(self, plan: Plan, allow_missing: bool = False):
-        """Convert the command-line values for every run of `plan` (lifecycle step 5). Raises `UsageError`
+        """Convert the command-line values for every run of `plan` (wiki Architecture §1,
+        *Lifecycle of an invocation*, step 5). Raises `UsageError`
         before any task runs."""
         from zest.frontend import values
 
@@ -322,9 +321,10 @@ class Invocation:
         return spec.table_key
 
     def expand_graph(self, evaluate: str = ""):
-        """Expand the requested tasks into a graph of runs (lifecycle step 5) and check it (step 7).
+        """Expand the requested tasks into a graph of runs (wiki Architecture §1,
+        *Lifecycle of an invocation*, steps 5 and 7).
 
-        `evaluate` says which sources are evaluated, on local workers, while the graph is built (step 6):
+        `evaluate` says which sources are evaluated, on local workers, while the graph is built (step 6 there):
         none (""), only those a requested run sweeps one of its own parameters over ("sweeps"), or every
         source that needs no task, after which the fan-outs that wait for them are expanded ("all"). A
         source that fails is reported and `failed()` is then True. Without `--keep-going` the graph is left
@@ -384,7 +384,7 @@ class Invocation:
         return expander, graph, wanted
 
     def run_paths(self, graph: Graph, rids, reads: bool = True) -> list[RunPaths]:
-        """What each of the runs `rids` writes and, when `reads`, the `Path` values it receives, as plain data.
+        """What each of the runs `rids` writes and, when `reads`, the `Path` values it receives, as `RunPaths`.
         A source writes nothing, and is left out when it receives no `Path`.
 
         Raises:
@@ -541,7 +541,7 @@ class Invocation:
 
     def plan(self) -> list[tuple[str, str, str, str]] | None:
         """What a run would do, as (task, number of runs or "?", outcome, reason) for each task. Sources are
-        evaluated as in step 6, so that the number of runs is known.
+        evaluated while the graph is built, so that the number of runs is known.
 
         A source that fails is reported. Without `--keep-going` there is no plan and the result is None. With
         it, the plan shows the source as failed and what depends on it as not run, and `failed()` is True.
@@ -641,7 +641,7 @@ class Invocation:
                 self._unusable.add(rid)
 
     def _evaluate_sources(self, expander, graph: Graph, hooks: _Hooks) -> None:
-        """Lifecycle step 6: evaluate every source that needs no task, on local workers, and expand the
+        """Evaluate every source that needs no task, on local workers, and expand the
         fan-outs that wait for them, until nothing more can be evaluated now.
 
         A source that needs a task is left to the scheduler, as the task has to run first. The finished runs
@@ -704,7 +704,7 @@ class Invocation:
             hooks.prepare()
 
     def _ok(self, rid: str) -> bool:
-        """Whether a run finished in step 6 and succeeded."""
+        """Whether a run finished while sources were evaluated and succeeded."""
         from zest.exec import protocol
 
         found = self._evaluated.get(rid)
@@ -933,8 +933,9 @@ class Invocation:
             ) from e
         return (name, None, (text, self.cwd, pickled))
 
-    # step 9
     def finish(self) -> None:
+        """Writes the usage record and the file index, evicts if the cache is over its size, and closes the
+        executors (wiki Architecture §1, *Lifecycle of an invocation*, step 9)."""
         try:
             self._write_state()
         finally:
@@ -1068,8 +1069,8 @@ class _Hooks:
         self._consumers: dict[str, list[str]] = {}
         self._indexed = -1
         self._prepared: dict[str, tuple[tuple, tuple]] = {}
-        self.checking_sources = False  # set while step 6 evaluates sources
-        self.check_failures: list[str] = []  # the access check's messages for the sources that step 6 evaluated
+        self.checking_sources = False  # set while sources are evaluated before any task runs
+        self.check_failures: list[str] = []  # the access check's messages for those sources
         self._planner: Planner | None = None
         self._prep: dict[str, Prepared] = {}  # key and what was learned making it, for the runs about to start
         self._clashed: set[str] = set()

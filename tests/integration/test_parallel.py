@@ -670,7 +670,7 @@ class TestOutput:
         assert "TOP-NOISE" in r.output
 
     def test_named_task_output_is_shown_without_parallelism(self, project):
-        """The rule no longer depends on `-j`: named tasks' output is shown with `-j 1` too."""
+        """The rule doesn't depend on `-j`: named tasks' output is shown with `-j 1` too."""
         zestfile(
             project,
             """

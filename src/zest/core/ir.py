@@ -1,6 +1,7 @@
-"""The plain-data description of tasks that the frontend hands to the core (wiki Architecture §2, §9).
+"""The description of tasks that the frontend hands to the core (wiki Architecture §2, §9).
 
-Nothing here refers to a Python object from a Zestfile. A task spec holds a name, flags and a locator,
+Nothing here refers to a Python object from a Zestfile, only to ids, strings, bytes, numbers, booleans, None
+and tuples of them. A task spec holds a name, flags and a locator,
 and the fields for parameters, links and outputs.
 """
 
@@ -170,7 +171,7 @@ class Write(NamedTuple):
 
 
 class TaskSpec(NamedTuple):
-    """A task as plain data."""
+    """A task as declared in a Zestfile, with its parameters, links and outputs."""
 
     id: TaskId
     full_path: str

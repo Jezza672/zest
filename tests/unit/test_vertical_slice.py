@@ -1,4 +1,4 @@
-"""M1's "done when", against the real command: a task runs outside the invoker, its output appears while it
+"""The basic run, against the real command: a task runs outside the invoker, its output appears while it
 runs, a failure exits 1, and an unknown task exits 2."""
 
 import os

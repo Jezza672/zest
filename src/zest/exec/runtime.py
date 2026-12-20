@@ -2,6 +2,7 @@
 
 A work item runs by setting the working directory, capturing output into the log, calling the task, hashing
 what it wrote, checking that what it read stayed the same, storing its entry and reporting the result.
+The methods follow wiki Architecture §7, *Job runtime*, steps 1 to 5.
 """
 
 import os
@@ -109,7 +110,7 @@ class Runtime:
         return outs, creates
 
     def _begin(self, item: WorkItem) -> dict[str, _Before]:
-        """Step 1: replace the manifests of the item's output locations with "being written", and empty each
+        """Replace the manifests of the item's output locations with "being written", and empty each
         output directory. What the old manifest doesn't account for goes to `.zest/rescued/`, with a warning.
 
         Returns what each `@creates` location held before the task, by path, and its manifest, to tell what the
@@ -128,7 +129,7 @@ class Runtime:
         return before
 
     def _missing_creates(self, item: WorkItem) -> ErrorInfo | None:
-        """Step 4: the error for the first `@creates` path that doesn't exist after the task, or None."""
+        """The error for the first `@creates` path that doesn't exist after the task, or None."""
         for template, path in item.creates:
             if not os.path.lexists(path):
                 return ErrorInfo(
@@ -143,10 +144,10 @@ class Runtime:
     def _end(
         self, item: WorkItem, before: dict[str, _Before], failed: bool, entry: str | None, outputs: _Outputs | None
     ) -> None:
-        """Step 5: replace the manifests of the item's output locations with ones that list what is there and
+        """Replace the manifests of the item's output locations with ones that list what is there and
         name `entry`, the entry the run stored, if any.
 
-        When the task failed, a `@creates` location lists only what is new or different since step 1, and what
+        When the task failed, a `@creates` location lists only what is new or different since the run started, and what
         the old manifest accounts for, because the task may not have written anything there and the other files
         that were there aren't Zest's."""
         outs, creates = self._locations(item)
@@ -181,7 +182,7 @@ class Runtime:
             )
 
     def _scratch(self, item: WorkItem) -> dict[str, str]:
-        """Step 1: a fresh, empty directory for each `Scratch` parameter, in `scratch-dir` or the temp directory."""
+        """A fresh, empty directory for each `Scratch` parameter, in `scratch-dir` or the temp directory."""
         found: dict[str, str] = {}
         parent = item.scratch_dir
         if parent is not None:
@@ -191,7 +192,7 @@ class Runtime:
         return found
 
     def _hash_outputs(self, item: WorkItem, decl) -> _Outputs:
-        """Step 4: the digest of everything the run wrote, and what an entry needs to hold it.
+        """The digest of everything the run wrote, and what an entry needs to hold it.
 
         Each output file is hashed through the file index, and a task with a fingerprint function has it called
         once for each file, which records the fingerprint digest next to the raw one.
@@ -393,7 +394,7 @@ class Runtime:
         return entries.store(self.layout, new, replace=item.replace)
 
     def _record(self, item: WorkItem, ok: bool, started: float, duration: float, log: str | None, entry: str | None):
-        """Step 5: the run record that history keeps for the run's parameter assignment."""
+        """The run record that history keeps for the run's parameter assignment."""
         try:
             history.write(
                 self.layout,

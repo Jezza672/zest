@@ -1,7 +1,7 @@
 """The decision function (wiki Architecture §5): what happens to a run, from facts about it.
 
 The outcomes are evaluate, up to date, restore, run and unknown. The facts a decision needs from the state
-(the entry for the run's key and the state of each output location) arrive as plain data, so the function
+(the entry for the run's key and the state of each output location) arrive as arguments, so the function
 doesn't read anything.
 """
 
@@ -67,7 +67,7 @@ class Decision(NamedTuple):
 
     outcome: Outcome
     reason: tuple
-    """A code and plain data, for example ("always",) or ("pending", run_id)."""
+    """A code and its values, for example ("always",) or ("pending", run_id)."""
 
 
 def decide(facts: Facts) -> Decision:

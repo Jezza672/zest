@@ -56,7 +56,7 @@ def _run(argv: list[str]) -> int:
     for key in _LATER:
         if args.flag(key):
             flag = next(name for name, (k, _) in argmod.FLAGS.items() if k == key and name.startswith("--"))
-            raise UsageError(f"`{flag}` isn't implemented yet")
+            raise UsageError(f"`{flag}` isn't supported")
     directory = args.flag("directory")
     if directory:
         try:
