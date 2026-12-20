@@ -11,8 +11,6 @@ import os
 import sys
 
 from zest.core.errors import UsageError
-from zest.frontend import values
-from zest.session import fastpath
 from zest.surfaces import args as argmod
 
 
@@ -55,6 +53,9 @@ def candidates(words: list[str], cwd: str) -> list[tuple[str, str, str]]:
     inv = _load(before, cwd)
     if inv is None:
         return []
+    # Flag completion returns above, before the Zestfile frontend is imported (J43).
+    from zest.session import fastpath
+
     named = _named(inv)
     if "=" in current:
         key, _, partial = current.partition("=")
@@ -82,7 +83,7 @@ class _Named:
 
 def _load(before: list[str], cwd: str):
     """An invocation with the Zestfiles for `before` loaded, or None when there is no Zestfile."""
-    # Flag completion needs no project, so it returns before the session is imported.
+    # Flag completion needs no project, so it returns before the session is imported (J43).
     from zest.session.invocation import Invocation
 
     try:
@@ -105,6 +106,9 @@ def _load(before: list[str], cwd: str):
 def _named(inv) -> list[_Named]:
     """The tasks already named on the command line and everything they depend on, with their settable
     parameters."""
+    # Imported here so that flag completion doesn't load the Zestfile frontend (J43).
+    from zest.frontend import values
+
     named = []
     for path, name in inv.args.tasks:
         try:

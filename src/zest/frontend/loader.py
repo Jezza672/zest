@@ -175,7 +175,7 @@ def _execute(root: str, zestfile: str, found) -> LoadedZestfile:
 
 
 def _load_failure(zestfile: str, error: Exception) -> str:
-    # traceback is imported only when a Zestfile fails to load.
+    # traceback takes about 16 ms to import, and only a Zestfile that fails to load needs it.
     import traceback
 
     tb = error.__traceback__

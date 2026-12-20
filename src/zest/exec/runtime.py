@@ -7,7 +7,6 @@ The methods follow wiki Architecture §7, *Job runtime*, steps 1 to 5.
 
 import io
 import os
-import pathlib
 import pickle
 import shutil
 import tempfile
@@ -515,7 +514,7 @@ def dump_result(result: object, base: str, found: list[str] | None = None) -> by
 
     class Pickler(pickle.Pickler):
         def reducer_override(self, obj):
-            if isinstance(obj, pathlib.Path):
+            if isinstance(obj, Path):
                 absolute = os.path.normpath(os.path.join(base, obj))
                 if found is not None:
                     found.append(absolute)

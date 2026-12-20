@@ -8,7 +8,6 @@ import sys
 
 from zest._version import __version__
 from zest.core.errors import UsageError
-from zest.session import fastpath
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
@@ -71,7 +70,8 @@ def _run(argv: list[str]) -> int:
         console.text(reports.usage())
         return 0
 
-    # Imported here so that `--version` and `--help` don't import the session, the planner and the state.
+    # Imported here so that `--version` and `--help` don't import the session and the Zestfile frontend (J43).
+    from zest.session import fastpath
     from zest.session.invocation import Invocation
 
     inv = Invocation(args, console)
@@ -82,13 +82,13 @@ def _run(argv: list[str]) -> int:
             inv.start()
         inv.load()
         if not goes_on:
-            return _answer(inv, args, console, reports)
+            return _answer(inv, args, console, reports, fastpath)
         return inv.execute()
     finally:
         inv.finish()
 
 
-def _answer(inv, args, console, reports) -> int:
+def _answer(inv, args, console, reports, fastpath) -> int:
     """The fast-path commands: the task list, `--help` for named tasks and `--where`."""
     if args.flag("plan"):
         rows = inv.plan()

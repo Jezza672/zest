@@ -22,6 +22,7 @@ from zest.frontend.types import MISSING
 from zest.frontend.values import Origin
 
 if TYPE_CHECKING:
+    # Annotation-only imports of modules kept off the fast path (J45).
     from zest.exec.executors.local import LocalExecutor
     from zest.exec.protocol import ResultEnvelope
     from zest.session.planning import Planner, Prepared
@@ -551,7 +552,7 @@ class Invocation:
         Raises:
             UsageError: the source needs a task, which hasn't run, or its result can't be swept over.
         """
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
+        # Kept off the fast path (J45): zest.exec.
         from zest.exec import protocol
 
         graph = expander.graph
@@ -621,7 +622,7 @@ class Invocation:
         can't be fanned out over, is reported and sets `_failed`; it is kept in `_evaluated` as failed.
         Without `--keep-going` the step stops there.
         """
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
+        # Kept off the fast path (J45): zest.exec.
         from zest.exec import protocol
         from zest.exec.protocol import ErrorInfo
 
@@ -676,7 +677,7 @@ class Invocation:
 
     def _ok(self, rid: str) -> bool:
         """Whether a run finished while sources were evaluated and succeeded."""
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
+        # Kept off the fast path (J45): zest.exec.
         from zest.exec import protocol
 
         found = self._evaluated.get(rid)
@@ -687,7 +688,7 @@ class Invocation:
 
         A fan-out that waits for a result is listed before the run that consumes it, with a count of "?".
         """
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
+        # Kept off the fast path (J45): zest.exec.
         from zest.exec import protocol
 
         specs = self.all_specs()
@@ -1112,7 +1113,7 @@ class _Hooks:
         # Kept off the fast path (J45): pickle.
         import pickle
 
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading) and zest.state.
+        # Kept off the fast path (J45): zest.exec and zest.state.
         from zest.exec import protocol
         from zest.state import history, layout
 
@@ -1320,7 +1321,7 @@ class _Hooks:
 
     def _cached_envelope(self, rid: str, entry, name: str):
         """The envelope of a run whose outputs came from the entry `name`, which is up to date or was restored."""
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
+        # Kept off the fast path (J45): zest.exec.
         from zest.exec import protocol
 
         return protocol.ResultEnvelope(
@@ -1338,7 +1339,7 @@ class _Hooks:
     def known_result(self, run, results):
         """The result of a cached run that needs nothing but the sources in `results`, when an entry for its key
         exists, so that a fan-out over it can be expanded before anything runs. None when it isn't known."""
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading) and zest.state.
+        # Kept off the fast path (J45): zest.exec and zest.state.
         from zest.exec import protocol
         from zest.state import entries, facts
 
@@ -1389,7 +1390,7 @@ class _Hooks:
     def finished(self, run, envelope) -> None:
         """A run finished, by running or by being restored: take what it learned about files, count what it
         stored, and drop the memo of content that its writes may have changed."""
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
+        # Kept off the fast path (J45): zest.exec.
         from zest.exec import protocol
 
         inv = self.inv
@@ -1450,7 +1451,7 @@ class _Hooks:
     def record(self, record) -> None:
         """Show a log record. A task's warning about `local=` patterns that match nothing is shown once, however
         many runs of the task give it."""
-        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading) and zest.state.
+        # Kept off the fast path (J45): zest.exec and zest.state.
         from zest.exec import protocol
         from zest.state import logs
 
