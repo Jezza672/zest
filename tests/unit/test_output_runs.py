@@ -17,10 +17,10 @@ from zest.core.encoding import encode
 from zest.core.expand import Expander
 from zest.core.ir import Each, Link, Outputs, ParamSlot, TaskSpec
 from zest.exec import protocol
-from zest.exec.runtime import Runtime
+from zest.exec.runtime import Runtime, _unmatched_local, _unmatched_local_warning
 from zest.frontend import importhook
-from zest.session.invocation import Invocation
-from zest.state import layout, manifests
+from zest.session.invocation import Invocation, _Hooks
+from zest.state import entries, layout, manifests
 from zest.surfaces import args as argmod
 
 ZEST = str(Path(sys.executable).with_name("zest"))
@@ -84,7 +84,7 @@ def test_the_manifest_is_being_written_while_the_task_runs_and_lists_the_files_a
     seen = project / "seen"
     source = f"""
         import os
-        from zest.state import layout, manifests
+        from zest.state import entries, layout, manifests
 
         def t(*, out):
             m = manifests.read(layout.Layout({str(project)!r}), str(out))
@@ -683,3 +683,43 @@ def test_run_paths_reads_every_path_parameter_of_a_task_and_of_a_source(project)
     assert by_name["src"].reads == ("/p/data.csv",)
     assert "plain" not in by_name
     assert all(r.writes == () for r in runs if r.name in ("src", "task"))
+
+
+def _location(path, *rels):
+    files = [entries.OutFile("", entries.DIR, 0o755)]
+    files += [entries.OutFile(rel, entries.FILE, 0o644, 1, b"d" * 32, None, "") for rel in rels]
+    return entries.OutLocation(path, tuple(files))
+
+
+def test_local_patterns_that_match_no_output_file_are_unmatched():
+    outs = ["/o"]
+    locations = [_location("/o", "waves/a.vcd", "report.txt")]
+    assert _unmatched_local(["waves/**", "*.txt"], locations, outs) == []
+    assert _unmatched_local(["wave/**", "**/*.vcd", "*.vcd", "w?ves/*.vcd"], locations, outs) == ["wave/**", "*.vcd"]
+    assert _unmatched_local([], locations, outs) == []
+
+
+def test_local_patterns_apply_to_out_directories_only():
+    locations = [_location("/o", "a.txt"), _location("/made", "waves/a.vcd")]
+    assert _unmatched_local(["waves/**"], locations, ["/o"]) == ["waves/**"]
+
+
+def test_the_unmatched_local_warning_names_the_task_and_patterns():
+    text = _unmatched_local_warning("sim", ["wave/**", "*.vcd"])
+    assert "`sim`" in text and "`wave/**`" in text and "`*.vcd`" in text
+
+
+def test_two_runs_of_a_task_give_one_unmatched_local_warning():
+    from zest.state import logs
+
+    shown = []
+    console = SimpleNamespace(record=shown.append)
+    hooks = _Hooks.__new__(_Hooks)
+    hooks.inv = SimpleNamespace(console=console)  # ty: ignore[invalid-assignment]
+    hooks._local_warned = set()
+    warning = logs.LogRecord(logs.WARNING, 0.0, _unmatched_local_warning("sim", ["wave/**"]).encode())
+    other = logs.LogRecord(logs.WARNING, 0.0, _unmatched_local_warning("sim2", ["wave/**"]).encode())
+    plain = logs.LogRecord(logs.WARNING, 0.0, b"something else")
+    for record in (warning, warning, other, plain, plain):
+        hooks.record(record)
+    assert shown == [warning, other, plain, plain]

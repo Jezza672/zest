@@ -206,3 +206,24 @@ class TestSharedByInvocations:
             project.path("release").write_text("go")
         done = first.wait()
         assert done.ok, done
+
+    def test_a_second_invocation_restores_an_output_that_is_gone(self, project):
+        project.zestfile(
+            """
+            from pathlib import Path
+            from zest import Out
+            from zest_testing import record
+
+            def quick(*, out: Out) -> Path:
+                record("quick")
+                (out / "q.txt").write_text("q")
+                return out / "q.txt"
+        """
+        )
+        assert project.zest("quick").ok
+        output = project.out_dir("quick") / "q.txt"
+        output.unlink()
+        r = project.zest("quick")
+        assert r.ok, r
+        assert project.count("quick") == 1, "the second invocation restored what the first finished"
+        assert output.read_text() == "q"

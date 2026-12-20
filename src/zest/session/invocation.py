@@ -1067,6 +1067,7 @@ class _Hooks:
         self._prep: dict[str, Prepared] = {}  # key and what was learned making it, for the runs about to start
         self._clashed: set[str] = set()
         self._warned: set[str] = set()  # tasks whose f-string warnings were shown
+        self._local_warned: set[str] = set()  # the unmatched `local=` warnings shown, by text
         self._assumed: dict[str, bytes | None] = {}  # runs whose cached result a fan-out was expanded from
 
     @property
@@ -1462,6 +1463,17 @@ class _Hooks:
         return found
 
     def record(self, record) -> None:
+        """Show a log record. A task's warning about `local=` patterns that match nothing is shown once, however
+        many runs of the task give it."""
+        from zest.exec import protocol
+        from zest.state import logs
+
+        if record.kind == logs.WARNING:
+            text = record.data.decode(errors="replace")
+            if protocol.UNMATCHED_LOCAL in text:
+                if text in self._local_warned:
+                    return
+                self._local_warned.add(text)
         self.inv.console.record(record)
 
     def failed(self, run, error) -> None:

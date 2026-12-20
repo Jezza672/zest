@@ -1341,7 +1341,8 @@ class TestChangesWhileATaskRuns:
 
     # ASSUMPTION: the guide doesn't state this rule or its warning; it follows from storing a result only under
     # the key of the inputs it saw. We assume the warning names what changed, says "changed while", and
-    # leaves the exit status at 0.
+    # leaves the exit status at 0. A file that a task leaves in a dependency's output directory is a file Zest
+    # didn't write, so the next restore of that dependency stops and names it, unless `--force` is given.
 
     def _assert_not_stored(self, project, task, thing):
         first = project.zest(task)
@@ -1438,7 +1439,42 @@ class TestChangesWhileATaskRuns:
         first = project.zest("use")
         assert first.ok, first
         assert "warning:" in first.err and "changed while" in first.err, first
+        assert project.count("use") == 1
+        # The edit isn't stored, and the dependency's directory now holds a file Zest didn't write, so
+        # restoring the dependency stops and names the file.
+        extra = project.out_dir("gen") / "extra.txt"
+        second = project.zest("use")
+        assert not second.ok, second
+        assert "extra.txt" in second.output, second
+        assert extra.read_text() == "edited meanwhile"
+        assert project.count("use") == 1
+        extra.unlink()
+        third = project.zest("use")
+        assert third.ok, third
+        assert project.count("use") == 2
+
+    def test_a_forced_run_replaces_the_file_a_dependency_run_left_in_its_output(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out, needs
+            from zest_testing import record
+
+            def gen(*, out: Out) -> Path:
+                record("gen")
+                (out / "g.txt").write_text("g")
+                return out / "g.txt"
+
+            def use(g: Path = needs(gen), *, out: Out) -> Path:
+                record("use")
+                (g.parent / "extra.txt").write_text("edited meanwhile")
+                (out / "result.txt").write_text(g.read_text())
+                return out / "result.txt"
+            """,
+        )
         assert project.zest("use").ok
+        assert project.zest("use", "--force").ok
         assert project.count("use") == 2
 
 
