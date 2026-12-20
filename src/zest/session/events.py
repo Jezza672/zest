@@ -158,7 +158,11 @@ class RunEvents:
         )
 
     def _names(self, chain: list[RunId]) -> tuple[str, ...]:
-        """The names of the tasks of a chain, leaving out its last run, which is the failed one."""
+        """The names of the tasks of a chain, leaving out its last run, which is the failed one.
+
+        Args:
+            chain: Run ids from a requested run down to the failed run.
+        """
         return tuple(self.zestfiles.specs[self.graph.runs[r].task].name for r in chain[:-1])
 
     def _rerun(self, typed: str, given: tuple[str, ...], passthrough: bool = False) -> Rerun:
@@ -181,7 +185,12 @@ class RunEvents:
         )
 
     def _from_command_line(self, run_id: RunId, linked: set[str]) -> dict[str, str]:
-        """The parameters of a run that take their value from the command line, with the text they were given."""
+        """The parameters of a run that take their value from the command line, with the text they were given.
+
+        Args:
+            run_id: The run.
+            linked: The parameters whose value a link fixes, which the command line doesn't give.
+        """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
         found = {}
@@ -197,7 +206,11 @@ class RunEvents:
     def _again(self, run_id: RunId) -> Rerun:
         """The command that reruns a failed run: the task as typed for a requested run, else the task itself
         with its values. When a value fixed by a link can't be written on the command line, the command is the
-        one for the task that links it."""
+        one for the task that links it.
+
+        Args:
+            run_id: The failed run.
+        """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
         if run_id in self.graph.requested:
@@ -224,7 +237,11 @@ class RunEvents:
 
     def _rerun_requested(self, run_id: RunId) -> Rerun:
         """The command that runs a requested task again: the task as it was typed, and the `key=value` pairs
-        and `--` arguments that some run it needs takes."""
+        and `--` arguments that some run it needs takes.
+
+        Args:
+            run_id: The requested run.
+        """
         specs = self.zestfiles.specs
         owners = [
             (specs[self.graph.runs[r].task], self._from_command_line(r, self.graph.linked(r, specs)))

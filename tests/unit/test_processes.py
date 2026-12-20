@@ -295,6 +295,7 @@ def test_closing_the_workspace_removes_the_run_state_when_closing_the_executor_f
     from zest.state import live
 
     steps = []
+    stops = []
 
     class Failing:
         def __init__(self, *args):
@@ -305,9 +306,11 @@ def test_closing_the_workspace_removes_the_run_state_when_closing_the_executor_f
 
         def close(self, stop=False):
             steps.append("close")
+            stops.append(stop)
             raise KeyboardInterrupt
 
     monkeypatch.setattr(session_workspace, "LocalExecutor", Failing)
+    monkeypatch.setattr(procs, "subreap", lambda: False)
     monkeypatch.setattr(procs, "stop_orphans", lambda *a, **k: steps.append("orphans"))
     monkeypatch.setattr(live, "unregister", lambda token: steps.append("unregister"))
     workspace = session_workspace.Workspace(str(tmp_path))
@@ -321,4 +324,5 @@ def test_closing_the_workspace_removes_the_run_state_when_closing_the_executor_f
     else:
         raise AssertionError("the interrupt should propagate")
     assert steps == ["close", "orphans", "unregister"]
+    assert stops == [False]
     assert not os.path.exists(run_dir)

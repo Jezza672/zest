@@ -66,6 +66,7 @@ class Plan:
     __slots__ = ("after", "links", "requests", "roots")
 
     def __init__(self) -> None:
+        """Start with no runs."""
         self.requests: list[values.Request] = []
         self.links: list[dict[str, int]] = []
         self.after: list[list[int]] = []
@@ -87,6 +88,7 @@ class Evaluation:
     """What evaluating sources while the graph is built leaves behind."""
 
     def __init__(self) -> None:
+        """Start with nothing evaluated."""
         self.results: dict[RunId, ResultEnvelope] = {}
         """The envelope of each source run that finished, failed or not."""
         self.unusable: set[RunId] = set()
@@ -100,7 +102,9 @@ class Outcome:
     """Whether a task or source has failed in the invocation, which decides its exit code."""
 
     def __init__(self) -> None:
+        """Start with nothing failed."""
         self.failed = False
+        """Whether a task or source has failed."""
 
 
 class SourceEvaluator(Protocol):
@@ -146,7 +150,11 @@ class SourceEvaluator(Protocol):
 
 
 class Built(NamedTuple):
-    """A graph of runs that has passed the checks, with what building it left behind."""
+    """A graph of runs with what building it left behind.
+
+    The graph has passed the check of what its runs write and read. It has passed the structural check too,
+    except when a source failed and `--keep-going` isn't given: then `expand_graph` returns before that check.
+    """
 
     expander: Expander
     graph: Graph
@@ -306,8 +314,8 @@ def expand_graph(
     invocation*, steps 5 and 7).
 
     `evaluate` says which sources are evaluated, on local workers, while the graph is built (step 6 there).
-    Without `--keep-going`, a source that fails is reported, `outcome.failed` is set, and the graph is returned as
-    far as it was expanded, unchecked.
+    Without `--keep-going`, a source that fails is reported, `outcome.failed` is set, and the graph is returned
+    after the check of what its runs write and read but before the structural check.
 
     Args:
         zestfiles: The loaded Zestfiles.
@@ -473,6 +481,12 @@ class FanOut:
     """Gives the scheduler the values of a fan-out from the results it waits for."""
 
     def __init__(self, zestfiles: Zestfiles, graph: Graph) -> None:
+        """Prepare to give the values of the fan-outs of a graph.
+
+        Args:
+            zestfiles: The loaded Zestfiles.
+            graph: The graph; runs that fan-outs add later are included.
+        """
         self.zestfiles = zestfiles
         self.graph = graph
 
@@ -533,6 +547,12 @@ class Growth(FanOut):
     """
 
     def __init__(self, zestfiles: Zestfiles, graph: Graph) -> None:
+        """Prepare to check the runs of a graph.
+
+        Args:
+            zestfiles: The loaded Zestfiles.
+            graph: The graph; runs that fan-outs add later are checked as they are added.
+        """
         super().__init__(zestfiles, graph)
         self.access = AccessSet(graph)
         self._written: list[tuple[RunPaths, Write]] = []  # every write of a run that passed the access check

@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from zest.core.errors import UsageError
+from zest.exec import procs
 from zest.frontend import importhook
 from zest.session import loading
 from zest.session import workspace as session_workspace
@@ -38,6 +39,21 @@ def test_each_requested_task_appears_once_with_the_name_as_typed(project):
     args = argmod.parse(["synth", "sim", "synth"])
     zestfiles = loading.load(loading.locate_project(args, str(project)), args)
     assert [text for text, _ in zestfiles.wanted(args.tasks)] == ["synth", "sim"]
+
+
+def test_a_task_named_with_a_directory_is_requested_as_typed_and_named_that_way(project):
+    (project / "d").mkdir()
+    (project / "d" / "Zestfile.py").write_text("def synth(): pass\n")
+    args = argmod.parse(["d:synth", "synth", "d:synth"])
+    zestfiles = loading.load(loading.locate_project(args, str(project)), args)
+    wanted = zestfiles.wanted(args.tasks)
+    assert [text for text, _ in wanted] == ["d:synth", "synth"]
+    assert [zestfiles.typed_name(spec) for _, spec in wanted] == ["d:synth", "synth"]
+
+
+def test_the_nearest_zestfile_gives_the_default_tasks(project):
+    args = argmod.parse(["synth"])
+    zestfiles = loading.load(loading.locate_project(args, str(project)), args)
     assert set(zestfiles.default_specs()) == {"synth", "sim"}
     assert zestfiles.nearest_loaded() is zestfiles.files[str(project / "Zestfile.py")]
 
@@ -70,7 +86,12 @@ def test_rerun_applies_to_every_task_or_the_ones_listed(project):
     assert not ports.rerun_for(argmod.parse(["synth", "--rerun=sim"]), synth)
 
 
-def test_a_workspace_creates_nothing_until_its_executor_is_used(tmp_path, monkeypatch):
+@pytest.fixture
+def executors(monkeypatch):
+    """Replaces the workspace's executor with one that records the `stop` it is closed with, and keeps the test
+    process from becoming a subreaper or stopping its own descendants."""
+    stops = []
+
     class Executor:
         def __init__(self, *args):
             pass
@@ -79,9 +100,15 @@ def test_a_workspace_creates_nothing_until_its_executor_is_used(tmp_path, monkey
             pass
 
         def close(self, stop=False):
-            pass
+            stops.append(stop)
 
     monkeypatch.setattr(session_workspace, "LocalExecutor", Executor)
+    monkeypatch.setattr(procs, "subreap", lambda: False)
+    monkeypatch.setattr(procs, "stop_orphans", lambda *a, **k: None)
+    return stops
+
+
+def test_a_workspace_creates_nothing_until_its_executor_is_used(tmp_path, executors):
     with session_workspace.Workspace(str(tmp_path)) as workspace:
         assert not workspace.exists
         assert workspace.executor is workspace.executor
@@ -89,6 +116,14 @@ def test_a_workspace_creates_nothing_until_its_executor_is_used(tmp_path, monkey
         assert (tmp_path / ".zest" / "live" / workspace.id).exists()
     assert not (tmp_path / ".zest" / "live" / workspace.id).exists()
     assert (tmp_path / ".zest" / "usage" / workspace.id).exists()
+    assert executors == [False]
+
+
+def test_a_workspace_left_by_an_interrupt_closes_its_executor_with_stop(tmp_path, executors):
+    with pytest.raises(KeyboardInterrupt), session_workspace.Workspace(str(tmp_path)) as workspace:
+        workspace.executor  # noqa: B018 -- starts the executor
+        raise KeyboardInterrupt
+    assert executors == [True]
 
 
 def test_a_workspace_whose_executor_was_never_used_writes_no_usage_record(tmp_path):

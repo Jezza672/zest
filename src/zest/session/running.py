@@ -81,9 +81,14 @@ class Runner:
             planner, events = self._parts(graph, typed)
             planner.refuse_unusable()
             self._run_sources(
-                expander, (planner, events), FanOut(self.zestfiles, graph), closure - evaluation.results.keys(), False,
+                expander,
+                planner,
+                events,
+                FanOut(self.zestfiles, graph),
+                closure - evaluation.results.keys(),
+                False,
                 evaluation,
-            )  # fmt: skip
+            )
         found = evaluation.results.get(waiting.producer)
         if found is None or found.status != protocol.Status.OK:
             return False
@@ -117,8 +122,7 @@ class Runner:
         specs = self.zestfiles.specs
         keep_going = bool(self.args.flag("keep_going"))
         skipped: set[str] = set()  # fan-outs that can't expand
-        parts = self._parts(graph, typed)
-        planner, events = parts
+        planner, events = self._parts(graph, typed)
 
         planner.refuse_unusable()
         while True:
@@ -128,7 +132,7 @@ class Runner:
                     todo.update(graph.sources_of(run_id, specs) or ())
             todo -= evaluation.results.keys()
             todo -= evaluation.unusable
-            self._run_sources(expander, parts, growth, todo, keep_going, evaluation)
+            self._run_sources(expander, planner, events, growth, todo, keep_going, evaluation)
             if self.outcome.failed and not keep_going:
                 return
             ready = [
@@ -207,7 +211,15 @@ class Runner:
         return RunFailed.exit_code if self.outcome.failed else 0
 
     def _parts(self, graph: Graph, typed: Mapping[str, str]) -> tuple[Planner, RunEvents]:
-        """The planner and the event sink for one run of the scheduler over `graph`."""
+        """The planner and the event sink for one run of the scheduler over `graph`.
+
+        Args:
+            graph: The graph the scheduler runs.
+            typed: The requested tasks as typed, by task key.
+
+        Returns:
+            The planner and the event sink, which share the graph and the workspace.
+        """
         items = WorkItems(self.zestfiles, graph, self.args, self.workspace.layout, self.workspace.id, self._pickles)
         planner = Planner(self.zestfiles, graph, self.args, self.console, self.workspace, items)
         events = RunEvents(self.zestfiles, graph, self.args, self.console, self.workspace, planner, self.outcome, typed)
@@ -216,7 +228,8 @@ class Runner:
     def _run_sources(
         self,
         expander: Expander,
-        parts: tuple[Planner, RunEvents],
+        planner: Planner,
+        events: RunEvents,
         growth: FanOut,
         todo: set[RunId],
         keep_going: bool,
@@ -225,12 +238,20 @@ class Runner:
         """Evaluate the source runs `todo`, which need nothing but each other, one worker at a time, and keep
         the envelopes of the ones that finish, failed or not, in `evaluation`.
 
+        Args:
+            expander: The expander of the graph.
+            planner: Plans the runs of `todo`.
+            events: Receives what happens to them.
+            growth: Checks the runs a fan-out adds.
+            todo: The source runs to evaluate.
+            keep_going: Whether a failure leaves the other runs of `todo` to go on.
+            evaluation: Where the evaluated results are kept.
+
         Raises:
             CheckError: A source's result breaks an output or read check.
         """
         if not todo:
             return
-        planner, events = parts
         sched = Scheduler(
             planner.graph,
             self.zestfiles.specs,
@@ -254,13 +275,23 @@ class Runner:
                 evaluation.unusable.add(run_id)
 
     def _ok(self, evaluation: Evaluation, run_id: RunId) -> bool:
-        """Whether a run finished while sources were evaluated and succeeded."""
+        """Whether a run finished while sources were evaluated and succeeded.
+
+        Args:
+            evaluation: Where the evaluated results are kept.
+            run_id: The run.
+        """
         found = evaluation.results.get(run_id)
         return found is not None and found.status == protocol.Status.OK
 
     def _show_sources(self, graph: Graph, summary: scheduler.Summary) -> None:
         """Print the result of each source the command line named: one line for each item of a list or tuple,
-        else the text of the result."""
+        else the text of the result.
+
+        Args:
+            graph: The graph that was run.
+            summary: What the scheduler reports for it.
+        """
         specs = self.zestfiles.specs
         for run_id in graph.requested:
             envelope = summary.results.get(run_id)

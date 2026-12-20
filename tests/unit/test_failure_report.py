@@ -1,5 +1,7 @@
 """What the invocation reports when a run fails: the chain, the rerun command and the other tasks that couldn't run."""
 
+import io
+
 from zest.core import ir
 from zest.core.encoding import encode
 from zest.core.expand import Expander
@@ -9,7 +11,7 @@ from zest.session.events import RunEvents
 from zest.session.graphing import Outcome
 from zest.session.loading import Project, Zestfiles
 from zest.surfaces import args as argmod
-from zest.surfaces import reports
+from zest.surfaces.console import Console
 
 
 def spec(name, params=(), links=()):
@@ -35,22 +37,24 @@ class Ask:
         return []
 
 
-class FakeConsole:
+class RecordingConsole(Console):
+    """The real console, which words a failed run through `run_failed`, with the lines it would write recorded."""
+
     def __init__(self):
+        super().__init__(out=io.StringIO(), err=io.StringIO())
         self.lines = []
 
-    def run_failed(self, failure):
-        label = reports.run_label(failure.task, failure.own)
-        rerun = failure.rerun
-        command = reports.rerun_command(rerun.task, rerun.given, rerun.directory, rerun.passthrough)
-        self.lines.append(("failure", reports.chain_text(failure.chain, label), failure.error.message, command))
-        self.lines.extend(("not run", line) for line in reports.not_run_lines(failure.others, label))
+    def failure(self, name, error, rerun):
+        self.lines.append(("failure", name, error.message, rerun))
+
+    def not_run(self, chain):
+        self.lines.append(("not run", chain))
 
 
 def report(specs, requested, failed, raw=None):
     table = {s.id: s for s in specs}
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
-    console = FakeConsole()
+    console = RecordingConsole()
     project = Project("/z", "/z/Zestfile.py", "/z")
     zestfiles = Zestfiles(project, None, {}, {project.zestfile: {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
     outcome = Outcome()
@@ -58,7 +62,7 @@ def report(specs, requested, failed, raw=None):
         zestfiles,
         graph,
         argmod.parse(requested),
-        console,  # ty: ignore[invalid-argument-type]
+        console,
         None,  # ty: ignore[invalid-argument-type]
         None,  # ty: ignore[invalid-argument-type]
         outcome,

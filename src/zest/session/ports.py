@@ -2,7 +2,13 @@
 
 The session reads the command line through `CommandLine` and tells the user things through `Terminal`. The
 values a terminal receives carry facts (task names, values, the failure, the arguments of a rerun), and the
-terminal words them: the session doesn't build text for the user (wiki Architecture §1, *Inside the session*).
+terminal words them: failure chains, rerun commands and the list of requested tasks that didn't run are worded
+in `surfaces/reports`.
+
+The session words three kinds of text itself: the messages of the errors it raises (usage and check errors,
+including a blocked restore), the warnings it passes to `Terminal.warning` (a hash clash, an f-string passed to
+`sh`), and the reasons of the `--plan` rows, which the tests and `--plan` read as data (wiki Architecture §1,
+*Inside the session*).
 """
 
 from collections.abc import Sequence

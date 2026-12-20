@@ -20,7 +20,11 @@ from zest.session.workspace import Workspace
 
 
 class Invocation:
-    """The lifecycle of one command in a located project."""
+    """The lifecycle of one command in a located project.
+
+    The caller locates the project (`loading.locate_project`) and passes it in, so that commands answered on the
+    fast path get a `Project` without importing this module, which pulls in the executor and the state layer.
+    """
 
     def __init__(self, args: CommandLine, console: Terminal, project: Project) -> None:
         """Prepare to run a command.
@@ -50,13 +54,8 @@ class Invocation:
             self.start(workspace)
             zestfiles = self.load()
             runner = Runner(zestfiles, self.args, self.console, workspace, self.outcome)
-            try:
-                built = self.build(zestfiles, runner)
-            except RunFailed:
-                return RunFailed.exit_code
-            if self.outcome.failed and not self.args.flag("keep_going"):
-                return RunFailed.exit_code
-            return runner.execute(built)
+            built = self._build_unless_failed(zestfiles, runner)
+            return RunFailed.exit_code if built is None else runner.execute(built)
 
     def plan(self) -> list[PlanRow] | None:
         """What a run would do, for `--plan` (lifecycle step 8).
@@ -71,16 +70,12 @@ class Invocation:
         with Workspace(self.project.root) as workspace:
             zestfiles = self.load()
             runner = Runner(zestfiles, self.args, self.console, workspace, self.outcome)
-            try:
-                built = self.build(zestfiles, runner)
-            except RunFailed:
-                return None
-            if self.outcome.failed and not self.args.flag("keep_going"):
-                return None
-            return planning.plan_rows(zestfiles, built.graph, built.evaluation)
+            built = self._build_unless_failed(zestfiles, runner)
+            return None if built is None else planning.plan_rows(zestfiles, built.graph, built.evaluation)
 
     def start(self, workspace: Workspace) -> LocalExecutor:
-        """Create `.zest/` and start the first worker, so that its start-up overlaps loading (lifecycle step 3).
+        """Create `.zest/` and start the first worker, so that its start-up overlaps locating, loading and expanding (wiki
+        Architecture §1, *Lifecycle of an invocation*).
 
         Args:
             workspace: The project's workspace.
@@ -95,16 +90,16 @@ class Invocation:
         return loading.load(self.project, self.args)
 
     def build(self, zestfiles: Zestfiles, runner: Runner) -> Built:
-        """Expand the requested tasks into a checked graph, evaluating the sources that need no task
-        (lifecycle steps 5 to 7).
+        """Expand the requested tasks into a graph, evaluating the sources that need no task and checking
+        the graph (lifecycle steps 5 to 7).
 
         Args:
             zestfiles: The loaded Zestfiles.
             runner: Evaluates the sources.
 
         Returns:
-            The graph. Without `--keep-going` and after a failed source, the graph is unchecked, and
-            `outcome.failed` is set.
+            The graph. After a failed source, without `--keep-going`, `outcome.failed` is set and the graph has
+            passed the access check but not the structural check.
 
         Raises:
             RunFailed: A source that a sweep needs fails.
@@ -112,3 +107,22 @@ class Invocation:
             CheckError: A structural error in the graph, or a failed output or read check.
         """
         return graphing.expand_graph(zestfiles, self.args, self.console, self.outcome, Evaluate.ALL, lambda: runner)
+
+    def _build_unless_failed(self, zestfiles: Zestfiles, runner: Runner) -> Built | None:
+        """Build the graph, and report whether the invocation can go on.
+
+        Args:
+            zestfiles: The loaded Zestfiles.
+            runner: Evaluates the sources.
+
+        Returns:
+            The built graph, or None when a source that a sweep needs failed, or a source failed and
+            `--keep-going` isn't given.
+        """
+        try:
+            built = self.build(zestfiles, runner)
+        except RunFailed:
+            return None
+        if self.outcome.failed and not self.args.flag("keep_going"):
+            return None
+        return built

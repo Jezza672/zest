@@ -1,7 +1,7 @@
 """Lifecycle steps 2 and 3: finding the Zestfiles and loading them (wiki Architecture §1, *Lifecycle of an
 invocation*).
 
-`locate` returns the `Project` a command works in, and `load` returns the `Zestfiles` of that project: their
+`locate_project` returns the `Project` a command works in, and `load` returns the `Zestfiles` of that project: their
 task specs, and the callbacks that convert values and call `each` functions. Nothing here touches `.zest/`, so
 commands that stop after loading use these without the executor or the state layer.
 """
@@ -148,14 +148,26 @@ class Zestfiles:
         return found
 
     def typed_name(self, spec: TaskSpec) -> str:
-        """How to name a task on the command line: by name in the nearest Zestfile, else with its directory."""
+        """How to name a task on the command line: by name in the nearest Zestfile, else with its directory.
+
+        Args:
+            spec: The task.
+        """
         if spec.locator.zestfile == self.project.zestfile:
             return spec.name
         directory = os.path.relpath(os.path.dirname(spec.locator.zestfile), self.project.cwd)
         return f"{directory}:{spec.name}"
 
     def _resolve(self, path: str | None, name: str) -> TaskSpec:
-        """The spec of one task as typed; raises `UsageError` when its Zestfile has no such task."""
+        """The spec of one task as typed.
+
+        Args:
+            path: The directory before the colon, None when the task is named without one.
+            name: The task's name.
+
+        Raises:
+            UsageError: Its Zestfile has no such task.
+        """
         zestfile = locate.zestfile_at(path, self.project.cwd) if path is not None else self.project.zestfile
         specs = self.public.get(zestfile, {})
         if name in specs:

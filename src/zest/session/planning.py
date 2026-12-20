@@ -122,6 +122,10 @@ class Planner:
     """Decides each run of one graph just before it would start, and builds its work item.
 
     It gives the scheduler the planner interface (wiki Architecture §7, *Scheduler*).
+
+    `plan`, `known_result` and `_warn_fstrings` check `workspace.exists` on each call instead of once when the
+    planner is built. The workspace creates `.zest/` and starts the executor on first use, and the planner is
+    built before the first source evaluation touches the workspace, so the answer can change between calls.
     """
 
     def __init__(
@@ -360,8 +364,14 @@ class Planner:
         return Outputs(outs, creates, keyed)
 
     def _warn_clashes(self, spec: TaskSpec, keyed: tuple, read: dict) -> None:
-        """Warn once for each output location whose manifest, in `read` by location, was written for other values
-        than this run's: two sets of values share one location's hash (wiki Architecture §6)."""
+        """Warn once for each output location whose manifest was written for other values than this run's: two
+        sets of values share one location's hash (wiki Architecture §6).
+
+        Args:
+            spec: The run's task.
+            keyed: For each of the run's output locations, the values its hash depends on.
+            read: The manifest of each location, None for a location that has none.
+        """
         for location, behind in keyed:
             if location in self._clashed or not manifests.clashes(read.get(location), behind):
                 continue
@@ -373,7 +383,11 @@ class Planner:
             )
 
     def _warn_fstrings(self, spec: TaskSpec) -> None:
-        """Warn once for each task that runs code passing an f-string with values to `sh` (wiki Architecture §2)."""
+        """Warn once for each task that runs code passing an f-string with values to `sh` (wiki Architecture §2).
+
+        Args:
+            spec: The task.
+        """
         if spec.id in self._warned or not self.workspace.exists:
             return
         self._warned.add(spec.id)
@@ -387,14 +401,25 @@ class Planner:
     # inputs ----------------------------------------------------------------------------------------------
 
     def writes(self, run_id: str) -> list[ir.Write]:
-        """The places a run writes: its output directory and `@creates` paths, as absolute paths."""
+        """The places a run writes, remembered for the next call.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            Its output directory and `@creates` paths, as absolute paths.
+        """
         if run_id not in self._writes:
             found = run_paths(self.zestfiles, self.graph, [run_id], False)
             self._writes[run_id] = list(found[0].writes) if found else []
         return self._writes[run_id]
 
     def forget(self, run_id: str) -> None:
-        """Drop the memoised content of every path that a finished run wrote, or that holds what it wrote."""
+        """Drop the remembered content of every path that a finished run wrote, or that holds what it wrote.
+
+        Args:
+            run_id: The finished run.
+        """
         written = [w.path for w in self.writes(run_id)]
         if not written:
             return
@@ -402,7 +427,14 @@ class Planner:
             del self._content[key]
 
     def code_info(self, spec: ir.TaskSpec) -> codedigest.CodeInfo:
-        """The code digest of a task, and the f-strings its code passes to `sh`."""
+        """The code digest of a task and the f-strings its code passes to `sh`, remembered for the next call.
+
+        Args:
+            spec: The task.
+
+        Returns:
+            The digest of the task's code and what it calls, and the f-strings found in it.
+        """
         key = spec.table_key
         if key not in self._code:
             callbacks = self.zestfiles.callbacks
@@ -423,8 +455,16 @@ class Planner:
         return self._code[key]
 
     def content(self, path: str, skip: tuple[str, ...]) -> Content:
-        """The content of a `Path` that a run was given: the digest of a file, or of the sorted list of every
-        file below a directory with each file's relative name and digest, leaving out `skip`."""
+        """What a `Path` that a run was given stands for as an input, remembered for the next call.
+
+        Args:
+            path: The file or directory.
+            skip: Locations to leave out of a directory's listing.
+
+        Returns:
+            The digest of a file, or of the sorted list of every file below a directory with each file's
+            relative name and digest.
+        """
         inside = tuple(sorted(s for s in skip if _inside(s, path)))
         memo = (path, inside)
         found = self._content.get(memo)
@@ -451,7 +491,18 @@ class Planner:
 
     def prepare(self, run_id: str, results: Mapping[str, ResultEnvelope]) -> Prepared:
         """The component map and key of a run whose dependencies have finished, with the listings behind its
-        content components and what the job checks after the run."""
+        content components and what the job checks after the run.
+
+        Args:
+            run_id: The run.
+            results: The envelope of each finished run, which holds the results of the run's dependencies.
+
+        Returns:
+            The run's key and what was learned computing it.
+
+        Raises:
+            NotEncodable: A value that counts towards the key can't be encoded.
+        """
         graph = self.graph
         run = graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
@@ -562,13 +613,30 @@ class Planner:
 
 
 def _values_behind(run: Run, template: str | None) -> tuple[tuple[str, str, str], ...]:
-    """The (name, tag, text) of the values that the location `template` gives a run depends on."""
+    """The (name, tag, text) of the values that the location `template` gives a run depends on.
+
+    Args:
+        run: The run.
+        template: The output location template, or None when the run has the default location.
+
+    Returns:
+        The values, in the order of the run's assignment.
+    """
     names = set(locations.values_behind(template, (n for n, _ in run.assignment), run.keyed))
     return tuple((n, e.tag, e.text) for n, e in run.assignment if n in names)
 
 
 def _blocked_message(task: str, paths: list[str], start: str) -> str:
-    """The error for a restore that would replace or remove files Zest has no copy of."""
+    """The error for a restore that would replace or remove files Zest has no copy of.
+
+    Args:
+        task: The name of the task whose run is restored.
+        paths: The files the restore would replace or remove.
+        start: The directory the file names are shown relative to.
+
+    Returns:
+        The message, which lists up to three files and says what the user can do.
+    """
     shown = ", ".join(f"`{relative(p, start)}`" for p in paths[:3])
     if len(paths) > 3:
         shown += f" and {len(paths) - 3} more"

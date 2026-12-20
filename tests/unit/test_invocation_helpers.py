@@ -2,11 +2,12 @@
 
 import os
 
+import pytest
+
 from zest.core.ir import Locator
 from zest.exec import protocol
 from zest.exec.runtime import Runtime
 from zest.session.events import RunEvents
-from zest.session.ports import Rerun
 from zest.state import layout
 from zest.surfaces import args as argmod
 from zest.surfaces import reports
@@ -35,7 +36,6 @@ def test_rerun_repeats_the_values_and_the_arguments_after_the_double_dash_when_a
 
 def test_a_rerun_without_values_is_just_the_task():
     assert reports.rerun_command("t", (), "", ()) == "zest t"
-    assert Rerun("t", (), "", ()).task == "t"
 
 
 def snapshot_item(root, path, source, task):
@@ -83,11 +83,8 @@ def test_runtime_reloads_a_zestfile_whose_source_changed(tmp_path):
             del sys.modules[name]
 
 
-def test_closing_the_workspace_stops_processes_left_behind_after_the_executor_closes(monkeypatch, tmp_path):
-    from zest.exec import procs
-    from zest.session import workspace as session_workspace
-
-    events = []
+def fake_executor(events, stops):
+    """An executor class that records its calls and the `stop` it was closed with."""
 
     class Executor:
         def __init__(self, *args):
@@ -98,9 +95,34 @@ def test_closing_the_workspace_stops_processes_left_behind_after_the_executor_cl
 
         def close(self, stop=False):
             events.append("close")
+            stops.append(stop)
 
-    monkeypatch.setattr(session_workspace, "LocalExecutor", Executor)
+    return Executor
+
+
+def test_closing_the_workspace_stops_processes_left_behind_after_the_executor_closes(monkeypatch, tmp_path):
+    from zest.exec import procs
+    from zest.session import workspace as session_workspace
+
+    events, stops = [], []
+    monkeypatch.setattr(session_workspace, "LocalExecutor", fake_executor(events, stops))
+    monkeypatch.setattr(procs, "subreap", lambda: False)
     monkeypatch.setattr(procs, "stop_orphans", lambda *a: events.append("orphans"))
     with session_workspace.Workspace(str(tmp_path)) as workspace:
         workspace.executor  # noqa: B018 -- starts the executor
     assert events == ["close", "orphans"]
+    assert stops == [False]
+
+
+def test_an_interrupted_workspace_tells_the_executor_to_stop_busy_workers(monkeypatch, tmp_path):
+    from zest.exec import procs
+    from zest.session import workspace as session_workspace
+
+    events, stops = [], []
+    monkeypatch.setattr(session_workspace, "LocalExecutor", fake_executor(events, stops))
+    monkeypatch.setattr(procs, "subreap", lambda: False)
+    monkeypatch.setattr(procs, "stop_orphans", lambda *a: events.append("orphans"))
+    with pytest.raises(KeyboardInterrupt), session_workspace.Workspace(str(tmp_path)) as workspace:
+        workspace.executor  # noqa: B018 -- starts the executor
+        raise KeyboardInterrupt
+    assert stops == [True]

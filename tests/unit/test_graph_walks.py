@@ -37,6 +37,21 @@ def built(specs, requested):
     return graph, table, by_name
 
 
+def built_with_expander(specs, requested):
+    table = {s.id: s for s in specs}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id(r) for r in requested])
+    by_name = {table[run.task].name: run_id for run_id, run in graph.runs.items()}
+    return expander, graph, table, by_name
+
+
+def fan_out_specs():
+    props = spec("props", kind=ir.Kind.SOURCE)
+    prove = spec("prove", [value("prop")])
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
+    return [props, prove, spec("deferred", [needs("r")], [link], kind=ir.Kind.SOURCE)]
+
+
 def chain_specs():
     return [
         spec("broken", [value("x", 1)]),
@@ -50,6 +65,16 @@ def test_consumers_lists_the_runs_that_use_each_result_and_follows_the_graph_as_
     graph, _, ids = built(chain_specs(), ["final"])
     assert graph.consumers() == {ids["broken"]: [ids["middle"]], ids["middle"]: [ids["final"]]}
     assert graph.consumers() is graph.consumers()
+
+
+def test_the_consumers_follow_the_runs_a_fan_out_adds_to_the_graph():
+    expander, graph, _, ids = built_with_expander(fan_out_specs(), ["deferred"])
+    assert graph.consumers() == {}
+    [node] = graph.deferred.values()
+    delta = expander.deferred(graph, node.id, {"prop": [encode("p1"), encode("p2")]})
+    added = [r.id for r in delta.runs]
+    assert len(added) == 2
+    assert graph.consumers() == {run_id: [ids["deferred"]] for run_id in added}
 
 
 def test_a_chain_runs_from_each_requested_run_that_needs_a_run_down_to_it():
@@ -72,11 +97,55 @@ def test_a_closure_holds_a_run_and_everything_it_waits_for_nearest_first_each_on
     assert graph.closure(ids["broken"]) == [ids["broken"]]
 
 
+def test_a_run_that_two_runs_wait_for_is_in_a_closure_once():
+    specs = [
+        spec("base"),
+        spec("a", [needs("p")], [Link("p", ir.task_id("base"))]),
+        spec("b", [needs("p")], [Link("p", ir.task_id("base"))]),
+        spec("top", [needs("a"), needs("b")], [Link("a", ir.task_id("a")), Link("b", ir.task_id("b"))]),
+    ]
+    graph, _, ids = built(specs, ["top"])
+    assert graph.closure(ids["top"]) == [ids["top"], ids["a"], ids["b"], ids["base"]]
+
+
+def test_a_chain_to_a_run_is_the_shortest_one():
+    specs = [
+        spec("broken"),
+        spec("short", [needs("p")], [Link("p", ir.task_id("broken"))]),
+        spec("long1", [needs("p")], [Link("p", ir.task_id("broken"))]),
+        spec("long2", [needs("p")], [Link("p", ir.task_id("long1"))]),
+        spec(
+            "final",
+            [needs("a"), needs("b")],
+            [Link("a", ir.task_id("short")), Link("b", ir.task_id("long2"))],
+        ),
+    ]
+    graph, _, ids = built(specs, ["final"])
+    assert graph.chains(ids["broken"]) == [[ids["final"], ids["short"], ids["broken"]]]
+
+
 def test_the_linked_parameters_of_a_run_are_the_ones_a_link_fixes_or_sweeps():
     graph, table, ids = built(chain_specs(), ["final"])
     assert graph.linked(ids["broken"], table) == {"x"}
     assert graph.linked(ids["middle"], table) == set()
     assert graph.linked(ids["final"], table) == set()
+
+
+def test_a_parameter_a_link_sweeps_is_linked_as_well_as_one_it_fixes():
+    specs = [
+        spec("gen", [value("x"), value("y")]),
+        spec(
+            "top",
+            [needs("g")],
+            [Link("g", ir.task_id("gen"), fixed=(("y", encode(1)),), each=(Each("x", ir.EachKind.LIST, (encode(1), encode(2))),))],
+        ),
+    ]  # fmt: skip
+    graph, table, ids = built(specs, ["top"])
+    producers = [r for r, run in graph.runs.items() if table[run.task].name == "gen"]
+    assert len(producers) == 2
+    for producer in producers:
+        assert graph.linked(producer, table) == {"x", "y"}
+    assert graph.linked(ids["top"], table) == set()
 
 
 def test_the_sources_a_run_needs_are_known_only_when_it_and_all_it_waits_for_are_sources():
@@ -92,16 +161,13 @@ def test_the_sources_a_run_needs_are_known_only_when_it_and_all_it_waits_for_are
 
 
 def test_a_run_that_waits_for_a_fan_out_that_isnt_expanded_has_no_known_sources():
-    specs = [
-        spec("props", kind=ir.Kind.SOURCE),
-        spec("prove", [value("prop")]),
-        spec(
-            "deferred", [needs("r")], [Link("r", ir.task_id("prove"), each=(Each("prop", ir.EachKind.TASK, target=ir.task_id("props")),))],
-            kind=ir.Kind.SOURCE,
-        ),
-    ]  # fmt: skip
-    graph, table, ids = built(specs, ["deferred"])
+    graph, table, ids = built(fan_out_specs(), ["deferred"])
     assert graph.sources_of(ids["deferred"], table) is None
+
+
+def test_the_pending_run_of_a_fan_out_that_isnt_expanded_is_the_run_it_awaits():
+    graph, _, ids = built(fan_out_specs(), ["deferred"])
+    assert graph.pending_run([ids["deferred"]]) == ids["props"]
 
 
 def test_the_pending_run_of_a_task_is_a_producer_its_runs_wait_for():

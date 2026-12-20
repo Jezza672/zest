@@ -68,6 +68,7 @@ class Graph:
     __slots__ = ("_consumers", "_indexed", "deferred", "edges", "given", "order", "raw", "requested", "runs")
 
     def __init__(self) -> None:
+        """Start with no runs."""
         self.runs: dict[RunId, Run] = {}
         self.order: list[RunId] = []
         self.requested: list[RunId] = []

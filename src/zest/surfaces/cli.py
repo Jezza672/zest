@@ -83,15 +83,15 @@ def _run(argv: list[str]) -> int:
     from zest.session import loading, ports
 
     project = loading.locate_project(args, os.getcwd())
-    if ports.will_execute(args):
-        # Running tasks needs the executor and the state layer, which the fast path keeps out (J43, J45).
-        from zest.session.invocation import Invocation
-
-        return Invocation(args, console, project).run()
-    if args.flag("plan"):
+    will_execute = ports.will_execute(args)
+    if will_execute or args.flag("plan"):
+        # Running or planning tasks needs the executor and the state layer, which the fast path keeps out (J43, J45):
+        # `Invocation` imports them.
         from zest.session.invocation import Invocation
 
         inv = Invocation(args, console, project)
+        if will_execute:
+            return inv.run()
         rows = inv.plan()
         if rows is not None:
             console.text(reports.plan(rows))
