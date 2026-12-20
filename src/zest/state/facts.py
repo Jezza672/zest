@@ -1,4 +1,4 @@
-"""The facts interface (wiki Architecture §9): what the state holds about a run, as plain data.
+"""Reads what the state holds about a run, as the facts the decision function takes (wiki Architecture §9).
 
 The decision function takes these facts and doesn't see the state itself. A lookup reads an entry's header and
 a location's manifest; it opens nothing else.

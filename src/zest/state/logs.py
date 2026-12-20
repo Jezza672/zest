@@ -1,4 +1,4 @@
-"""The log record format, writing, and the stored form of finished logs (R11, wiki Architecture §6).
+"""The log record format, writing, and the stored form of finished logs (wiki Architecture §6).
 
 A log is a sequence of framed records, so output that isn't for display (`sh(quiet=True)`) and warnings
 can be told apart from the rest. A record is a 13-byte header (kind, time, length) and the data. A live log
@@ -10,6 +10,7 @@ import os
 import struct
 import threading
 import time
+from compression import zstd
 from enum import Enum
 from typing import NamedTuple
 
@@ -46,7 +47,7 @@ class LogRecord(NamedTuple):
 class LogWriter:
     """Appends records to a log file. A record is written under a lock, so records don't interleave."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str) -> None:
         self.path = path
         self._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         self._lock = threading.Lock()
@@ -101,8 +102,6 @@ def store(layout: Layout, live_path: str, log_id: str) -> bool:
     An empty log is stored too, because a run that printed nothing has a log. Returns False, and stores
     nothing, when the live log is missing.
     """
-    from compression import zstd
-
     try:
         with open(live_path, "rb") as f:
             data = f.read()
@@ -115,8 +114,6 @@ def store(layout: Layout, live_path: str, log_id: str) -> bool:
 
 def read_stored(layout: Layout, log_id: str) -> list[LogRecord] | None:
     """The records of the finished log `log_id`, or None when it isn't stored."""
-    from compression import zstd
-
     try:
         with open(stored_path(layout, log_id), "rb") as f:
             data = zstd.decompress(f.read())

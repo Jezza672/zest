@@ -3,7 +3,10 @@ no subreaper, so a task's processes that detach from the worker's group can outl
 Files are cloned with `clonefile` and copied where the filesystem can't clone. Reading the boot time and opening
 pseudo-terminals raise PlatformError."""
 
+import ctypes
 import os
+import plistlib
+import shutil
 import subprocess
 
 from zest.platform import unsupported
@@ -80,9 +83,6 @@ def clone_file(src: str, dst: str) -> None:
     Raises:
         FileExistsError: `dst` exists.
     """
-    import ctypes
-    import shutil
-
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
@@ -99,9 +99,6 @@ def open_pty() -> tuple[int, int]:
 
 def exclude_from_backup(path: str) -> None:
     """Exclude `path` from Time Machine by setting the same attribute `tmutil addexclusion` sets."""
-    import ctypes
-    import plistlib
-
     try:
         value = plistlib.dumps("com.apple.backupd", fmt=plistlib.FMT_BINARY)
         libc = ctypes.CDLL(None, use_errno=True)

@@ -8,7 +8,7 @@ from zest.state import logs
 class Follower:
     """Reads the records appended to a log since the last call."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str) -> None:
         self.path = path
         self._offset = 0
         self._pending = b""

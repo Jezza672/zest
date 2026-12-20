@@ -1,20 +1,29 @@
-"""The one writer: a run's output, warnings, and failures (wiki Architecture §7, Output and cancellation)."""
+"""Writes everything the user sees on the terminal: a run's output, warnings and failures.
+
+See wiki Architecture §7, Output and cancellation."""
 
 import sys
+import time
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, TextIO
+
+if TYPE_CHECKING:
+    # The state and exec layers are imported inside the functions that need them (J45).
+    from zest.exec.protocol import ErrorInfo
+    from zest.state.logs import LogRecord
 
 
 class Console:
     """Writes to the terminal. Only the invoker has one."""
 
-    def __init__(self, out=None, err=None):
+    def __init__(self, out: TextIO | None = None, err: TextIO | None = None) -> None:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
 
-    def record(self, record) -> None:
+    def record(self, record: LogRecord) -> None:
         """Show one log record of a named task. Output marked quiet isn't shown."""
-        from zest.state import (
-            logs,  # loaded only when a task runs: the fast path doesn't import state
-        )
+        # Kept off the fast path (J45): zest.state.
+        from zest.state import logs
 
         if record.quiet:
             return
@@ -25,8 +34,9 @@ class Console:
         elif record.kind == logs.LogKind.STDERR:
             self._write(self.err, record.data)
 
-    def show_log(self, records) -> None:
+    def show_log(self, records: Iterable[LogRecord]) -> None:
         """Show a stored log in full: output marked quiet is included."""
+        # Kept off the fast path (J45): zest.state.
         from zest.state import logs
 
         for record in records:
@@ -37,7 +47,7 @@ class Console:
             else:
                 self._write(self.err, record.data)
 
-    def _write(self, stream, data: bytes) -> None:
+    def _write(self, stream: TextIO, data: bytes) -> None:
         buffer = getattr(stream, "buffer", None)
         if buffer is not None:
             stream.flush()
@@ -68,7 +78,7 @@ class Console:
             return text.replace("\u2192", "->")
         return text
 
-    def failure(self, name: str, error, rerun: str) -> None:
+    def failure(self, name: str, error: ErrorInfo, rerun: str) -> None:
         """A task failed: its traceback, or only its message for `TaskFailed`, then the rerun command."""
         self.out.flush()
         name = self._arrows(name)
@@ -110,8 +120,6 @@ def _duration(seconds: float) -> str:
 
 def _ago(started: float) -> str:
     """When a run started, as `5 seconds ago`, `5 minutes ago`, `2 hours ago` or `3 days ago`."""
-    import time
-
     seconds = max(0, round(time.time() - started))
     for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
         if seconds >= size or size == 1:

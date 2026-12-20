@@ -3,6 +3,7 @@
 import os
 import time
 
+from zest.platform import adapter
 from zest.state import atomic, fsprobe
 from zest.state.errors import StateError
 
@@ -18,7 +19,7 @@ class Layout:
 
     __slots__ = ("root", "zest")
 
-    def __init__(self, root: str):
+    def __init__(self, root: str) -> None:
         self.root = root
         self.zest = os.path.join(root, ".zest")
 
@@ -73,8 +74,6 @@ def create_root(root: str) -> Layout:
     except OSError as e:
         raise _cannot("create", layout.zest, e) from e
     if created:
-        from zest.platform import adapter
-
         adapter.exclude_from_backup(layout.zest)
     return layout
 

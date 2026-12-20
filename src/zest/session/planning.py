@@ -13,12 +13,14 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from zest.core import ir, keys
 from zest.core.encoding import NotEncodable, paths_in
-from zest.core.expand import Graph
+from zest.core.expand import Graph, Run
+from zest.frontend import codedigest
 from zest.state import entries, facts, hashing, manifests
 from zest.state.fileindex import FileIndex
 
 if TYPE_CHECKING:
-    from zest.frontend.codedigest import CodeInfo
+    # Invocation imports this module, so the import is for annotations only.
+    from zest.exec.protocol import ResultEnvelope
     from zest.session.invocation import Invocation
 
 
@@ -60,7 +62,7 @@ class Prepared(NamedTuple):
     skip: tuple[str, ...]
 
 
-def check_encodable(spec: ir.TaskSpec, run) -> None:
+def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
     """Refuse a run whose keyed value has no canonical encoding, because nothing would stand for it in the key.
 
     Raises:
@@ -83,35 +85,33 @@ def _inside(path: str, directory: str) -> bool:
 class Planner:
     """Computes keys for the runs of one graph and looks up what the state holds for them."""
 
-    def __init__(self, inv: Invocation, graph: Graph, index: FileIndex):
+    def __init__(self, inv: Invocation, graph: Graph, index: FileIndex) -> None:
         self.inv = inv
         self.graph = graph
         self.index = index
-        self._code: dict[str, CodeInfo] = {}
+        self._code: dict[str, codedigest.CodeInfo] = {}
         self._content: dict[tuple, Content] = {}
         self._writes: dict[str, list[ir.Write]] = {}
 
     # inputs ----------------------------------------------------------------------------------------------
 
-    def writes(self, rid: str) -> list[ir.Write]:
+    def writes(self, run_id: str) -> list[ir.Write]:
         """The places a run writes: its output directory and `@creates` paths, as absolute paths."""
-        if rid not in self._writes:
-            found = self.inv.run_paths(self.graph, [rid], False)
-            self._writes[rid] = list(found[0].writes) if found else []
-        return self._writes[rid]
+        if run_id not in self._writes:
+            found = self.inv.run_paths(self.graph, [run_id], False)
+            self._writes[run_id] = list(found[0].writes) if found else []
+        return self._writes[run_id]
 
-    def forget(self, rid: str) -> None:
+    def forget(self, run_id: str) -> None:
         """Drop the memoised content of every path that a finished run wrote, or that holds what it wrote."""
-        written = [w.path for w in self.writes(rid)]
+        written = [w.path for w in self.writes(run_id)]
         if not written:
             return
         for key in [k for k in self._content if any(_inside(w, k[0]) or _inside(k[0], w) for w in written)]:
             del self._content[key]
 
-    def code_info(self, spec: ir.TaskSpec) -> CodeInfo:
+    def code_info(self, spec: ir.TaskSpec) -> codedigest.CodeInfo:
         """The code digest of a task, and the f-strings its code passes to `sh`."""
-        from zest.frontend import codedigest
-
         key = spec.table_key
         if key not in self._code:
             inv = self.inv
@@ -161,13 +161,13 @@ class Planner:
 
     # keys ------------------------------------------------------------------------------------------------
 
-    def prepare(self, rid: str, results: dict) -> Prepared:
+    def prepare(self, run_id: str, results: Mapping[str, ResultEnvelope]) -> Prepared:
         """The component map and key of a run whose dependencies have finished, with the listings behind its
         content components and what the job checks after the run."""
         inv = self.inv
         assert inv.layout is not None and inv.callbacks is not None
         graph = self.graph
-        run = graph.runs[rid]
+        run = graph.runs[run_id]
         spec = inv.all_specs()[run.task]
         check_encodable(spec, run)
         comps: dict[str, bytes] = {
@@ -184,7 +184,7 @@ class Planner:
         if spec.outputs.local:
             # An entry holds no content for these files, so another policy needs another entry.
             comps["local"] = hashing.frame(*(str(x).encode() for x in sorted(spec.outputs.local)))
-        writes = self.writes(rid)
+        writes = self.writes(run_id)
         for w in writes:
             if w.kind == ir.WriteKind.OUT:
                 comps["location:out"] = w.path.encode()
@@ -199,7 +199,7 @@ class Planner:
                 if found:
                     groups.setdefault(name, []).extend(found)
         watch_locations = []
-        for index, edge in enumerate(graph.edges.get(rid, ())):
+        for index, edge in enumerate(graph.edges.get(run_id, ())):
             label = edge.param if edge.param is not None else f"#{index}"
             parts = []
             for i, producer in enumerate(edge.producers):
@@ -251,10 +251,22 @@ class Planner:
         phase: Phase = Phase.EXECUTE,
         read: Mapping[str, manifests.Manifest | None] | None = None,
     ) -> tuple[entries.Header | None, tuple[str, ...]]:
-        """The entry header for `key`, when there is one for this task and these values, and the state of each
-        output location against it: by its manifest alone when `phase` is `Phase.PLAN`, and by every file's
-        stat when it is `Phase.EXECUTE`. A location in `read` isn't read again: the mapping holds its manifest,
-        None when it has none."""
+        """Looks up the cache entry for a run and checks its output locations against it.
+
+        Args:
+            spec: The task.
+            key: The run's cache key.
+            locations: The run's output locations.
+            keyed: The run's keyed parameter values.
+            phase: `Phase.PLAN` checks a location by its manifest alone; `Phase.EXECUTE` checks every
+                file's stat.
+            read: Manifests already read, by location, with None for a location that has none. These aren't
+                read again.
+
+        Returns:
+            The entry header, or None when there is no entry for this task and these values, and the state of
+            each output location against the entry (empty when there is no entry).
+        """
         layout = self.inv.layout
         assert layout is not None
         header = facts.lookup(layout, spec.id, spec.full_path, key.hex(), keyed)

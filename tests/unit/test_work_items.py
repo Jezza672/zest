@@ -52,7 +52,7 @@ def zest(project, *args, cwd=None):
 
 
 def invocation():
-    return Invocation(None, None)
+    return Invocation(None, None)  # ty: ignore[invalid-argument-type]
 
 
 def test_runs_sharing_a_value_get_the_same_pickled_bytes_pickled_once(project, monkeypatch):

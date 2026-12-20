@@ -23,7 +23,7 @@ class Reader(IntEnum):
 
 
 class RunPaths(NamedTuple):
-    """What a run writes and reads, as plain data."""
+    """What a run writes and reads, for checking it against other runs."""
 
     run: RunId
     label: str
@@ -92,7 +92,7 @@ class AccessSet:
     added while the graph grows: a run added later is checked against everything already in the set.
     """
 
-    def __init__(self, graph: Graph):
+    def __init__(self, graph: Graph) -> None:
         self.graph = graph
         self._writes: PathTrie[tuple[RunPaths, Write]] = PathTrie()
         self._reads: PathTrie[RunPaths] = PathTrie()
@@ -102,8 +102,8 @@ class AccessSet:
     def forget(self, runs: Iterable[RunId]) -> None:
         """Take everything the runs `runs` added out of the set, as when the runs aren't going to be scheduled."""
         self._seen.clear()
-        for rid in runs:
-            for trie, path, owner in self._held.pop(rid, ()):
+        for run_id in runs:
+            for trie, path, owner in self._held.pop(run_id, ()):
                 trie.remove(path, owner)
 
     def add_writes(self, run: RunPaths) -> list[CheckError]:

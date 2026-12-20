@@ -16,7 +16,7 @@ _ERR_TAIL = 4000  # bytes of a dead worker's stderr that go into the failure mes
 
 
 class _Worker:
-    def __init__(self, proc: subprocess.Popen, err_path: str):
+    def __init__(self, proc: subprocess.Popen, err_path: str) -> None:
         assert proc.stdin is not None and proc.stdout is not None
         self.proc = proc
         self.stdin = proc.stdin
@@ -29,7 +29,7 @@ class _Worker:
 class LocalExecutor:
     name = "local"
 
-    def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None):
+    def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None) -> None:
         self.layout = layout
         self.invocation = invocation
         self.root = root
@@ -49,7 +49,8 @@ class LocalExecutor:
         os.makedirs(run_dir, exist_ok=True)
         self._spawned += 1
         err_path = os.path.join(run_dir, f"worker-{self._spawned}.err")
-        # The worker gets pipes of its own and a file for stderr, not the invoker's stdout or stderr (R15).
+        # The worker's stdin and stdout carry the protocol, and its stderr goes to a file whose tail is shown if it
+        # dies. Only the invoker's console writes to the terminal.
         with open(err_path, "wb") as err:
             proc = procs.popen_in_group(
                 [self.python, "-m", "zest._worker", self.root],

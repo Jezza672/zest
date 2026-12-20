@@ -7,6 +7,7 @@ platform, and patterns use `/` only. Zest reads the directories itself, so what 
 the platform's own matching rules.
 """
 
+import difflib
 import functools
 import os
 import re
@@ -186,7 +187,7 @@ def _split(path: str) -> list[str]:
 class _Skips:
     """The directories `**` doesn't enter and the files left out, for one evaluation or one `covers` question."""
 
-    def __init__(self, base: str, locations: Sequence[str], exclude: Sequence[str | os.PathLike[str]]):
+    def __init__(self, base: str, locations: Sequence[str], exclude: Sequence[str | os.PathLike[str]]) -> None:
         self.locations = [_split(p) for p in locations]
         self.files: list[tuple[list[str], bool]] = []  # patterns that match a file: components, is a glob
         self.below: list[list[str]] = []  # the directories whose contents an exclude leaves out
@@ -295,8 +296,6 @@ def _literal(pattern: str | os.PathLike[str], base: str, listed: dict[str, list[
 
 
 def _missing(pattern: object, text: str, directory: str, part: str, names: list[str]) -> str:
-    import difflib
-
     message = f"`{text}` doesn't exist: no `{part}` in {directory}"
     close = difflib.get_close_matches(part, names, n=1, cutoff=0.6)
     if close:

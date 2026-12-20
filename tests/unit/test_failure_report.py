@@ -47,12 +47,12 @@ def report(specs, requested, failed, raw=None):
     table = {s.id: s for s in specs}
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
     console = FakeConsole()
-    inv = Invocation(argmod.parse(requested), console)
+    inv = Invocation(argmod.parse(requested), console)  # ty: ignore[invalid-argument-type]
     inv.zestfile = "/z/Zestfile.py"
     inv._specs = {"/z/Zestfile.py": {s.name: s for s in specs}}
     hooks = _Hooks(inv, graph, {ir.task_id(r): r for r in requested})
-    rid = next(r for r, run in graph.runs.items() if table[run.task].name == failed)
-    hooks.failed(rid, ErrorInfo("TaskFailed", "why", "", True))
+    run_id = next(r for r, run in graph.runs.items() if table[run.task].name == failed)
+    hooks.failed(run_id, ErrorInfo("TaskFailed", "why", "", True))
     return console.lines, inv
 
 

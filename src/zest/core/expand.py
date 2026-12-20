@@ -8,6 +8,7 @@ A fan-out whose values come from a task's result is a deferred node. It expands 
 have finished, through `Expander.deferred`.
 """
 
+import difflib
 import hashlib
 import itertools
 from collections.abc import Mapping, Sequence
@@ -15,7 +16,7 @@ from typing import NamedTuple, Protocol
 
 from zest.core import ir
 from zest.core.encoding import Encoded
-from zest.core.errors import Error, UsageError
+from zest.core.errors import CallbackError, UsageError
 from zest.core.ir import EachKind, Role, RunId, TaskId
 from zest.core.locations import location_hash
 
@@ -90,7 +91,7 @@ class Awaiting(Exception):
     the result of a source. `producer` is that run, which is in `Expander.graph` with what it waits for. Once
     its values are given to `Expander.supply`, the same expansion can be asked for again."""
 
-    def __init__(self, producer: RunId, task: str, param: str):
+    def __init__(self, producer: RunId, task: str, param: str) -> None:
         super().__init__(f"{task} sweeps {param} over the result of run {producer}")
         self.producer = producer
         self.task = task
@@ -101,11 +102,11 @@ class Awaiting(Exception):
 class Callbacks(Protocol):
     """The way out of `expand`. Arguments are ids and encodings, so a compiled core could call it."""
 
-    def convert(self, task: TaskId, name: str, raw: str) -> Encoded | Error:
+    def convert(self, task: TaskId, name: str, raw: str) -> Encoded | CallbackError:
         """The value of the parameter `name` of `task` from its command-line text."""
         ...
 
-    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | Error:
+    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | CallbackError:
         """The values of an `each` function given the parameters it asks for."""
         ...
 
@@ -159,7 +160,7 @@ class Expander:
         specs: Mapping[TaskId, ir.TaskSpec],
         raw: Mapping[str, str],
         ask: Callbacks,
-    ):
+    ) -> None:
         self.specs = specs
         self.raw = raw
         self.ask = ask
@@ -202,9 +203,9 @@ class Expander:
             except Awaiting as waiting:
                 waiting.requested = tid
                 raise
-            for _, rid in instance.points:
-                if rid not in graph.requested:
-                    graph.requested.append(rid)
+            for _, run_id in instance.points:
+                if run_id not in graph.requested:
+                    graph.requested.append(run_id)
         return graph
 
     def deferred(self, graph: Graph, node: DeferredId, values: Mapping[str, Sequence[Encoded]]) -> GraphDelta:
@@ -278,8 +279,6 @@ class Expander:
         return fixed
 
     def _check_names(self, requested: Sequence[TaskId]) -> None:
-        import difflib
-
         reachable = self._reachable(requested)
         linked = self._linked(reachable, requested)
         for given in self.raw:
@@ -317,7 +316,7 @@ class Expander:
         key = (tid, name, text)
         if key not in self._converted:
             got = self.ask.convert(tid, name, text)
-            if isinstance(got, Error):
+            if isinstance(got, CallbackError):
                 raise UsageError(got.message)
             self._converted[key] = got
         return self._converted[key]
@@ -328,7 +327,7 @@ class Expander:
         assignment = tuple((a, vals[a]) for a in each.args if a in vals)
         assert each.callback is not None, "an `each` over a function names it"
         got = self.ask.each(each.callback, assignment)
-        if isinstance(got, Error):
+        if isinstance(got, CallbackError):
             raise UsageError(got.message)
         return list(got)
 
@@ -427,30 +426,30 @@ class Expander:
         for n, e, _ in sorted(entries, key=lambda x: (x[0], x[1].tag, x[1].data)):
             for part in (n.encode(), e.tag.encode(), e.data):
                 h.update(b"%d:" % len(part) + part)
-        rid = h.hexdigest()[:16]
+        run_id = h.hexdigest()[:16]
         run = Run(
-            rid,
+            run_id,
             tid,
             tuple((n, e) for n, e, _ in entries),
             tuple((n, e) for n, e, _ in own),
             location_hash((n, e) for n, e, k in entries if k),
             tuple(dict.fromkeys(n for n, _, k in entries if k)),
         )
-        self._memo[memo_key] = rid
-        self._entries[rid] = tuple(entries)
-        graph.runs[rid] = run
-        graph.order.append(rid)
+        self._memo[memo_key] = run_id
+        self._entries[run_id] = tuple(entries)
+        graph.runs[run_id] = run
+        graph.order.append(run_id)
         placed = []
         for index, (link, res) in enumerate(links):
             if isinstance(res, _Pending):
-                node_id = f"{rid}/{index}"
+                node_id = f"{run_id}/{index}"
                 self._pending[node_id] = res
-                graph.deferred[node_id] = Deferred(node_id, rid, link.param, res.target, res.awaiting)
-                placed.append(Edge(rid, link.param, (), (), (), node_id))
+                graph.deferred[node_id] = Deferred(node_id, run_id, link.param, res.target, res.awaiting)
+                placed.append(Edge(run_id, link.param, (), (), (), node_id))
             else:
-                placed.append(Edge(rid, link.param, res.producers, res.swept, res.points, None))
-        graph.edges[rid] = placed
-        return rid
+                placed.append(Edge(run_id, link.param, res.producers, res.swept, res.points, None))
+        graph.edges[run_id] = placed
+        return run_id
 
     def _producer(self, each: ir.Each, flow: Mapping[str, Encoded]) -> RunId:
         assert each.target is not None, "an `each` over a task names it"
@@ -460,7 +459,9 @@ class Expander:
             raise UsageError(f"`each` can't take its values from `{name}`, because it runs more than once")
         return inst.points[0][1]
 
-    def _plan_link(self, spec: ir.TaskSpec, link: ir.Link, vals: Mapping[str, Encoded]):
+    def _plan_link(
+        self, spec: ir.TaskSpec, link: ir.Link, vals: Mapping[str, Encoded]
+    ) -> tuple[TaskId, tuple[ir.Each, ...], dict[str, Encoded], dict[str, list[Encoded]], bool]:
         target = link.target
         if link.choose is not None:
             label = vals[link.choose.param].text
@@ -474,7 +475,15 @@ class Expander:
         waiting = any(e.kind == EachKind.TASK for e in link.each)
         return target, link.each, fixed, known, waiting
 
-    def _expand_link(self, param, target, flow, fixed, each_args, lists) -> _Resolved:
+    def _expand_link(
+        self,
+        param: str | None,
+        target: TaskId,
+        flow: Mapping[str, Encoded],
+        fixed: dict[str, Encoded],
+        each_args: tuple[ir.Each, ...],
+        lists: list[list[Encoded]],
+    ) -> _Resolved:
         producers: list[RunId] = []
         points: list[tuple[Encoded, ...]] = []
         inner: tuple[str, ...] = ()
@@ -485,8 +494,8 @@ class Expander:
             }
             inst = self._instantiate(target, flow, f2)
             inner = inst.swept
-            for sweep_values, rid in inst.points:
-                producers.append(rid)
+            for sweep_values, run_id in inst.points:
+                producers.append(run_id)
                 points.append((*combo, *sweep_values))
         swept = (*(e.param for e in each_args), *inner)
         return _Resolved(param, tuple(producers), swept, tuple(points), fixed)

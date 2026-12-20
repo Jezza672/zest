@@ -1,10 +1,13 @@
 """The Windows adapter: every operation raises PlatformError."""
 
+from collections.abc import Callable
+from typing import Never
+
 from zest.platform import unsupported
 
 
-def _stub(operation: str):
-    def fail(*args, **kwargs):
+def _stub(operation: str) -> Callable[..., Never]:
+    def fail(*args: object, **kwargs: object) -> Never:
         raise unsupported("Windows", operation)
 
     fail.__name__ = operation.replace(" ", "_")

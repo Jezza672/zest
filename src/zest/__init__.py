@@ -3,6 +3,8 @@
 Only inert declaration objects load with it; `sh` and the runtime load on first use.
 """
 
+import importlib
+
 from zest._version import __version__
 from zest.frontend.declarations import (
     Interactive,
@@ -45,10 +47,9 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> object:
     if name == "sh":
-        import importlib
-
+        # Loaded on first use: zest.exec.sh imports subprocess and threading, which a Zestfile's top level avoids.
         value = importlib.import_module("zest.exec.sh").sh
         globals()["sh"] = value
         return value

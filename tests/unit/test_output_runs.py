@@ -569,7 +569,7 @@ def test_points_a_check_rejects_leave_no_writes_behind_for_later_fan_outs(projec
 
 
 def _inv(specs):
-    inv = Invocation(argmod.parse([]), None)
+    inv = Invocation(argmod.parse([]), None)  # ty: ignore[invalid-argument-type]
     inv._specs = {"/z": {s.name: s for s in specs}}
     inv._loaded = {"/z": SimpleNamespace(directory="/proj")}  # ty: ignore[invalid-assignment]
     return inv

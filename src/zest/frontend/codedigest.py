@@ -175,6 +175,7 @@ def _distribution_tag(module: str, source: bytes) -> bytes:
     """What identifies the plugin a task comes from: the name and version of the distribution that installed
     its module, or the digest of the module's file when it isn't installed."""
     global _distributions
+    # importlib.metadata takes about 30 ms to import, and only a task that calls a plugin needs it.
     from importlib import metadata
 
     if _distributions is None:
@@ -212,7 +213,7 @@ def _const_bytes(const: object) -> bytes:
 
 def task_code(
     layout: Layout | None,
-    fn,
+    fn: types.FunctionType,
     zestfile: str | None = None,
     zestfile_source: bytes | None = None,
     extra: Sequence[str] = (),

@@ -3,7 +3,18 @@
 `__complete` is dispatched before anything else is imported (J43).
 """
 
+import os
 import sys
+from typing import TYPE_CHECKING
+
+from zest._version import __version__
+from zest.core.errors import UsageError
+
+if TYPE_CHECKING:
+    # Imported only for annotations: the fast path imports these modules inside the functions that need them (J43).
+    from zest.session.invocation import Invocation
+    from zest.surfaces.args import Args
+    from zest.surfaces.console import Console
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
@@ -21,6 +32,7 @@ _LATER = (
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["__complete"]:
+        # `__complete` is answered before anything else of the CLI is imported (J43).
         from zest.surfaces import completion
 
         return completion.run(argv[1:])
@@ -31,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         code = getattr(e, "exit_code", None)
         if code is None:
             raise
+        # Imported here so that `__complete` doesn't pay for the console (J43).
         from zest.surfaces.console import Console
 
         Console().error(str(e))
@@ -40,10 +53,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(argv: list[str]) -> int:
-    import os
-
-    from zest._version import __version__
-    from zest.core.errors import UsageError
+    # Imported here so that `__complete` doesn't pay for them (J43).
     from zest.surfaces import args as argmod
     from zest.surfaces import reports
     from zest.surfaces.console import Console
@@ -56,7 +66,7 @@ def _run(argv: list[str]) -> int:
     for key in _LATER:
         if args.flag(key):
             flag = next(name for name, (k, _) in argmod.FLAGS.items() if k == key and name.startswith("--"))
-            raise UsageError(f"`{flag}` isn't implemented yet")
+            raise UsageError(f"`{flag}` isn't supported")
     directory = args.flag("directory")
     if directory:
         try:
@@ -67,6 +77,7 @@ def _run(argv: list[str]) -> int:
         console.text(reports.usage())
         return 0
 
+    # Imported here so that `--version` and `--help` don't import the session and the Zestfile frontend (J43).
     from zest.session.invocation import Invocation
 
     inv = Invocation(args, console)
@@ -77,16 +88,17 @@ def _run(argv: list[str]) -> int:
             inv.start()
         inv.load()
         if not goes_on:
-            return _answer(inv, args, console, reports)
+            return _answer(inv, args, console)
         return inv.execute()
     finally:
         inv.finish()
 
 
-def _answer(inv, args, console, reports) -> int:
+def _answer(inv: Invocation, args: Args, console: Console) -> int:
     """The fast-path commands: the task list, `--help` for named tasks and `--where`."""
-    from zest.core.errors import UsageError
+    # Imported here for the same reason as in `_run`: only the commands that reach this point need them (J43).
     from zest.session import fastpath
+    from zest.surfaces import reports
 
     if args.flag("plan"):
         rows = inv.plan()
@@ -103,8 +115,8 @@ def _answer(inv, args, console, reports) -> int:
         raise UsageError("`--where` needs a task: `zest <task> --where`")
     if args.flag("where"):
         _, graph, _ = inv.expand_graph("sweeps")
-        for rid in graph.requested:
-            console.text(inv.run_location(graph, rid) + "\n")
+        for run_id in graph.requested:
+            console.text(inv.run_location(graph, run_id) + "\n")
         return 0
     if args.flag("help"):
         plan = inv.expand([spec for _, spec in inv.wanted()])

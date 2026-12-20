@@ -1,10 +1,11 @@
 """Reading a function's parameters and turning command-line text into typed values (wiki Architecture §3).
 
 Nothing here imports `inspect`, `dataclasses` or `annotationlib` unless a name in an annotation isn't
-defined yet (R18): parameters come from the code object, `__defaults__` and `__kwdefaults__`, and types
-from `__annotations__`.
+defined yet, because those imports are too slow for the fast path (wiki Architecture §8, Fast paths).
+Parameters come from the code object, `__defaults__` and `__kwdefaults__`, and types from `__annotations__`.
 """
 
+import annotationlib
 import difflib
 import enum
 import os
@@ -37,7 +38,7 @@ class ConvertError(ValueError):
     """A command-line text can't be read as the parameter's type. `choices` lists the valid spellings, when
     the type has a fixed set of them, so the caller can suggest the closest."""
 
-    def __init__(self, message: str, choices: list[str] | None = None):
+    def __init__(self, message: str, choices: list[str] | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.choices = choices
@@ -57,10 +58,10 @@ class Converter:
 
     __slots__ = ("ref",)
 
-    def __init__(self, ref: str):
+    def __init__(self, ref: str) -> None:
         self.ref = ref
 
-    def convert(self, text: str, base: str) -> Any:
+    def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
         """The typed value of `text`. Relative paths are taken against `base`. Raises `ConvertError`."""
         raise NotImplementedError
 
@@ -77,7 +78,7 @@ class Converter:
 class StrType(Converter):
     __slots__ = ()
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("str")
 
     def convert(self, text: str, base: str) -> str:
@@ -90,7 +91,7 @@ class StrType(Converter):
 class IntType(Converter):
     __slots__ = ()
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("int")
 
     def convert(self, text: str, base: str) -> int:
@@ -104,7 +105,7 @@ class IntType(Converter):
 class FloatType(Converter):
     __slots__ = ()
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("float")
 
     def convert(self, text: str, base: str) -> float:
@@ -126,10 +127,10 @@ class AutoType(Converter):
 
     __slots__ = ()
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("auto")
 
-    def convert(self, text: str, base: str) -> Any:
+    def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
         for member in (IntType(), FloatType()):
             try:
                 return member.convert(text, base)
@@ -144,7 +145,7 @@ class AutoType(Converter):
 class BoolType(Converter):
     __slots__ = ()
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("bool")
 
     def convert(self, text: str, base: str) -> bool:
@@ -159,7 +160,7 @@ class BoolType(Converter):
 class PathType(Converter):
     __slots__ = ()
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("path")
 
     def convert(self, text: str, base: str) -> Path:
@@ -173,14 +174,14 @@ class LiteralType(Converter):
 
     __slots__ = ("values",)
 
-    def __init__(self, values: tuple):
+    def __init__(self, values: tuple) -> None:
         super().__init__("Literal[" + ", ".join(repr(v) for v in values) + "]")
         self.values = values
 
     def choices(self) -> list[str]:
         return [str(v) for v in self.values]
 
-    def convert(self, text: str, base: str) -> Any:
+    def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
         for value in self.values:
             if str(value) == text:
                 return value
@@ -195,14 +196,14 @@ class EnumType(Converter):
 
     __slots__ = ("cls",)
 
-    def __init__(self, cls: type[enum.Enum]):
+    def __init__(self, cls: type[enum.Enum]) -> None:
         super().__init__(f"enum:{cls.__module__}.{cls.__qualname__}")
         self.cls = cls
 
     def choices(self) -> list[str]:
         return list(self.cls.__members__)
 
-    def convert(self, text: str, base: str) -> Any:
+    def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
         member = self.cls.__members__.get(text)
         if member is None:
             raise ConvertError(
@@ -220,7 +221,7 @@ class ListType(Converter):
 
     __slots__ = ("item",)
 
-    def __init__(self, item: Converter):
+    def __init__(self, item: Converter) -> None:
         super().__init__(f"list[{item.ref}]")
         self.item = item
 
@@ -238,7 +239,7 @@ class UnionType(Converter):
 
     __slots__ = ("members", "nullable")
 
-    def __init__(self, members: list[Converter], nullable: bool):
+    def __init__(self, members: list[Converter], nullable: bool) -> None:
         names = [m.ref for m in members] + (["None"] if nullable else [])
         super().__init__(" | ".join(names))
         self.members = members
@@ -253,7 +254,7 @@ class UnionType(Converter):
             found.extend(listed)
         return found
 
-    def convert(self, text: str, base: str) -> Any:
+    def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
         if self.nullable and text.lower() == "none":
             return None
         problems = []
@@ -275,11 +276,11 @@ class UnsupportedType(Converter):
 
     __slots__ = ("hint",)
 
-    def __init__(self, hint: object):
+    def __init__(self, hint: object) -> None:
         super().__init__(f"type:{hint_name(hint)}")
         self.hint = hint
 
-    def convert(self, text: str, base: str) -> Any:
+    def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
         raise ConvertError(
             f"the type `{hint_name(self.hint)}` can't be read from the command line. "
             "Define a `@parameter` with this name to convert it"
@@ -308,7 +309,7 @@ _SIMPLE: dict[type, Callable[[], Converter]] = {
 }
 
 
-def evaluate(hint: Any, namespace: dict | None) -> Any:
+def evaluate(hint: Any, namespace: dict | None) -> Any:  # noqa: ANN401 -- a type hint from a Zestfile
     """A string hint evaluated in `namespace`. Any other hint, and a string that can't be evaluated, is
     returned as it is."""
     if not isinstance(hint, str):
@@ -319,7 +320,7 @@ def evaluate(hint: Any, namespace: dict | None) -> Any:
         return hint
 
 
-def converter_for(hint: Any, namespace: dict | None = None) -> Converter:
+def converter_for(hint: Any, namespace: dict | None = None) -> Converter:  # noqa: ANN401 -- a type hint from a Zestfile
     """The converter for a type hint. A string hint is evaluated in `namespace`.
 
     Supported: `str`, `int`, `float`, `bool`, `Path`, `Literal[...]`, an `Enum`, `list[X]`, `X | None`,
@@ -418,8 +419,6 @@ def annotations_of(fn: types.FunctionType) -> dict:
     try:
         return dict(fn.__annotations__)
     except NameError:
-        import annotationlib
-
         return dict(annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF))
 
 
@@ -479,7 +478,7 @@ def classify(fn: types.FunctionType) -> list[Info]:
     return infos
 
 
-def inferred(default: Any) -> Converter:
+def inferred(default: Any) -> Converter:  # noqa: ANN401 -- a value from a Zestfile
     for kind in (bool, int, float, str, Path):
         if isinstance(default, kind):
             return _SIMPLE[kind]()
@@ -488,7 +487,7 @@ def inferred(default: Any) -> Converter:
     return StrType()
 
 
-def call_task(fn: types.FunctionType, values: dict[str, Any], args: tuple = ()) -> Any:
+def call_task(fn: types.FunctionType, values: dict[str, Any], args: tuple = ()) -> Any:  # noqa: ANN401 -- a value from a Zestfile
     """Call `fn` with `values` by parameter name and `args` for its `*args`.
 
     A parameter with no entry in `values` takes its default. When the function has `*args`, every

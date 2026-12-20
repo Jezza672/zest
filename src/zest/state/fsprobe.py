@@ -2,6 +2,8 @@
 
 import errno
 import os
+import shutil
+from types import ModuleType
 
 from zest.state import atomic
 from zest.state.errors import StateError
@@ -36,7 +38,7 @@ def _fail(operation: str, directory: str) -> StateError:
     )
 
 
-def _check(fs, base: str, directory: str, step: list[str]) -> None:
+def _check(fs: ModuleType, base: str, directory: str, step: list[str]) -> None:
     """Run the probe's steps. `step[0]` names the operation in progress, for the error of an OSError."""
     step[0] = "an exclusive create"
     first = os.path.join(base, "a")
@@ -76,7 +78,5 @@ def _check(fs, base: str, directory: str, step: list[str]) -> None:
         raise _fail("a rename onto a non-empty directory", directory)
 
 
-def _clean(fs, base: str) -> None:
-    import shutil
-
+def _clean(fs: ModuleType, base: str) -> None:
     shutil.rmtree(base, ignore_errors=True)

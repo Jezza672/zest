@@ -6,7 +6,7 @@ from zest.core import ir
 from zest.core.check import check
 from zest.core.decide import Action, Decision, Reason, RunFacts, action_for
 from zest.core.encoding import encode
-from zest.core.errors import Error, UsageError
+from zest.core.errors import CallbackError, UsageError
 from zest.core.expand import Expander
 from zest.core.ir import Choose, Each, Link, ParamSlot, TaskSpec
 
@@ -58,7 +58,7 @@ class Ask:
 
     def convert(self, task, name, raw):
         if raw == "bad":
-            return Error(f"can't read `{raw}` for `{name}`")
+            return CallbackError(f"can't read `{raw}` for `{name}`")
         return encode(int(raw) if raw.isdigit() else raw)
 
     def each(self, callback, assignment):

@@ -2,21 +2,25 @@
 
 A work item runs by setting the working directory, capturing output into the log, calling the task, hashing
 what it wrote, checking that what it read stayed the same, storing its entry and reporting the result.
+The methods follow wiki Architecture §7, *Job runtime*, steps 1 to 5.
 """
 
+import io
 import os
 import pickle
 import shutil
 import tempfile
 import time
-from collections.abc import Collection, Sequence
-from typing import NamedTuple
+import traceback
+from collections.abc import Callable, Collection, Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
 
 from zest.core import ir, keys
 from zest.exec import capture
 from zest.exec.protocol import UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, Status, WorkItem
-from zest.frontend import loader, points, walk
-from zest.frontend.declarations import TaskFailed
+from zest.frontend import loader, points, types, values, walk
+from zest.frontend.declarations import TaskDecl, TaskFailed
 from zest.state import entries, hashing, history, logs, manifests, restore
 from zest.state import layout as state_layout
 from zest.state.fileindex import FileIndex
@@ -28,7 +32,7 @@ _Before = tuple[dict[str, manifests.FileStat], manifests.Manifest | None]
 class Runtime:
     """Runs work items one at a time, keeping the Zestfiles it has loaded by their source digest."""
 
-    def __init__(self, root: str):
+    def __init__(self, root: str) -> None:
         self.root = root
         self.layout = state_layout.Layout(root)
         self.index = FileIndex(self.layout)
@@ -41,7 +45,7 @@ class Runtime:
         except OSError:
             pass
 
-    def _locate(self, item: WorkItem):
+    def _locate(self, item: WorkItem) -> tuple[loader.LoadedZestfile, TaskDecl]:
         locator = item.task.locator
         loaded = None
         for snap in item.task.snapshots:
@@ -59,13 +63,13 @@ class Runtime:
             raise LookupError(f"{locator.module} has no task `{locator.name}`")
         return loaded, decl
 
-    def _task_decl(self, item: WorkItem):
+    def _task_decl(self, item: WorkItem) -> TaskDecl:
         return self._locate(item)[1]
 
-    def _task(self, item: WorkItem):
+    def _task(self, item: WorkItem) -> Callable[..., object]:
         return self._task_decl(item).fn
 
-    def _call(self, item: WorkItem, scratch: dict[str, str]):
+    def _call(self, item: WorkItem, scratch: dict[str, str]) -> object:
         """Call the task with the values the invoker converted and the results of its dependencies.
 
         `inputs` maps a parameter to ("one", result) for a single dependency result, or to
@@ -73,10 +77,6 @@ class Runtime:
         keys are the named tuples of `frontend.points`. A result is None when the dependency returned
         nothing that was kept, and is otherwise pickled.
         """
-        from pathlib import Path
-
-        from zest.frontend import types, values
-
         loaded, decl = self._locate(item)
         given = {}
         for name, payload, raw in item.values:
@@ -109,7 +109,7 @@ class Runtime:
         return outs, creates
 
     def _begin(self, item: WorkItem) -> dict[str, _Before]:
-        """Step 1: replace the manifests of the item's output locations with "being written", and empty each
+        """Replace the manifests of the item's output locations with "being written", and empty each
         output directory. What the old manifest doesn't account for goes to `.zest/rescued/`, with a warning.
 
         Returns what each `@creates` location held before the task, by path, and its manifest, to tell what the
@@ -128,7 +128,7 @@ class Runtime:
         return before
 
     def _missing_creates(self, item: WorkItem) -> ErrorInfo | None:
-        """Step 4: the error for the first `@creates` path that doesn't exist after the task, or None."""
+        """The error for the first `@creates` path that doesn't exist after the task, or None."""
         for template, path in item.creates:
             if not os.path.lexists(path):
                 return ErrorInfo(
@@ -143,10 +143,10 @@ class Runtime:
     def _end(
         self, item: WorkItem, before: dict[str, _Before], failed: bool, entry: str | None, outputs: _Outputs | None
     ) -> None:
-        """Step 5: replace the manifests of the item's output locations with ones that list what is there and
+        """Replace the manifests of the item's output locations with ones that list what is there and
         name `entry`, the entry the run stored, if any.
 
-        When the task failed, a `@creates` location lists only what is new or different since step 1, and what
+        When the task failed, a `@creates` location lists only what is new or different since the run started, and what
         the old manifest accounts for, because the task may not have written anything there and the other files
         that were there aren't Zest's."""
         outs, creates = self._locations(item)
@@ -181,7 +181,7 @@ class Runtime:
             )
 
     def _scratch(self, item: WorkItem) -> dict[str, str]:
-        """Step 1: a fresh, empty directory for each `Scratch` parameter, in `scratch-dir` or the temp directory."""
+        """A fresh, empty directory for each `Scratch` parameter, in `scratch-dir` or the temp directory."""
         found: dict[str, str] = {}
         parent = item.scratch_dir
         if parent is not None:
@@ -190,14 +190,12 @@ class Runtime:
             found[name] = tempfile.mkdtemp(prefix="zest-scratch-", dir=parent)
         return found
 
-    def _hash_outputs(self, item: WorkItem, decl) -> _Outputs:
-        """Step 4: the digest of everything the run wrote, and what an entry needs to hold it.
+    def _hash_outputs(self, item: WorkItem, decl: TaskDecl | None) -> _Outputs:
+        """The digest of everything the run wrote, and what an entry needs to hold it.
 
         Each output file is hashed through the file index, and a task with a fingerprint function has it called
         once for each file, which records the fingerprint digest next to the raw one.
         """
-        from pathlib import Path
-
         outs, creates = self._locations(item)
         fingerprint = getattr(decl, "fingerprint", None) if item.fingerprint else None
         h = []
@@ -374,7 +372,17 @@ class Runtime:
             duration=duration,
         )
 
-    def _store(self, item, digest, value, found, outputs, log, started, duration) -> entries.Stored:
+    def _store(
+        self,
+        item: WorkItem,
+        digest: bytes,
+        value: bytes | None,
+        found: list[str],
+        outputs: _Outputs,
+        log: str | None,
+        started: float,
+        duration: float,
+    ) -> entries.Stored:
         new = entries.NewEntry(
             item.task.full_path,
             ir.task_id(item.task.full_path),
@@ -392,8 +400,10 @@ class Runtime:
         )
         return entries.store(self.layout, new, replace=item.replace)
 
-    def _record(self, item: WorkItem, ok: bool, started: float, duration: float, log: str | None, entry: str | None):
-        """Step 5: the run record that history keeps for the run's parameter assignment."""
+    def _record(
+        self, item: WorkItem, ok: bool, started: float, duration: float, log: str | None, entry: str | None
+    ) -> None:
+        """The run record that history keeps for the run's parameter assignment."""
         try:
             history.write(
                 self.layout,
@@ -500,7 +510,7 @@ def _late(item: WorkItem, text: str) -> str:
     return text
 
 
-def _store_log(layout, item: WorkItem) -> str | None:
+def _store_log(layout: state_layout.Layout, item: WorkItem) -> str | None:
     """Keep the finished log of the run, once, under an id that the entry and the history record share."""
     log_id = f"{item.invocation}-{item.run}"
     try:
@@ -513,12 +523,10 @@ def dump_result(result: object, base: str, found: list[str] | None = None) -> by
     """The pickled form of a task's or source's return value. A relative `Path` in it is made absolute and
     normalised against `base`, the directory the code ran in, so that it names the same file wherever it is
     read. A `PurePath` is left as it is. Each `Path` in the value is appended to `found`, as an absolute path."""
-    import io
-    import pathlib
 
     class Pickler(pickle.Pickler):
-        def reducer_override(self, obj):
-            if isinstance(obj, pathlib.Path):
+        def reducer_override(self, obj: Any) -> Any:  # noqa: ANN401 -- the signature of `pickle.Pickler`
+            if isinstance(obj, Path):
                 absolute = os.path.normpath(os.path.join(base, obj))
                 if found is not None:
                     found.append(absolute)
@@ -531,13 +539,11 @@ def dump_result(result: object, base: str, found: list[str] | None = None) -> by
     return buffer.getvalue()
 
 
-def _unpickle(data: bytes | None):
+def _unpickle(data: bytes | None) -> object:
     return None if data is None else pickle.loads(data)
 
 
 def _traceback(error: BaseException) -> str:
-    import traceback
-
     # Zest's own frames (the runtime calling the task, or a task called as a function) aren't the task's
     package = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 

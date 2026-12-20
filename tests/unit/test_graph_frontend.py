@@ -7,7 +7,7 @@ import textwrap
 import pytest
 
 from zest.core import ir
-from zest.core.errors import Error, UsageError
+from zest.core.errors import CallbackError, UsageError
 from zest.core.expand import Expander
 from zest.exec import protocol
 from zest.exec.runtime import Runtime
@@ -136,7 +136,7 @@ def test_a_function_given_to_each_that_raises_is_reported(project):
     )
     cb_id = specs["b"].links[0].each[0].callback
     got = cb.each(cb_id, (("n", cb.values.encode(1)),))
-    assert isinstance(got, Error) and "ZeroDivisionError" in got.message
+    assert isinstance(got, CallbackError) and "ZeroDivisionError" in got.message
 
 
 def test_a_self_sweep_is_a_slot_with_a_sweep_and_no_default(project):
@@ -460,28 +460,31 @@ def test_relative_paths_in_links_are_made_absolute_against_the_zestfile(project)
 @pytest.mark.parametrize("result", [[1, 2], (1, 2), range(1, 3)])
 def test_result_values_reads_an_ordered_collection_of_values(result):
     got = Callbacks().result_values(pickle.dumps(result))
-    assert not isinstance(got, Error)
+    assert not isinstance(got, CallbackError)
     assert [e.text for e in got] == ["1", "2"]
 
 
 @pytest.mark.parametrize("result", [5, None, "abc", b"abc", 2.5, {1, 2}, frozenset({1}), {1: "a"}])
 def test_result_values_rejects_what_isnt_an_ordered_collection(result):
     got = Callbacks().result_values(pickle.dumps(result), "sim", "seeds", "source")
-    assert isinstance(got, Error)
+    assert isinstance(got, CallbackError)
     assert got.message.startswith(f"sim: each(seeds) needs a list, but source seeds returned {type(result).__name__}")
 
 
 def test_result_values_tells_the_author_to_sort_a_set():
     got = Callbacks().result_values(pickle.dumps({1, 2}), "sim", "seeds", "source")
-    assert isinstance(got, Error) and "Sort it first" in got.message
+    assert isinstance(got, CallbackError) and "Sort it first" in got.message
     other = Callbacks().result_values(pickle.dumps("x"), "sim", "seeds", "source")
-    assert isinstance(other, Error) and "Sort" not in other.message
+    assert isinstance(other, CallbackError) and "Sort" not in other.message
 
 
 def test_result_values_reports_unreadable_bytes_and_unencodable_values():
     cb = Callbacks()
     unreadable = cb.result_values(b"not a pickle", "sim", "seeds", "task")
     unencodable = cb.result_values(pickle.dumps([object]), "sim", "seeds", "task")
-    assert isinstance(unreadable, Error) and "can't read the result of task seeds" in unreadable.message
-    assert isinstance(unencodable, Error) and "can't use a value in the result of task seeds" in unencodable.message
-    assert isinstance(cb.result_values(None), Error)
+    assert isinstance(unreadable, CallbackError) and "can't read the result of task seeds" in unreadable.message
+    assert (
+        isinstance(unencodable, CallbackError)
+        and "can't use a value in the result of task seeds" in unencodable.message
+    )
+    assert isinstance(cb.result_values(None), CallbackError)
