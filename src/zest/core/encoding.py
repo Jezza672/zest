@@ -18,7 +18,7 @@ from zest.core.errors import UsageError
 
 
 class Encoded(NamedTuple):
-    """A value as plain data."""
+    """A parameter value in a form that can be hashed and shown."""
 
     tag: str
     """`"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`, `"tuple"`, `"dict"`, `"set"`, `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`."""
