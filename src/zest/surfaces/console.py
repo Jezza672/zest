@@ -18,11 +18,11 @@ class Console:
 
         if record.quiet:
             return
-        if record.kind == logs.WARNING:
+        if record.kind == logs.LogKind.WARNING:
             self.warning(record.data.decode(errors="replace"))
-        elif record.kind == logs.STDOUT:
+        elif record.kind == logs.LogKind.STDOUT:
             self._write(self.out, record.data)
-        elif record.kind == logs.STDERR:
+        elif record.kind == logs.LogKind.STDERR:
             self._write(self.err, record.data)
 
     def show_log(self, records) -> None:
@@ -30,9 +30,9 @@ class Console:
         from zest.state import logs
 
         for record in records:
-            if record.kind == logs.WARNING:
+            if record.kind == logs.LogKind.WARNING:
                 self.warning(record.data.decode(errors="replace"))
-            elif record.kind in (logs.STDOUT, logs.QUIET_STDOUT):
+            elif record.kind in (logs.LogKind.STDOUT, logs.LogKind.QUIET_STDOUT):
                 self._write(self.out, record.data)
             else:
                 self._write(self.err, record.data)

@@ -10,44 +10,72 @@ have finished, through `Expander.deferred`.
 
 import hashlib
 import itertools
-from collections import namedtuple
 from collections.abc import Mapping, Sequence
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from zest.core import ir
 from zest.core.encoding import Encoded
 from zest.core.errors import Error, UsageError
-from zest.core.ir import EACH_TASK, INTERACTIVE, NEEDS, VALUE, RunId, TaskId
+from zest.core.ir import EachKind, Role, RunId, TaskId
 from zest.core.locations import location_hash
 
 DeferredId = str
 
-_VALUES = (
-    VALUE,
-    INTERACTIVE,
-)  # the roles whose value comes from the command line, a default or a link
+_VALUES = (Role.VALUE, Role.INTERACTIVE)  # the roles whose value comes from the command line, a default or a link
 
-Run = namedtuple("Run", "id task assignment own location_hash keyed", defaults=((),))
-Run.__doc__ = """A task with one parameter assignment. `own` holds the values the task receives, `Unkeyed` ones
-included, as (name, Encoded) pairs in the order of its parameters. `assignment` is `own` plus the values of
-the dependencies' parameters that code in the dependencies doesn't fix. `location_hash` covers the keyed part
-of `assignment`, and `keyed` names those parameters. `task` is the key of the task's spec."""
 
-Edge = namedtuple("Edge", "consumer param producers swept points node")
-Edge.__doc__ = """The result of `producers` goes to the `consumer`'s parameter `param` (None for the decorator form).
-`swept` names the parameters the producers differ in: empty for a single result, the fields of the keys of a
-mapping otherwise. `points[i]` holds the values of `swept` for `producers[i]`. `node` is the deferred node
-that will fill in the producers, or None."""
+class Run(NamedTuple):
+    """A task with one parameter assignment."""
 
-Deferred = namedtuple("Deferred", "id consumer param task awaiting")
-Deferred.__doc__ = """A fan-out that waits for results. `awaiting` is a tuple of (swept parameter, producer run):
-the values of that parameter are the producer's result. `task` is the task that fans out."""
+    id: RunId
+    task: TaskId  # the key of the task's spec
+    assignment: tuple[
+        tuple[str, Encoded], ...
+    ]  # `own` plus the values of the dependencies' parameters that code in the dependencies doesn't fix
+    own: tuple[
+        tuple[str, Encoded], ...
+    ]  # the values the task receives, `Unkeyed` ones included, in the order of its parameters
+    location_hash: str  # covers the keyed part of `assignment`
+    keyed: tuple[str, ...] = ()  # names the parameters that count towards `location_hash`
 
-GraphDelta = namedtuple("GraphDelta", "runs edge")
-GraphDelta.__doc__ = "What a deferred node added: the new runs, and the edge that replaces the node's placeholder."
 
-Instance = namedtuple("Instance", "swept points")
-Instance.__doc__ = "The runs one request of a task makes: the swept parameter names and (values, run id) pairs."
+class Edge(NamedTuple):
+    """The result of `producers` goes to a parameter of the consumer."""
+
+    consumer: RunId
+    param: str | None  # the consumer's parameter; None for the decorator form
+    producers: tuple[RunId, ...]
+    swept: tuple[
+        str, ...
+    ]  # the parameters the producers differ in: empty for a single result, the fields of the keys of a mapping otherwise
+    points: tuple[tuple[Encoded, ...], ...]  # `points[i]` holds the values of `swept` for `producers[i]`
+    node: DeferredId | None  # the deferred node that will fill in the producers
+
+
+class Deferred(NamedTuple):
+    """A fan-out that waits for results."""
+
+    id: DeferredId
+    consumer: RunId
+    param: str | None
+    task: TaskId  # the task that fans out
+    awaiting: tuple[
+        tuple[str, RunId], ...
+    ]  # (swept parameter, producer run): the values of that parameter are the producer's result
+
+
+class GraphDelta(NamedTuple):
+    """What a deferred node added."""
+
+    runs: tuple[Run, ...]  # the new runs
+    edge: Edge  # the edge that replaces the node's placeholder
+
+
+class Instance(NamedTuple):
+    """The runs one request of a task makes."""
+
+    swept: tuple[str, ...]  # the swept parameter names
+    points: list[tuple[tuple[Encoded, ...], RunId]]  # (values, run id) pairs
 
 
 class Awaiting(Exception):
@@ -92,8 +120,25 @@ class Graph:
         self.raw: dict[str, str] = {}
 
 
-_Pending = namedtuple("_Pending", "target flow fixed each_args known awaiting")
-_Resolved = namedtuple("_Resolved", "param producers swept points fixed")
+class _Pending(NamedTuple):
+    """A link that waits for the result of a source before it can be expanded."""
+
+    target: TaskId
+    flow: dict[str, Encoded]
+    fixed: dict[str, Encoded]
+    each_args: tuple[ir.Each, ...]
+    known: dict[str, list[Encoded]]
+    awaiting: tuple[tuple[str, RunId], ...]
+
+
+class _Resolved(NamedTuple):
+    """An expanded link."""
+
+    param: str | None
+    producers: tuple[RunId, ...]
+    swept: tuple[str, ...]
+    points: tuple[tuple[Encoded, ...], ...]
+    fixed: dict[str, Encoded]
 
 
 class Expander:
@@ -165,7 +210,9 @@ class Expander:
         d = graph.deferred.pop(node)
         self._graph = graph
         first = len(graph.order)
-        lists = [list(values[e.param]) if e.kind == EACH_TASK else pending.known[e.param] for e in pending.each_args]
+        lists = [
+            list(values[e.param]) if e.kind == EachKind.TASK else pending.known[e.param] for e in pending.each_args
+        ]
         try:
             res = self._expand_link(
                 d.param,
@@ -200,8 +247,9 @@ class Expander:
                 if link.choose is not None:
                     todo.extend(t for _, t in link.choose.branches)
                 else:
+                    assert link.target is not None, "a link has a target or a choice"
                     todo.append(link.target)
-                todo.extend(e.target for e in link.each if e.kind == EACH_TASK)
+                todo.extend(e.target for e in link.each if e.kind == EachKind.TASK and e.target is not None)
         return seen
 
     def _linked(self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, set[str]]:
@@ -264,9 +312,10 @@ class Expander:
         return self._converted[key]
 
     def _each_values(self, each: ir.Each, vals: Mapping[str, Encoded]) -> list[Encoded]:
-        if each.kind == ir.EACH_LIST:
+        if each.kind == EachKind.LIST:
             return list(each.values)
         assignment = tuple((a, vals[a]) for a in each.args if a in vals)
+        assert each.callback is not None, "an `each` over a function names it"
         got = self.ask.each(each.callback, assignment)
         if isinstance(got, Error):
             raise UsageError(got.message)
@@ -321,7 +370,7 @@ class Expander:
             for slot, given in sweeps:
                 if given is None:
                     assert slot.sweep is not None, "only a parameter with a sweep waits for its values"
-                    if slot.sweep.kind == EACH_TASK:
+                    if slot.sweep.kind == EachKind.TASK:
                         producer = self._producer(slot.sweep, vals)
                         if producer not in self._supplied:
                             raise Awaiting(producer, spec.name, slot.name)
@@ -350,7 +399,7 @@ class Expander:
         for link in spec.links:
             target, each_args, fixed, known, waiting = self._plan_link(spec, link, vals)
             if waiting:
-                awaiting = tuple((e.param, self._producer(e, vals)) for e in each_args if e.kind == EACH_TASK)
+                awaiting = tuple((e.param, self._producer(e, vals)) for e in each_args if e.kind == EachKind.TASK)
                 pending = _Pending(target, dict(vals), fixed, each_args, known, awaiting)
                 links.append((link, pending))
                 continue
@@ -393,6 +442,7 @@ class Expander:
         return rid
 
     def _producer(self, each: ir.Each, flow: Mapping[str, Encoded]) -> RunId:
+        assert each.target is not None, "an `each` over a task names it"
         inst = self._instantiate(each.target, flow, {})
         if len(inst.points) != 1 or inst.swept:
             name = self.specs[each.target].name
@@ -409,8 +459,8 @@ class Expander:
             target = branches[label]
         assert target is not None, "a link has a target or a choice"
         fixed = dict(link.fixed)
-        known = {e.param: self._each_values(e, vals) for e in link.each if e.kind != EACH_TASK}
-        waiting = any(e.kind == EACH_TASK for e in link.each)
+        known = {e.param: self._each_values(e, vals) for e in link.each if e.kind != EachKind.TASK}
+        waiting = any(e.kind == EachKind.TASK for e in link.each)
         return target, link.each, fixed, known, waiting
 
     def _expand_link(self, param, target, flow, fixed, each_args, lists) -> _Resolved:
@@ -439,9 +489,9 @@ def _why_not(slot: ir.ParamSlot, task: str, linked: bool) -> str:
     if slot.fixed:
         return f"{name} is fixed by `bind`, so it can't be set from the command line"
     reason = {
-        NEEDS: "is a dependency",
-        ir.OUT: "is an output directory",
-        ir.SCRATCH: "is a scratch directory",
+        Role.NEEDS: "is a dependency",
+        Role.OUT: "is an output directory",
+        Role.SCRATCH: "is a scratch directory",
     }.get(slot.role)
     if reason is None:
         return f"{name} collects the arguments after `--`, so it can't be set with `key=value`"

@@ -16,20 +16,21 @@ import os
 import stat
 import uuid
 from collections.abc import Mapping, Sequence
+from enum import StrEnum
 from typing import NamedTuple
 
 from zest.state import atomic, entries, hashing
+from zest.state.entries import FileKind
 from zest.state.layout import Layout
 
 FORMAT = 2  # a manifest of another format counts as missing
 
-BEING_WRITTEN = "being-written"
-WRITTEN = "written"
 
-# FileStat.kind
-FILE = "file"
-LINK = "link"
-DIR = "dir"
+class ManifestState(StrEnum):
+    """Whether the run that writes a location has finished."""
+
+    BEING_WRITTEN = "being-written"
+    WRITTEN = "written"
 
 
 class FileStat(NamedTuple):
@@ -38,7 +39,7 @@ class FileStat(NamedTuple):
     hex of its content digest (`""` when it isn't known) and whether it is a `local=` output, which no entry
     holds a copy of."""
 
-    kind: str
+    kind: FileKind
     size: int
     mtime_ns: int
     mode: int
@@ -55,7 +56,7 @@ class Manifest(NamedTuple):
     the location (`""` for a location that is itself a file) to its stat."""
 
     identity: str
-    state: str
+    state: ManifestState
     run: str
     entry: str | None
     values: tuple[tuple[str, str, str], ...]
@@ -95,10 +96,12 @@ def scan(location: str) -> dict[str, FileStat]:
 
 def stat_of(path: str, info: os.stat_result) -> FileStat:
     if stat.S_ISLNK(info.st_mode):
-        return FileStat(LINK, 0, info.st_mtime_ns, 0, os.readlink(path))
+        return FileStat(FileKind.LINK, 0, info.st_mtime_ns, 0, os.readlink(path))
     if stat.S_ISDIR(info.st_mode):
-        return FileStat(DIR, 0, 0, stat.S_IMODE(info.st_mode))
-    return FileStat(FILE, info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode), ctime_ns=info.st_ctime_ns)
+        return FileStat(FileKind.DIR, 0, 0, stat.S_IMODE(info.st_mode))
+    return FileStat(
+        FileKind.FILE, info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode), ctime_ns=info.st_ctime_ns
+    )
 
 
 def read(layout: Layout, location: str) -> Manifest | None:
@@ -110,11 +113,11 @@ def read(layout: Layout, location: str) -> Manifest | None:
             return None
         return Manifest(
             raw["identity"],
-            raw["state"],
+            ManifestState(raw["state"]),
             raw["run"],
             raw["entry"],
             tuple((n, g, t) for n, g, t in raw["values"]),
-            {rel: FileStat(*item) for rel, item in raw["files"].items()},
+            {rel: FileStat(FileKind(item[0]), *item[1:]) for rel, item in raw["files"].items()},
         )
     except OSError, ValueError, KeyError, TypeError:
         return None
@@ -140,7 +143,7 @@ def _write(layout: Layout, location: str, manifest: Manifest) -> Manifest:
 def begin(layout: Layout, location: str, run: str, values: tuple[tuple[str, str, str], ...] = ()) -> Manifest:
     """Replace the manifest of `location` with one that says it is being written by `run`, under a new
     identity."""
-    return _write(layout, location, Manifest(uuid.uuid4().hex, BEING_WRITTEN, run, None, values, {}))
+    return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.BEING_WRITTEN, run, None, values, {}))
 
 
 def finish(
@@ -177,7 +180,7 @@ def finish(
                     info = old.files[rel]._replace(ctime_ns=info.ctime_ns)
             elif untouched:
                 continue
-        if info.kind == FILE and not info.digest:
+        if info.kind == FileKind.FILE and not info.digest:
             marked = bool(rel) and entries.is_local(rel, local)
             info = info._replace(digest=_digest(path, info, known), local=marked)
         files[rel] = info
@@ -193,7 +196,7 @@ def record(
     files: dict[str, FileStat],
 ) -> Manifest:
     """Replace the manifest of `location` with a complete one that lists `files`, under a new identity."""
-    return _write(layout, location, Manifest(uuid.uuid4().hex, WRITTEN, run, entry, values, files))
+    return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.WRITTEN, run, entry, values, files))
 
 
 def _below(location: str, rel: str) -> str:
@@ -216,7 +219,7 @@ def same(then: FileStat, path: str, now: FileStat) -> bool:
     """Whether the file, link or directory at `path`, whose stat is `now`, is the one `then` records."""
     if (then.kind, then.size, then.mtime_ns, then.mode, then.target) != now[:5]:
         return False
-    if now.kind != FILE or then.ctime_ns == now.ctime_ns:
+    if now.kind != FileKind.FILE or then.ctime_ns == now.ctime_ns:
         return True
     try:
         return bool(then.digest) and hashing.digest_file(path).hex() == then.digest
@@ -258,12 +261,12 @@ def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...])
 def accounts_for(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:
     """Whether `manifest` shows that Zest wrote the path `rel` below its location, which is at `path` with the stat
     `now`, and that it is unchanged: the manifest is complete and records it as it is."""
-    if manifest is None or manifest.state != WRITTEN:
+    if manifest is None or manifest.state != ManifestState.WRITTEN:
         return False
     then = manifest.files.get(rel)
     if then is None or then.kind != now.kind:
         return False
-    return now.kind == DIR or same(then, path, now)
+    return now.kind == FileKind.DIR or same(then, path, now)
 
 
 def has_copy(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:

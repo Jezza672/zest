@@ -93,10 +93,10 @@ def test_the_manifest_is_being_written_while_the_task_runs_and_lists_the_files_a
     """
     keyed = ((str(out), (("seed", "int", "3"),)),)
     envelope, lay = run_in_worker(project, source, outs=(("out", str(out)),), keyed=keyed)
-    assert envelope.status == protocol.OK, envelope.error
+    assert envelope.status == protocol.Status.OK, envelope.error
     assert seen.read_text() == "being-written r1"
     done = manifests.read(lay, str(out))
-    assert done is not None and done.state == manifests.WRITTEN and done.run == "r1"
+    assert done is not None and done.state == manifests.ManifestState.WRITTEN and done.run == "r1"
     assert "a.txt" in done.files
     assert done.values == (("seed", "int", "3"),)
 
@@ -133,7 +133,7 @@ def test_a_failed_run_does_not_claim_a_file_the_user_wrote_at_a_creates_path(pro
     envelope, lay = run_in_worker(
         project, "def t():\n    raise RuntimeError('no')\n", creates=(("gen/x.h", str(mine)),)
     )
-    assert envelope.status == protocol.FAILED
+    assert envelope.status == protocol.Status.FAILED
     found = manifests.read(lay, str(mine))
     assert found is not None and found.files == {}
 
@@ -142,7 +142,7 @@ def test_a_failed_run_lists_the_creates_path_it_did_write(project):
     made = project / "gen" / "x.h"
     source = f"def t():\n    import pathlib\n    pathlib.Path({str(made.parent)!r}).mkdir(exist_ok=True)\n    pathlib.Path({str(made)!r}).write_text('z')\n    raise RuntimeError('no')\n"
     envelope, lay = run_in_worker(project, source, creates=(("gen/x.h", str(made)),))
-    assert envelope.status == protocol.FAILED
+    assert envelope.status == protocol.Status.FAILED
     found = manifests.read(lay, str(made))
     assert found is not None and list(found.files) == [""]
 
@@ -154,7 +154,7 @@ def test_a_failed_run_keeps_the_creates_file_an_earlier_run_wrote_and_left_alone
     lay = layout.Layout(str(project))
     manifests.finish(lay, str(made), "earlier")
     envelope, _ = run_in_worker(project, "def t():\n    raise RuntimeError('no')\n", creates=(("gen/x.h", str(made)),))
-    assert envelope.status == protocol.FAILED
+    assert envelope.status == protocol.Status.FAILED
     found = manifests.read(lay, str(made))
     assert found is not None and list(found.files) == [""]
 
@@ -172,16 +172,16 @@ def test_emptying_that_fails_partway_leaves_the_manifest_being_written_and_the_u
 
     monkeypatch.setattr("zest.state.restore.shutil.move", broken)
     envelope, _ = run_in_worker(project, "def t(*, out):\n    pass\n", outs=(("out", str(out)),))
-    assert envelope.status == protocol.FAILED
+    assert envelope.status == protocol.Status.FAILED
     found = manifests.read(lay, str(out))
-    assert found is not None and found.state == manifests.BEING_WRITTEN
+    assert found is not None and found.state == manifests.ManifestState.BEING_WRITTEN
     assert (out / "theirs.txt").read_text() == "keep"
 
 
 def test_a_missing_creates_path_is_a_failure_that_names_the_task_and_the_path(project):
     path = project / "gen" / "x.h"
     envelope, _ = run_in_worker(project, "def t():\n    pass\n", creates=(("gen/x.h", str(path)),))
-    assert envelope.status == protocol.FAILED and envelope.error is not None
+    assert envelope.status == protocol.Status.FAILED and envelope.error is not None
     assert "`t`" in envelope.error.message and str(path) in envelope.error.message
 
 
@@ -189,7 +189,7 @@ def test_scratch_directories_go_where_the_work_item_says(project):
     parent = project / "scratch-here"
     source = "def t(tmp):\n    return str(tmp)\n"
     envelope, _ = run_in_worker(project, source, scratch=("tmp",), scratch_dir=str(parent))
-    assert envelope.status == protocol.OK and envelope.value is not None
+    assert envelope.status == protocol.Status.OK and envelope.value is not None
     assert pickle.loads(envelope.value).startswith(str(parent))
 
 
@@ -576,10 +576,10 @@ def _inv(specs):
 
 
 def _hashed_spec(name):
-    out = ParamSlot("out", ir.OUT, "", encode("zest-out/shared/{hash}"))
+    out = ParamSlot("out", ir.Role.OUT, "", encode("zest-out/shared/{hash}"))
     return TaskSpec(
-        id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=ir.TASK, flags=0,
-        name=name, params=(ParamSlot("seed", ir.VALUE, "", None), out), outputs=Outputs(template="shared/{hash}"),
+        id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=ir.Kind.TASK, flags=ir.Flag(0),
+        name=name, params=(ParamSlot("seed", ir.Role.VALUE, "", None), out), outputs=Outputs(template="shared/{hash}"),
     )  # fmt: skip
 
 
@@ -593,8 +593,8 @@ class _Ask:
 
 def _top(name, *links):
     return TaskSpec(
-        id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=ir.TASK, flags=0,
-        name=name, params=tuple(ParamSlot(link.param, ir.NEEDS, "", None, True, False) for link in links),
+        id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=ir.Kind.TASK, flags=ir.Flag(0),
+        name=name, params=tuple(ParamSlot(link.param, ir.Role.NEEDS, "", None, True, False) for link in links),
         links=links,
     )  # fmt: skip
 
@@ -610,7 +610,7 @@ def test_the_same_task_with_different_values_on_one_hashed_path_is_a_hash_clash(
     monkeypatch.setattr("zest.core.expand.location_hash", lambda *_: "same")
     monkeypatch.setattr("zest.core.locations.location_hash", lambda *_, **__: "same")
     sim = _hashed_spec("sim")
-    link = Link("r", sim.id, each=(Each("seed", ir.EACH_LIST, (encode(1), encode(2))),))
+    link = Link("r", sim.id, each=(Each("seed", ir.EachKind.LIST, (encode(1), encode(2))),))
     graph, runs = _paths([sim, _top("top", link)], ["top"])
     assert all(w.hashed for r in runs for w in r.writes)
     errors = check_access(graph, runs)
@@ -657,23 +657,23 @@ def test_a_source_a_task_sweeps_over_is_checked_for_the_paths_it_lists(project):
 
 
 def test_run_paths_reads_every_path_parameter_of_a_task_and_of_a_source(project):
-    def slot(name, default, role=ir.VALUE):
+    def slot(name, default, role=ir.Role.VALUE):
         return ParamSlot(name, role, "", encode(default))
 
     def make(name, kind, *params):
         return TaskSpec(
-            id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=kind, flags=0,
+            id=ir.task_id(name), full_path=f"/z:{name}", locator=ir.Locator("/z", "m", name), kind=kind, flags=ir.Flag(0),
             name=name, params=params,
         )  # fmt: skip
 
-    task = make("task", ir.TASK, slot("n", 1), slot("second", Path("/p/second.h")))
-    src = make("src", ir.SOURCE, slot("data", Path("/p/data.csv")))
-    plain = make("plain", ir.SOURCE, slot("n", 1))
+    task = make("task", ir.Kind.TASK, slot("n", 1), slot("second", Path("/p/second.h")))
+    src = make("src", ir.Kind.SOURCE, slot("data", Path("/p/data.csv")))
+    plain = make("plain", ir.Kind.SOURCE, slot("n", 1))
     link_src = Link("a", src.id)
     link_plain = Link("b", plain.id)
     top = TaskSpec(
-        id=ir.task_id("top"), full_path="/z:top", locator=ir.Locator("/z", "m", "top"), kind=ir.TASK, flags=0,
-        name="top", params=tuple(ParamSlot(n, ir.NEEDS, "", None, True, False) for n in "abc"),
+        id=ir.task_id("top"), full_path="/z:top", locator=ir.Locator("/z", "m", "top"), kind=ir.Kind.TASK, flags=ir.Flag(0),
+        name="top", params=tuple(ParamSlot(n, ir.Role.NEEDS, "", None, True, False) for n in "abc"),
         links=(link_src, link_plain, Link("c", task.id)),
     )  # fmt: skip
     specs = [task, src, plain, top]
@@ -686,8 +686,8 @@ def test_run_paths_reads_every_path_parameter_of_a_task_and_of_a_source(project)
 
 
 def _location(path, *rels):
-    files = [entries.OutFile("", entries.DIR, 0o755)]
-    files += [entries.OutFile(rel, entries.FILE, 0o644, 1, b"d" * 32, None, "") for rel in rels]
+    files = [entries.OutFile("", entries.FileKind.DIR, 0o755)]
+    files += [entries.OutFile(rel, entries.FileKind.FILE, 0o644, 1, b"d" * 32, None, "") for rel in rels]
     return entries.OutLocation(path, tuple(files))
 
 
@@ -717,9 +717,9 @@ def test_two_runs_of_a_task_give_one_unmatched_local_warning():
     hooks = _Hooks.__new__(_Hooks)
     hooks.inv = SimpleNamespace(console=console)  # ty: ignore[invalid-assignment]
     hooks._local_warned = set()
-    warning = logs.LogRecord(logs.WARNING, 0.0, _unmatched_local_warning("sim", ["wave/**"]).encode())
-    other = logs.LogRecord(logs.WARNING, 0.0, _unmatched_local_warning("sim2", ["wave/**"]).encode())
-    plain = logs.LogRecord(logs.WARNING, 0.0, b"something else")
+    warning = logs.LogRecord(logs.LogKind.WARNING, 0.0, _unmatched_local_warning("sim", ["wave/**"]).encode())
+    other = logs.LogRecord(logs.LogKind.WARNING, 0.0, _unmatched_local_warning("sim2", ["wave/**"]).encode())
+    plain = logs.LogRecord(logs.LogKind.WARNING, 0.0, b"something else")
     for record in (warning, warning, other, plain, plain):
         hooks.record(record)
     assert shown == [warning, other, plain, plain]

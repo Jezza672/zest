@@ -12,6 +12,7 @@ its listings and the Zestfile snapshots it ran from, so that the tidy-up can tel
 import json
 import os
 import time
+from enum import StrEnum
 from typing import NamedTuple
 
 from zest.state import atomic
@@ -19,8 +20,12 @@ from zest.state.layout import Layout
 
 FORMAT = 1
 
-OK = "ok"
-FAILED = "failed"
+
+class Outcome(StrEnum):
+    """How a recorded run ended."""
+
+    OK = "ok"
+    FAILED = "failed"
 
 
 class RunRecord(NamedTuple):
@@ -32,7 +37,7 @@ class RunRecord(NamedTuple):
     task_id: str
     assignment: str
     values: tuple[tuple[str, str], ...]
-    outcome: str
+    outcome: Outcome
     started: float
     duration: float
     key: str | None
@@ -62,6 +67,7 @@ def read(layout: Layout, task_id: str, assignment: str) -> RunRecord | None:
             raw = json.load(f)
         if raw.pop("format") != FORMAT:
             return None
+        raw["outcome"] = Outcome(raw["outcome"])
         raw["values"] = tuple(tuple(v) for v in raw["values"])
         raw["listings"] = tuple(raw["listings"])
         raw["snapshots"] = tuple(raw["snapshots"])

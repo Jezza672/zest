@@ -24,9 +24,9 @@ def test_diff_names_what_was_added_removed_and_changed():
     new = {"code": b"2", "param:width": b"8", "new": b"y"}
     changes = {c.name: c for c in keys.diff(old, new)}
     assert set(changes) == {"code", "gone", "new"}
-    assert changes["code"] == keys.Change("code", keys.CHANGED, b"1", b"2")
-    assert changes["gone"].kind == keys.REMOVED and changes["gone"].new is None
-    assert changes["new"].kind == keys.ADDED and changes["new"].old is None
+    assert changes["code"] == keys.Change("code", keys.ChangeKind.CHANGED, b"1", b"2")
+    assert changes["gone"].kind == keys.ChangeKind.REMOVED and changes["gone"].new is None
+    assert changes["new"].kind == keys.ChangeKind.ADDED and changes["new"].old is None
 
 
 def test_diff_of_equal_maps_is_empty():

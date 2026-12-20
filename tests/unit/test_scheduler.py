@@ -12,8 +12,10 @@ from zest.exec import protocol, scheduler
 from zest.exec.executors.base import End, Handle
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
 
+NO_FLAGS = ir.Flag(0)
 
-def spec(name, params=(), links=(), kind=ir.TASK, flags=0):
+
+def spec(name, params=(), links=(), kind=ir.Kind.TASK, flags=NO_FLAGS):
     return TaskSpec(
         id=ir.task_id(name),
         full_path=name,
@@ -27,11 +29,11 @@ def spec(name, params=(), links=(), kind=ir.TASK, flags=0):
 
 
 def needs(name):
-    return ParamSlot(name, ir.NEEDS, "", None, True, False)
+    return ParamSlot(name, ir.Role.NEEDS, "", None, True, False)
 
 
 def value(name):
-    return ParamSlot(name, ir.VALUE, "", None, True, True)
+    return ParamSlot(name, ir.Role.VALUE, "", None, True, True)
 
 
 class Ask:
@@ -59,9 +61,9 @@ class FakeExecutor:
         self.started.append(name)
         outcome = self.outcomes.get(name)
         if isinstance(outcome, ErrorInfo):
-            envelope = ResultEnvelope(item.run, protocol.FAILED, error=outcome)
+            envelope = ResultEnvelope(item.run, protocol.Status.FAILED, error=outcome)
         else:
-            envelope = ResultEnvelope(item.run, protocol.OK, value=pickle.dumps(outcome))
+            envelope = ResultEnvelope(item.run, protocol.Status.OK, value=pickle.dumps(outcome))
         handle = Handle(len(self.started), item)
         self._ended.append(End(handle, envelope))
         return handle
@@ -181,7 +183,7 @@ def chain():
 def test_runs_start_after_the_runs_they_depend_on():
     r = schedule(chain(), ["final"], {})
     assert r.executor.started == ["broken", "middle", "final"]
-    assert set(r.summary.status.values()) == {scheduler.DONE}
+    assert set(r.summary.status.values()) == {scheduler.RunStatus.DONE}
 
 
 def test_a_failure_stops_its_dependants_and_names_the_cause():
@@ -190,9 +192,9 @@ def test_a_failure_stops_its_dependants_and_names_the_cause():
     assert r.hooks.failures == [("broken", "the-broken-reason")]
     got = statuses(r)
     assert got == {
-        "broken": [scheduler.FAILED],
-        "middle": [scheduler.NOT_RUN],
-        "final": [scheduler.NOT_RUN],
+        "broken": [scheduler.RunStatus.FAILED],
+        "middle": [scheduler.RunStatus.NOT_RUN],
+        "final": [scheduler.RunStatus.NOT_RUN],
     }
     broken = next(k for k, n in r.names.items() if n == "broken")
     assert set(r.summary.cause.values()) == {broken}
@@ -201,14 +203,14 @@ def test_a_failure_stops_its_dependants_and_names_the_cause():
 def test_without_keep_going_nothing_new_starts_after_a_failure():
     r = schedule(chain(), ["final", "independent"], {"broken": BROKEN})
     assert r.executor.started == ["broken"]
-    assert statuses(r)["independent"] == [scheduler.PENDING]
+    assert statuses(r)["independent"] == [scheduler.RunStatus.PENDING]
 
 
 def test_keep_going_runs_independent_work_but_not_dependants():
     r = schedule(chain(), ["final", "independent"], {"broken": BROKEN}, keep_going=True)
     assert r.executor.started == ["broken", "independent"]
-    assert statuses(r)["independent"] == [scheduler.DONE]
-    assert statuses(r)["final"] == [scheduler.NOT_RUN]
+    assert statuses(r)["independent"] == [scheduler.RunStatus.DONE]
+    assert statuses(r)["final"] == [scheduler.RunStatus.NOT_RUN]
 
 
 def test_keep_going_runs_the_other_points_of_a_fan_out_and_skips_the_summary():
@@ -216,27 +218,27 @@ def test_keep_going_runs_the_other_points_of_a_fan_out_and_skips_the_summary():
     link = Link(
         "runs",
         sim.id,
-        each=(Each("seed", ir.EACH_LIST, tuple(encode(i) for i in range(5))),),
+        each=(Each("seed", ir.EachKind.LIST, tuple(encode(i) for i in range(5))),),
     )
     regress = spec("regress", [needs("runs")], [link])
     r = schedule([sim, regress], ["regress"], {"sim": BROKEN}, keep_going=True)
     assert r.executor.started.count("sim") == 5 and "regress" not in r.executor.started
     assert len(r.hooks.failures) == 5
-    assert statuses(r)["regress"] == [scheduler.NOT_RUN]
+    assert statuses(r)["regress"] == [scheduler.RunStatus.NOT_RUN]
 
 
 def test_a_source_that_fails_the_access_check_fails_and_its_dependants_do_not_start():
-    src = spec("src", kind=ir.SOURCE)
+    src = spec("src", kind=ir.Kind.SOURCE)
     top = spec("top", [needs("s")], [Link("s", src.id)])
     r = schedule([src, top], ["top"], {"src": ["a.h"]}, source_problems={"src": "src lists gen/a.h, which w writes"})
     assert r.hooks.failures == [("src", "src lists gen/a.h, which w writes")]
     assert r.executor.started == ["src"]
-    assert statuses(r) == {"src": [scheduler.FAILED], "top": [scheduler.NOT_RUN]}
-    assert scheduler.FAILED in r.summary.status.values()
+    assert statuses(r) == {"src": [scheduler.RunStatus.FAILED], "top": [scheduler.RunStatus.NOT_RUN]}
+    assert scheduler.RunStatus.FAILED in r.summary.status.values()
 
 
 def test_a_source_that_passes_the_access_check_is_done():
-    src = spec("src", kind=ir.SOURCE)
+    src = spec("src", kind=ir.Kind.SOURCE)
     top = spec("top", [needs("s")], [Link("s", src.id)])
     r = schedule([src, top], ["top"], {"src": []}, source_problems={"other": "unused"})
     assert r.executor.started == ["src", "top"] and not r.hooks.failures
@@ -246,21 +248,21 @@ def test_points_of_a_fan_out_that_fail_the_access_check_do_not_start_and_the_con
     r = schedule(deferred_specs(), ["top"], {"props": ["p1", "p2"]}, added_problem="two prove runs write gen/x")
     assert r.executor.started == ["props"]
     assert r.hooks.failures == [("top", "two prove runs write gen/x")]
-    assert statuses(r)["top"] == [scheduler.FAILED]
-    assert scheduler.FAILED in r.summary.status.values()
+    assert statuses(r)["top"] == [scheduler.RunStatus.FAILED]
+    assert scheduler.RunStatus.FAILED in r.summary.status.values()
 
 
 def deferred_specs():
     props = spec("props")
     prove = spec("prove", [value("prop")])
-    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
     return [props, prove, spec("top", [needs("r")], [link])]
 
 
 def test_a_deferred_fan_out_expands_when_its_producer_finishes():
     r = schedule(deferred_specs(), ["top"], {"props": ["p1", "p2", "p3"]})
     assert r.executor.started == ["props", "prove", "prove", "prove", "top"]
-    assert set(r.summary.status.values()) == {scheduler.DONE}
+    assert set(r.summary.status.values()) == {scheduler.RunStatus.DONE}
 
 
 def test_an_empty_fan_out_runs_the_consumer():
@@ -271,7 +273,7 @@ def test_an_empty_fan_out_runs_the_consumer():
 def test_a_failed_producer_of_a_deferred_fan_out_stops_the_consumer():
     r = schedule(deferred_specs(), ["top"], {"props": BROKEN})
     assert r.executor.started == ["props"]
-    assert statuses(r)["top"] == [scheduler.NOT_RUN]
+    assert statuses(r)["top"] == [scheduler.RunStatus.NOT_RUN]
 
 
 def test_a_failed_point_of_a_deferred_fan_out_stops_the_consumer():
@@ -282,13 +284,13 @@ def test_a_failed_point_of_a_deferred_fan_out_stops_the_consumer():
         keep_going=True,
     )
     assert r.executor.started.count("prove") == 2 and "top" not in r.executor.started
-    assert statuses(r)["top"] == [scheduler.NOT_RUN]
+    assert statuses(r)["top"] == [scheduler.RunStatus.NOT_RUN]
 
 
 def test_a_result_that_isnt_a_list_fails_the_consumer_with_the_reason():
     r = schedule(deferred_specs(), ["top"], {"props": 5})
     assert r.hooks.failures == [("top", "not a list")]
-    assert statuses(r)["top"] == [scheduler.FAILED]
+    assert statuses(r)["top"] == [scheduler.RunStatus.FAILED]
 
 
 def test_a_worker_that_dies_is_a_failure():
@@ -303,7 +305,7 @@ def test_a_worker_that_dies_is_a_failure():
     graph = expander([ir.task_id("a")])
     hooks = Hooks(graph, table)
     summary = scheduler.Scheduler(graph, table, expander, Dying(graph, table, {}), hooks).run()
-    assert list(summary.status.values()) == [scheduler.FAILED]
+    assert list(summary.status.values()) == [scheduler.RunStatus.FAILED]
     assert "killed by signal 9" in hooks.failures[0][1]
 
 
@@ -315,7 +317,7 @@ def test_a_run_whose_dependencies_are_already_done_starts_once():
         [value("prop"), needs("l"), needs("c")],
         [
             Link("l", lib.id),
-            Link("c", check.id, each=(Each("x", ir.EACH_TASK, target=props2.id),)),
+            Link("c", check.id, each=(Each("x", ir.EachKind.TASK, target=props2.id),)),
         ],
     )
     summary = spec(
@@ -323,7 +325,7 @@ def test_a_run_whose_dependencies_are_already_done_starts_once():
         [needs("p")],
         [
             Link(None, props2.id),
-            Link("p", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),)),
+            Link("p", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),)),
         ],
     )
     outcomes = {"props": ["a", "b"], "props2": ["x1"]}
@@ -331,7 +333,7 @@ def test_a_run_whose_dependencies_are_already_done_starts_once():
     assert r.executor.started.count("prove") == 2
     assert r.executor.started.count("check") == 1
     assert r.executor.started[-1] == "summary"
-    assert set(r.summary.status.values()) == {scheduler.DONE}
+    assert set(r.summary.status.values()) == {scheduler.RunStatus.DONE}
     assert all(r.executor.started.index("lib") < i for i, n in enumerate(r.executor.started) if n == "prove")
 
 
@@ -342,8 +344,8 @@ def test_a_deferred_node_with_two_producers_survives_one_failing_and_the_other_f
         "r",
         prove.id,
         each=(
-            Each("a", ir.EACH_TASK, target=p1.id),
-            Each("b", ir.EACH_TASK, target=p2.id),
+            Each("a", ir.EachKind.TASK, target=p1.id),
+            Each("b", ir.EachKind.TASK, target=p2.id),
         ),
     )
     top = spec("top", [needs("r")], [link])
@@ -355,9 +357,9 @@ def test_a_deferred_node_with_two_producers_survives_one_failing_and_the_other_f
     )
     by_name = {n: k for k, n in r.names.items()}
     assert sorted(r.executor.started) == ["independent", "p1", "p2"]
-    assert r.summary.status[by_name["p2"]] == scheduler.DONE
-    assert r.summary.status[by_name["independent"]] == scheduler.DONE
-    assert r.summary.status[by_name["top"]] == scheduler.NOT_RUN
+    assert r.summary.status[by_name["p2"]] == scheduler.RunStatus.DONE
+    assert r.summary.status[by_name["independent"]] == scheduler.RunStatus.DONE
+    assert r.summary.status[by_name["top"]] == scheduler.RunStatus.NOT_RUN
     assert r.summary.cause[by_name["top"]] == by_name["p1"]
 
 
@@ -365,7 +367,7 @@ def gated_specs(prove_links=(), prove_params=()):
     gen = spec("gen")
     props = spec("props", [needs("g")], [Link("g", gen.id)])
     prove = spec("prove", [value("prop"), *prove_params], list(prove_links))
-    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
     return gen, props, prove, link
 
 
@@ -381,7 +383,7 @@ def test_a_new_point_that_shares_an_already_failed_run_leaves_the_consumer_not_r
     )
     by_name = {n: k for k, n in r.names.items()}
     assert r.executor.started.count("prove") == 1
-    assert r.summary.status[by_name["top"]] == scheduler.NOT_RUN
+    assert r.summary.status[by_name["top"]] == scheduler.RunStatus.NOT_RUN
     assert r.summary.cause[by_name["top"]] == by_name["prove"]
 
 
@@ -397,16 +399,16 @@ def test_a_new_point_whose_dependency_already_failed_is_not_run():
     )
     by_name = {n: k for k, n in r.names.items()}
     assert "prove" not in r.executor.started
-    assert r.summary.status[by_name["prove"]] == scheduler.NOT_RUN
-    assert r.summary.status[by_name["top"]] == scheduler.NOT_RUN
+    assert r.summary.status[by_name["prove"]] == scheduler.RunStatus.NOT_RUN
+    assert r.summary.status[by_name["top"]] == scheduler.RunStatus.NOT_RUN
     assert r.summary.cause[by_name["top"]] == by_name["lib"]
 
 
 def test_a_run_the_cache_answers_isnt_started_and_its_dependant_gets_its_result():
-    hit = ResultEnvelope("", protocol.OK, value=pickle.dumps("cached value"), restored=True)
+    hit = ResultEnvelope("", protocol.Status.OK, value=pickle.dumps("cached value"), restored=True)
     r = schedule(chain(), ["middle"], {}, cache={"broken": hit})
     assert r.executor.started == ["middle"]
-    assert statuses(r) == {"broken": [scheduler.DONE], "middle": [scheduler.DONE]}
+    assert statuses(r) == {"broken": [scheduler.RunStatus.DONE], "middle": [scheduler.RunStatus.DONE]}
     broken = next(k for k, n in r.names.items() if n == "broken")
     assert r.summary.results[broken].value == pickle.dumps("cached value")
     assert r.hooks.given["middle"][broken].value == pickle.dumps("cached value")
@@ -420,16 +422,16 @@ def test_an_error_while_deciding_a_run_fails_that_run_and_keeps_the_others_resul
     assert r.hooks.failures == [("broken", "the cache is unreadable")]
     assert r.executor.started == ["independent"]
     got = statuses(r)
-    assert got["broken"] == [scheduler.FAILED] and got["independent"] == [scheduler.DONE]
-    assert got["final"] == [scheduler.NOT_RUN]
+    assert got["broken"] == [scheduler.RunStatus.FAILED] and got["independent"] == [scheduler.RunStatus.DONE]
+    assert got["final"] == [scheduler.RunStatus.NOT_RUN]
 
 
 def test_an_error_in_the_finishing_hook_fails_an_ok_run_and_stops_its_dependants():
     r = schedule(chain(), ["final", "independent"], {}, keep_going=True, finish={"broken": UsageError("changed")})
     assert r.hooks.failures == [("broken", "changed")]
     got = statuses(r)
-    assert got["broken"] == [scheduler.FAILED] and got["independent"] == [scheduler.DONE]
-    assert got["middle"] == [scheduler.NOT_RUN]
+    assert got["broken"] == [scheduler.RunStatus.FAILED] and got["independent"] == [scheduler.RunStatus.DONE]
+    assert got["middle"] == [scheduler.RunStatus.NOT_RUN]
     assert r.executor.started == ["broken", "independent"]
 
 
@@ -440,12 +442,12 @@ def test_a_restoration_runs_on_another_thread_and_its_result_stands_for_the_run(
 
     def restoring():
         threads.append(threading.current_thread())
-        return ResultEnvelope("", protocol.OK, value=pickle.dumps("restored value"), restored=True)
+        return ResultEnvelope("", protocol.Status.OK, value=pickle.dumps("restored value"), restored=True)
 
     r = schedule(chain(), ["middle"], {}, cache={"broken": restoring})
     assert threads and threads[0] is not threading.current_thread()
     assert r.executor.started == ["middle"]
-    assert statuses(r) == {"broken": [scheduler.DONE], "middle": [scheduler.DONE]}
+    assert statuses(r) == {"broken": [scheduler.RunStatus.DONE], "middle": [scheduler.RunStatus.DONE]}
     broken = next(k for k, n in r.names.items() if n == "broken")
     assert r.summary.results[broken].value == pickle.dumps("restored value")
     assert r.hooks.finished_runs == ["broken", "middle"]
@@ -454,7 +456,7 @@ def test_a_restoration_runs_on_another_thread_and_its_result_stands_for_the_run(
 def test_a_restoration_that_finds_nothing_to_restore_lets_the_run_run():
     r = schedule(chain(), ["middle"], {}, cache={"broken": lambda: None})
     assert r.executor.started == ["broken", "middle"]
-    assert set(r.summary.status.values()) == {scheduler.DONE}
+    assert set(r.summary.status.values()) == {scheduler.RunStatus.DONE}
     assert r.hooks.finished_runs == ["broken", "middle"]
 
 
@@ -465,7 +467,7 @@ def test_a_restoration_that_fails_fails_the_run_and_stops_its_dependants():
     r = schedule(chain(), ["middle"], {}, cache={"broken": blocked})
     assert r.hooks.failures == [("broken", "a file is in the way")]
     assert r.executor.started == []
-    assert statuses(r) == {"broken": [scheduler.FAILED], "middle": [scheduler.NOT_RUN]}
+    assert statuses(r) == {"broken": [scheduler.RunStatus.FAILED], "middle": [scheduler.RunStatus.NOT_RUN]}
 
 
 def test_restorations_dont_take_a_run_slot():
@@ -478,7 +480,7 @@ def test_restorations_dont_take_a_run_slot():
     def slow():
         made.append("started")
         opened.append(gate.wait(3))
-        return ResultEnvelope("", protocol.OK, value=pickle.dumps(1), restored=True)
+        return ResultEnvelope("", protocol.Status.OK, value=pickle.dumps(1), restored=True)
 
     class Release(FakeExecutor):
         def start(self, item, amounts):
@@ -494,7 +496,7 @@ def test_restorations_dont_take_a_run_slot():
     assert made == ["started"]
     assert opened == [True], "the other run started while the restoration was still waiting"
     assert executor.started == ["independent"]
-    assert set(summary.status.values()) == {scheduler.DONE}
+    assert set(summary.status.values()) == {scheduler.RunStatus.DONE}
 
 
 def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
@@ -504,7 +506,7 @@ def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
 
     def restoring():
         restored.set()
-        return ResultEnvelope("", protocol.OK, value=pickle.dumps(1), restored=True)
+        return ResultEnvelope("", protocol.Status.OK, value=pickle.dumps(1), restored=True)
 
     class Busy(FakeExecutor):
         polls = 0
@@ -531,4 +533,4 @@ def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
     assert executor.polls < 200, "the restoration ran while the only slot was taken"
     assert executor.started == ["running", "waiting"]
     assert decided.count("waiting") == 2, "a run that waits for a slot is decided again just before it starts"
-    assert set(summary.status.values()) == {scheduler.DONE}
+    assert set(summary.status.values()) == {scheduler.RunStatus.DONE}

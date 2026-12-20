@@ -12,9 +12,9 @@ def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str
         (
             name,
             spec.summary,
-            bool(spec.flags & ir.CACHED)
-            and not spec.flags & (ir.ALWAYS | ir.INTERACTIVE_FLAG)
-            and spec.kind == ir.TASK,
+            bool(spec.flags & ir.Flag.CACHED)
+            and not spec.flags & (ir.Flag.ALWAYS | ir.Flag.INTERACTIVE)
+            and spec.kind == ir.Kind.TASK,
         )
         for name, spec in specs.items()
         if show_all or not spec.hidden
@@ -70,7 +70,7 @@ def task_help(inv, plan, resolved, index: int, locations: list[str]) -> TaskHelp
         for row, via in merged.values()
     ]
     outputs = []
-    if (any(s.role == ir.OUT for s in root.slots) or spec.outputs.creates) and not root.missing():
+    if (any(s.role == ir.Role.OUT for s in root.slots) or spec.outputs.creates) and not root.missing():
         outputs.extend(locations)
     needs = []
     for direct in dict.fromkeys(plan.after[index]):
@@ -100,7 +100,7 @@ def logs_of(inv) -> list[tuple[str, list]]:
         run = graph.runs[rid]
         spec = specs[run.task]
         log_id = None
-        if spec.kind != ir.SOURCE:
+        if spec.kind != ir.Kind.SOURCE:
             for write in inv.run_paths(graph, [rid], False)[0].writes:
                 manifest = manifests.read(state, write.path)
                 if manifest is not None and manifest.entry:

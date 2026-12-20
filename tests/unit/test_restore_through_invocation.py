@@ -94,8 +94,8 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
     (out / "a.txt").write_text("A")
     (tmp_path / "src").write_bytes(b"A")
     files = (
-        entries.OutFile("", entries.DIR, 0o755),
-        entries.OutFile("a.txt", entries.FILE, 0o644, 1, b"d" * 32, None, str(tmp_path / "src")),
+        entries.OutFile("", entries.FileKind.DIR, 0o755),
+        entries.OutFile("a.txt", entries.FileKind.FILE, 0o644, 1, b"d" * 32, None, str(tmp_path / "src")),
     )
     new = entries.NewEntry(
         "t", "tid", "ab" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {}, [entries.OutLocation(str(out), files)]
@@ -107,12 +107,12 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
     spec = SimpleNamespace(id="tid", full_path="t")
     key = bytes.fromhex("ab" * 32)
     args = (spec, key, [str(out)], ())
-    header, planned = planner.entry_facts(*args, phase=decide.PLAN)  # ty: ignore[invalid-argument-type]
-    assert header is not None and planned == (facts.HOLDS,)
+    header, planned = planner.entry_facts(*args, phase=decide.Phase.PLAN)  # ty: ignore[invalid-argument-type]
+    assert header is not None and planned == (facts.LocationState.HOLDS,)
     _, executing = planner.entry_facts(*args)  # ty: ignore[invalid-argument-type]
-    assert executing == (facts.OTHER,)
+    assert executing == (facts.LocationState.OTHER,)
     _, given = planner.entry_facts(*args, read={str(out): None})  # ty: ignore[invalid-argument-type]
-    assert given == (facts.OTHER,)
+    assert given == (facts.LocationState.OTHER,)
 
 
 @pytest.mark.parametrize("operation", ["load", "save"])

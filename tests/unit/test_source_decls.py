@@ -66,8 +66,8 @@ def test_a_static_source_is_a_hidden_source_that_is_evaluated_every_time(tmp_pat
     (tmp_path / "a.toml").write_text("")
     monkeypatch.chdir(tmp_path)
     found = decl.source("a.toml", Path("b.toml"), allow_empty=True)
-    assert found.kind == ir.SOURCE
-    assert found.flags & ir.HIDDEN and found.flags & ir.ALWAYS
+    assert found.kind == ir.Kind.SOURCE
+    assert found.flags & ir.Flag.HIDDEN and found.flags & ir.Flag.ALWAYS
     assert found.static == (("a.toml", Path("b.toml")), True, ())
     with pytest.raises(decl.TaskFailed, match="`b.toml` doesn't exist"):
         found()
@@ -127,7 +127,7 @@ def test_a_static_source_leaves_out_what_exclude_matches(tmp_path, monkeypatch):
 
 def test_a_static_source_in_a_zestfile_is_hidden_and_named_by_its_variable(project):
     _, specs = load(project, 'from zest import source\nconfigs = source("a.toml")\n')
-    assert specs.public["configs"].kind == ir.SOURCE and specs.public["configs"].hidden
+    assert specs.public["configs"].kind == ir.Kind.SOURCE and specs.public["configs"].hidden
     assert specs.public["configs"].locator.name == "configs" and specs.public["configs"].named
 
 
@@ -164,7 +164,7 @@ def test_a_source_that_declares_what_only_a_task_has_is_refused(project, body, w
         load(project, f"from zest import source, cached, Out, Interactive\n{body}\n")
 
 
-@pytest.mark.parametrize("flag", [ir.TEST, ir.INTERACTIVE_FLAG])
+@pytest.mark.parametrize("flag", [ir.Flag.TEST, ir.Flag.INTERACTIVE])
 def test_a_source_that_is_a_test_or_interactive_is_refused(project, flag):
     (project / "Zestfile.py").write_text("from zest import source\n\n@source\ndef s(): pass\n")
     loaded = loader.load(str(project), str(project / "Zestfile.py"))
@@ -185,7 +185,7 @@ def test_a_source_may_take_scratch_and_needs_a_task(project):
         def s(tmp: Scratch, d=needs(dep)): pass
         """,
     )
-    assert specs.public["s"].kind == ir.SOURCE
+    assert specs.public["s"].kind == ir.Kind.SOURCE
 
 
 # identity and locators -----------------------------------------------------------------------------------
@@ -263,7 +263,7 @@ def test_a_source_a_module_binds_is_the_same_source_for_every_zestfile(project):
 
 def test_a_source_a_zestfile_gets_from_a_plugin_function_is_bound_to_its_name(project):
     _loaded, specs = load(project, "from zest_plugin_x import make\n\nrtl = make('soc')\n", PLUGIN)
-    assert specs.public["rtl"].locator.name == "rtl" and specs.public["rtl"].kind == ir.SOURCE
+    assert specs.public["rtl"].locator.name == "rtl" and specs.public["rtl"].kind == ir.Kind.SOURCE
     assert specs.linked == {}
 
 
@@ -332,7 +332,7 @@ def test_an_unnamed_plugin_source_is_accepted_and_found_by_its_link(project):
     (spec,) = specs.linked.values()
     assert spec.locator.name == "t.x" and spec.full_path == f"{loaded.path}:t.x"
     found = loader.find(loaded, "t.x")
-    assert found is not None and found.kind == ir.SOURCE
+    assert found is not None and found.kind == ir.Kind.SOURCE
 
 
 def test_an_unnamed_static_source_is_shown_by_its_call_and_a_long_list_is_cut(project):
@@ -388,7 +388,7 @@ def test_a_worker_finds_every_source_the_invoker_lowered_by_its_locator(project)
     runtime = Runtime(str(project))
     for spec, _ in invoker.values():
         _, found = runtime._locate(worker_item(project, spec, loaded))
-        assert found.kind == ir.SOURCE
+        assert found.kind == ir.Kind.SOURCE
         assert (found.static, found.fn.__name__) == wanted[spec.locator.name]
 
 
@@ -401,7 +401,7 @@ def test_two_unnamed_static_sources_stay_apart_when_a_worker_evaluates_each(proj
     found = {}
     for spec in specs.linked.values():
         envelope = runtime.run(worker_item(project, spec, loaded))
-        assert envelope.status == protocol.OK, envelope.error
+        assert envelope.status == protocol.Status.OK, envelope.error
         assert envelope.value is not None
         found[spec.locator.name] = pickle.loads(envelope.value)
     assert found["build.a"] == [project / "a.toml"]
@@ -491,7 +491,7 @@ def test_a_source_two_tasks_need_is_one_run(project):
     )
     table = {s.table_key: s for s in specs.public.values()}
     graph = Expander(table, {}, _Ask())([specs.public["a"].table_key, specs.public["b"].table_key])
-    assert len([r for r in graph.runs.values() if table[r.task].kind == ir.SOURCE]) == 1
+    assert len([r for r in graph.runs.values() if table[r.task].kind == ir.Kind.SOURCE]) == 1
     assert len(graph.runs) == 3
 
 
@@ -509,7 +509,7 @@ def test_an_unnamed_source_two_tasks_need_is_one_run(project):
     )
     table = {s.table_key: s for s in (*specs.public.values(), *specs.linked.values())}
     graph = Expander(table, {}, _Ask())([specs.public["a"].table_key, specs.public["b"].table_key])
-    assert len([r for r in graph.runs.values() if table[r.task].kind == ir.SOURCE]) == 1
+    assert len([r for r in graph.runs.values() if table[r.task].kind == ir.Kind.SOURCE]) == 1
 
 
 def test_a_dependants_run_is_the_same_whether_its_source_is_named_or_not(project):
@@ -544,7 +544,9 @@ class _Executor:
 
         self.started.append(item.run)
         handle = Handle(len(self.started), item)
-        self._ended.append(End(handle, protocol.ResultEnvelope(item.run, protocol.OK, value=pickle.dumps(item.run))))
+        self._ended.append(
+            End(handle, protocol.ResultEnvelope(item.run, protocol.Status.OK, value=pickle.dumps(item.run)))
+        )
         return handle
 
     def poll(self, timeout):
@@ -596,7 +598,7 @@ def _two_sources(project):
     table = {s.table_key: s for s in specs.public.values()}
     expander = Expander(table, {}, _Ask())
     graph = expander([specs.public["t"].table_key])
-    first, second = (rid for rid, r in graph.runs.items() if table[r.task].kind == ir.SOURCE)
+    first, second = (rid for rid, r in graph.runs.items() if table[r.task].kind == ir.Kind.SOURCE)
     return table, expander, graph, first, second
 
 
@@ -604,23 +606,23 @@ def test_the_scheduler_runs_only_the_runs_it_is_given_and_not_the_ones_that_are_
     table, expander, graph, first, second = _two_sources(project)
     executor = _Executor()
     summary = scheduler.Scheduler(graph, table, expander, executor, _Hooks(), only={first}).run()  # ty: ignore[invalid-argument-type]
-    assert executor.started == [first] and summary.status == {first: scheduler.DONE}
+    assert executor.started == [first] and summary.status == {first: scheduler.RunStatus.DONE}
     executor = _Executor()
     done = {first: summary.results[first]}
     after = scheduler.Scheduler(graph, table, expander, executor, _Hooks(), done=done).run()  # ty: ignore[invalid-argument-type]
     assert second in executor.started and first not in executor.started and len(executor.started) == 2
-    assert set(after.status.values()) == {scheduler.DONE}
+    assert set(after.status.values()) == {scheduler.RunStatus.DONE}
 
 
 def test_a_done_run_that_failed_stops_what_depends_on_it_without_being_reported_again(project):
     table, expander, graph, first, second = _two_sources(project)
     executor = _Executor()
-    failed = {first: protocol.ResultEnvelope(first, protocol.FAILED)}
+    failed = {first: protocol.ResultEnvelope(first, protocol.Status.FAILED)}
     after = scheduler.Scheduler(graph, table, expander, executor, _Hooks(), keep_going=True, done=failed).run()  # ty: ignore[invalid-argument-type]
     assert executor.started == [second]
-    assert after.status[first] == scheduler.FAILED
+    assert after.status[first] == scheduler.RunStatus.FAILED
     (consumer,) = (r for r in graph.runs if r not in (first, second))
-    assert after.status[consumer] == scheduler.NOT_RUN and after.cause[consumer] == first
+    assert after.status[consumer] == scheduler.RunStatus.NOT_RUN and after.cause[consumer] == first
 
 
 def test_a_scheduler_given_some_runs_says_so_when_one_waits_for_another(project):
@@ -663,7 +665,7 @@ def test_a_scheduler_given_a_second_source_that_shares_a_dependency_with_a_done_
     done = {r: first.results[r] for r in (by_name["cfg"], by_name["sa"])}
     second = _scheduler(graph, table, expander, executor, only={by_name["sb"]}, done=done).run()
     assert executor.started == [by_name["sb"]]
-    assert second.status[by_name["sb"]] == scheduler.DONE
+    assert second.status[by_name["sb"]] == scheduler.RunStatus.DONE
 
 
 def test_a_module_with_a_dot_in_its_name_binds_a_source_a_worker_can_find(project):
@@ -706,7 +708,7 @@ def test_one_worker_keeps_apart_the_sources_of_two_zestfiles_that_share_a_link_p
     results = {}
     for spec, loaded in ((spec_one, first), (spec_two, second)):
         envelope = runtime.run(worker_item(project, spec, loaded))
-        assert envelope.status == protocol.OK, envelope.error
+        assert envelope.status == protocol.Status.OK, envelope.error
         assert envelope.value is not None
         results[spec.locator.zestfile] = pickle.loads(envelope.value)
     assert results[first.path] == [project / "a.toml"]

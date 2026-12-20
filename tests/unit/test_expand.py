@@ -4,14 +4,16 @@ import pytest
 
 from zest.core import ir
 from zest.core.check import check
-from zest.core.decide import EVALUATE, PLAN, RUN, UNKNOWN, Facts, decide
+from zest.core.decide import Facts, Outcome, Phase, decide
 from zest.core.encoding import encode
 from zest.core.errors import Error, UsageError
 from zest.core.expand import Expander
 from zest.core.ir import Choose, Each, Link, ParamSlot, TaskSpec
 
+NO_FLAGS = ir.Flag(0)
 
-def spec(name, params=(), links=(), kind=ir.TASK, flags=0):
+
+def spec(name, params=(), links=(), kind=ir.Kind.TASK, flags=NO_FLAGS):
     return TaskSpec(
         id=ir.task_id(name),
         full_path=name,
@@ -27,7 +29,7 @@ def spec(name, params=(), links=(), kind=ir.TASK, flags=0):
 def value(name, default=None, keyed=True, sweep=None):
     return ParamSlot(
         name,
-        ir.VALUE,
+        ir.Role.VALUE,
         "",
         None if default is None else encode(default),
         keyed,
@@ -37,7 +39,7 @@ def value(name, default=None, keyed=True, sweep=None):
 
 
 def needs_slot(name):
-    return ParamSlot(name, ir.NEEDS, "", None, True, False)
+    return ParamSlot(name, ir.Role.NEEDS, "", None, True, False)
 
 
 def tid(name):
@@ -45,7 +47,7 @@ def tid(name):
 
 
 def each_list(param, values):
-    return Each(param, ir.EACH_LIST, tuple(encode(v) for v in values))
+    return Each(param, ir.EachKind.LIST, tuple(encode(v) for v in values))
 
 
 class Ask:
@@ -214,7 +216,7 @@ def test_several_each_values_give_every_combination_in_declared_order():
 
 def test_each_over_a_function_of_parameters_uses_the_dependants_values():
     sim = spec("sim", [value("seed")])
-    cb = Each("seed", ir.EACH_CALLBACK, callback="cb", args=("n",))
+    cb = Each("seed", ir.EachKind.CALLBACK, callback="cb", args=("n",))
     reg = spec("reg", [value("n"), needs_slot("r")], [Link("r", sim.id, each=(cb,))])
     ask = Ask({"cb": lambda n: range(int(n))})
     _, graph, _ = build([sim, reg], ["reg"], {"n": "3"}, ask)
@@ -338,7 +340,7 @@ def test_unknown_names_are_errors_with_suggestions(key, text):
 
 
 def test_a_name_that_only_a_dependency_or_output_slot_has_cant_be_set():
-    t = spec("t", [needs_slot("f"), ParamSlot("out", ir.OUT, "", None, True, False)])
+    t = spec("t", [needs_slot("f"), ParamSlot("out", ir.Role.OUT, "", None, True, False)])
     for key in ("f", "out"):
         with pytest.raises(UsageError, match=f"`{key}` of `t` is .*can't be set"):
             build([t], ["t"], {key: "x"})
@@ -360,7 +362,7 @@ def test_a_dependency_cycle_is_an_error():
 def test_each_over_a_task_is_a_deferred_node_until_its_values_arrive():
     props = spec("props")
     prove = spec("prove", [value("prop")])
-    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
     top = spec("from_task", [needs_slot("r")], [link])
     expander, graph, table = build([props, prove, top], ["from_task"])
     assert names(graph, table, graph.order) == ["props", "from_task"]
@@ -379,7 +381,7 @@ def test_each_over_a_task_is_a_deferred_node_until_its_values_arrive():
 
 def test_a_deferred_node_with_no_values_gives_an_empty_mapping():
     props, prove = spec("props"), spec("prove", [value("prop")])
-    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
     top = spec("top", [needs_slot("r")], [link])
     expander, graph, _ = build([props, prove, top], ["top"])
     [node] = graph.deferred.values()
@@ -389,7 +391,7 @@ def test_a_deferred_node_with_no_values_gives_an_empty_mapping():
 
 def test_deferred_points_share_runs_with_the_rest_of_the_graph():
     props, prove = spec("props"), spec("prove", [value("prop")])
-    link = Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
     top = spec(
         "top",
         [needs_slot("r"), needs_slot("one")],
@@ -402,30 +404,30 @@ def test_deferred_points_share_runs_with_the_rest_of_the_graph():
 
 
 def test_decide_evaluates_a_source():
-    assert decide(Facts(kind=ir.SOURCE)).outcome == EVALUATE
+    assert decide(Facts(kind=ir.Kind.SOURCE)).outcome == Outcome.EVALUATE
 
 
 def test_decide_runs_a_task_that_isnt_cached():
-    d = decide(Facts(flags=0))
-    assert (d.outcome, d.reason) == (RUN, ("not-cached",))
+    d = decide(Facts(flags=ir.Flag(0)))
+    assert (d.outcome, d.reason) == (Outcome.RUN, ("not-cached",))
 
 
 def test_decide_runs_a_cached_task_whose_inputs_are_known_because_there_is_no_entry():
-    d = decide(Facts(flags=ir.CACHED))
-    assert (d.outcome, d.reason) == (RUN, ("no-entry",))
+    d = decide(Facts(flags=ir.Flag.CACHED))
+    assert (d.outcome, d.reason) == (Outcome.RUN, ("no-entry",))
 
 
 def test_decide_says_unknown_for_a_cached_task_with_a_pending_run():
-    d = decide(Facts(phase=PLAN, flags=ir.CACHED, pending="r1"))
-    assert (d.outcome, d.reason) == (UNKNOWN, ("pending", "r1"))
+    d = decide(Facts(phase=Phase.PLAN, flags=ir.Flag.CACHED, pending="r1"))
+    assert (d.outcome, d.reason) == (Outcome.UNKNOWN, ("pending", "r1"))
 
 
 def test_decide_runs_always_rerun_and_downstream_of_interactive_with_their_reasons():
-    assert decide(Facts(flags=ir.CACHED | ir.ALWAYS, pending="r1")).reason == ("always",)
-    assert decide(Facts(flags=ir.CACHED, rerun=True)).reason == ("rerun",)
-    d = decide(Facts(flags=ir.CACHED, downstream_of_interactive=True))
-    assert (d.outcome, d.reason) == (RUN, ("downstream-of-interactive",))
+    assert decide(Facts(flags=ir.Flag.CACHED | ir.Flag.ALWAYS, pending="r1")).reason == ("always",)
+    assert decide(Facts(flags=ir.Flag.CACHED, rerun=True)).reason == ("rerun",)
+    d = decide(Facts(flags=ir.Flag.CACHED, downstream_of_interactive=True))
+    assert (d.outcome, d.reason) == (Outcome.RUN, ("downstream-of-interactive",))
 
 
 def test_decide_runs_an_interactive_task():
-    assert decide(Facts(flags=ir.INTERACTIVE_FLAG)).reason == ("interactive",)
+    assert decide(Facts(flags=ir.Flag.INTERACTIVE)).reason == ("interactive",)

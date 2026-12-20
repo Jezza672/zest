@@ -3,10 +3,11 @@
 import os
 import shutil
 import stat
+from typing import Any
 
 import pytest
 
-from zest.core import decide
+from zest.core import decide, ir
 from zest.state import entries, facts, logs, restore
 from zest.state.layout import create_root
 
@@ -48,7 +49,13 @@ def source(tmp_path, name: str, data: bytes) -> str:
 
 def out_file(tmp_path, rel, data, mode=0o644) -> entries.OutFile:
     return entries.OutFile(
-        rel, entries.FILE, mode, len(data), b"d" * 32, None, source(tmp_path, "src-" + rel.replace("/", "_"), data)
+        rel,
+        entries.FileKind.FILE,
+        mode,
+        len(data),
+        b"d" * 32,
+        None,
+        source(tmp_path, "src-" + rel.replace("/", "_"), data),
     )
 
 
@@ -127,7 +134,7 @@ def test_a_file_that_changed_after_it_was_hashed_isnt_stored(layout, tmp_path):
         data = b"x" * size
         path = source(tmp_path, f"f{size}", data)
         seen = os.stat(path)
-        file = entries.OutFile("", entries.FILE, 0o644, size, b"d" * 32, None, path, "", None)
+        file = entries.OutFile("", entries.FileKind.FILE, 0o644, size, b"d" * 32, None, path, "", None)
         file = file._replace(seen=(seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns, seen.st_ino, seen.st_dev))
         out = entries.OutLocation(str(tmp_path / "o"), (file,))
         assert entries.store(layout, new_entry(layout, [out], key=f"{size:064x}")).published
@@ -202,12 +209,12 @@ def stored_entry(layout, tmp_path, files):
 
 def test_a_restore_keeps_permissions_symlinks_and_empty_directories(layout, tmp_path):
     files = [
-        entries.OutFile("", entries.DIR, 0o755),
+        entries.OutFile("", entries.FileKind.DIR, 0o755),
         out_file(tmp_path, "run.sh", b"#!/bin/sh\n", 0o755),
         out_file(tmp_path, "sub/data.txt", b"data", 0o600),
-        entries.OutFile("sub", entries.DIR, 0o755),
-        entries.OutFile("empty", entries.DIR, 0o700),
-        entries.OutFile("link", entries.LINK, 0o777, target="run.sh"),
+        entries.OutFile("sub", entries.FileKind.DIR, 0o755),
+        entries.OutFile("empty", entries.FileKind.DIR, 0o700),
+        entries.OutFile("link", entries.FileKind.LINK, 0o777, target="run.sh"),
     ]
     location, entry = stored_entry(layout, tmp_path, files)
     restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
@@ -222,7 +229,7 @@ def test_a_restore_keeps_permissions_symlinks_and_empty_directories(layout, tmp_
 def test_a_restore_of_a_large_file_reproduces_it(layout, tmp_path):
     data = os.urandom(entries.LARGE + 5)
     location, entry = stored_entry(
-        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big.bin", data)]
+        layout, tmp_path, [entries.OutFile("", entries.FileKind.DIR, 0o755), out_file(tmp_path, "big.bin", data)]
     )
     restore.restore(layout, entry, "run-1", "tid/" + "ab" * 32, {})
     assert read_bytes(f"{location}/big.bin") == data
@@ -231,7 +238,7 @@ def test_a_restore_of_a_large_file_reproduces_it(layout, tmp_path):
 def test_a_restored_large_file_is_a_copy_that_never_shares_the_cached_file(layout, tmp_path):
     data = os.urandom(entries.LARGE + 5)
     location, entry = stored_entry(
-        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big.bin", data)]
+        layout, tmp_path, [entries.OutFile("", entries.FileKind.DIR, 0o755), out_file(tmp_path, "big.bin", data)]
     )
     number = entry.outputs[0][1][1].large
     assert number is not None
@@ -245,7 +252,9 @@ def test_a_restored_large_file_is_a_copy_that_never_shares_the_cached_file(layou
 
 def test_a_restore_of_an_entry_replaced_meanwhile_raises_entry_gone(layout, tmp_path):
     _location, entry = stored_entry(
-        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big", b"z" * entries.LARGE)]
+        layout,
+        tmp_path,
+        [entries.OutFile("", entries.FileKind.DIR, 0o755), out_file(tmp_path, "big", b"z" * entries.LARGE)],
     )
     other = out_file(tmp_path, "big", b"y" * entries.LARGE)
     replacement = new_entry(layout, [entries.OutLocation(str(tmp_path / "out"), (other,))], value=b"other")
@@ -256,7 +265,7 @@ def test_a_restore_of_an_entry_replaced_meanwhile_raises_entry_gone(layout, tmp_
 
 def test_a_restore_stops_at_a_foreign_file_and_leaves_it(layout, tmp_path):
     location, entry = stored_entry(
-        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "a.txt", b"new")]
+        layout, tmp_path, [entries.OutFile("", entries.FileKind.DIR, 0o755), out_file(tmp_path, "a.txt", b"new")]
     )
     os.makedirs(location)
     with open(f"{location}/mine.txt", "w") as f:
@@ -270,7 +279,9 @@ def test_a_restore_stops_at_a_foreign_file_and_leaves_it(layout, tmp_path):
 
 def test_a_restore_of_a_vanished_entry_raises_entry_gone(layout, tmp_path):
     _location, entry = stored_entry(
-        layout, tmp_path, [entries.OutFile("", entries.DIR, 0o755), out_file(tmp_path, "big", b"z" * entries.LARGE)]
+        layout,
+        tmp_path,
+        [entries.OutFile("", entries.FileKind.DIR, 0o755), out_file(tmp_path, "big", b"z" * entries.LARGE)],
     )
     shutil.rmtree(entry.path)
     with pytest.raises(entries.EntryGone):
@@ -283,14 +294,14 @@ def test_a_restore_of_a_vanished_entry_raises_entry_gone(layout, tmp_path):
 def test_a_stored_log_reads_back_and_is_compressed(layout, tmp_path):
     live = str(tmp_path / "live")
     writer = logs.LogWriter(live)
-    writer.write(logs.STDOUT, b"hello " * 1000)
-    writer.write(logs.WARNING, b"careful")
+    writer.write(logs.LogKind.STDOUT, b"hello " * 1000)
+    writer.write(logs.LogKind.WARNING, b"careful")
     writer.close()
     assert logs.store(layout, live, "inv-1")
     assert os.path.getsize(logs.stored_path(layout, "inv-1")) < os.path.getsize(live)
     records = logs.read_stored(layout, "inv-1")
     assert records is not None
-    assert [r.kind for r in records] == [logs.STDOUT, logs.WARNING]
+    assert [r.kind for r in records] == [logs.LogKind.STDOUT, logs.LogKind.WARNING]
     assert records[1].data == b"careful"
 
 
@@ -308,27 +319,27 @@ def test_an_empty_log_is_stored_and_reads_back_empty(layout, tmp_path):
 
 # the decision table -----------------------------------------------------------------------------------------
 
-CACHED = decide.CACHED
-HOLD, MISS = decide.HOLDS, decide.MISSING
+CACHED = ir.Flag.CACHED
+HOLD, MISS = decide.LocationState.HOLDS, decide.LocationState.MISSING
 
 
 def outcome(**kw) -> str:
-    base = {"flags": CACHED, "key": b"k", "entry": object(), "locations": (HOLD,)}
+    base: dict[str, Any] = {"flags": CACHED, "key": b"k", "entry": object(), "locations": (HOLD,)}
     base.update(kw)
     return decide.decide(decide.Facts(**base)).outcome
 
 
 def test_a_source_is_evaluated():
-    assert decide.decide(decide.Facts(kind=decide.SOURCE)).outcome == decide.EVALUATE
+    assert decide.decide(decide.Facts(kind=ir.Kind.SOURCE)).outcome == decide.Outcome.EVALUATE
 
 
 def test_a_cached_task_with_an_entry_and_its_outputs_in_place_is_up_to_date():
-    assert outcome() == decide.UP_TO_DATE
+    assert outcome() == decide.Outcome.UP_TO_DATE
 
 
 def test_a_cached_task_with_an_entry_and_outputs_not_in_place_is_restored():
-    for state in (decide.MISSING, decide.OTHER, decide.BEING_WRITTEN):
-        assert outcome(locations=(HOLD, state)) == decide.RESTORE
+    for state in (decide.LocationState.MISSING, decide.LocationState.OTHER, decide.LocationState.BEING_WRITTEN):
+        assert outcome(locations=(HOLD, state)) == decide.Outcome.RESTORE
 
 
 def test_a_hash_clash_at_lookup_is_a_miss(layout):
@@ -341,30 +352,30 @@ def test_a_hash_clash_at_lookup_is_a_miss(layout):
 
 
 def test_a_cached_task_with_no_entry_runs():
-    assert outcome(entry=None) == decide.RUN
+    assert outcome(entry=None) == decide.Outcome.RUN
     assert decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=None)).reason == ("no-entry",)
 
 
 def test_a_task_with_nothing_to_place_and_an_entry_is_up_to_date():
-    assert outcome(locations=()) == decide.UP_TO_DATE
+    assert outcome(locations=()) == decide.Outcome.UP_TO_DATE
 
 
 def test_a_task_with_no_key_runs_even_with_an_entry():
-    assert outcome(key=None) == decide.RUN
+    assert outcome(key=None) == decide.Outcome.RUN
 
 
 def test_rerun_always_and_uncached_tasks_run_even_with_an_entry():
     rerun = decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=object(), rerun=True))
-    assert (rerun.outcome, rerun.reason) == (decide.RUN, ("rerun",))
-    assert outcome(flags=CACHED | decide.ALWAYS) == decide.RUN
-    assert outcome(flags=0) == decide.RUN
+    assert (rerun.outcome, rerun.reason) == (decide.Outcome.RUN, ("rerun",))
+    assert outcome(flags=CACHED | ir.Flag.ALWAYS) == decide.Outcome.RUN
+    assert outcome(flags=0) == decide.Outcome.RUN
 
 
 def test_a_task_with_pending_inputs_is_unknown():
     result = decide.decide(decide.Facts(flags=CACHED, pending="r1"))
-    assert (result.outcome, result.reason) == (decide.UNKNOWN, ("pending", "r1"))
+    assert (result.outcome, result.reason) == (decide.Outcome.UNKNOWN, ("pending", "r1"))
 
 
 def test_a_modifies_task_runs():
     result = decide.decide(decide.Facts(flags=CACHED, key=b"k", entry=object(), modifies=1))
-    assert (result.outcome, result.reason) == (decide.RUN, ("modifies",))
+    assert (result.outcome, result.reason) == (decide.Outcome.RUN, ("modifies",))

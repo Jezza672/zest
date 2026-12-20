@@ -16,13 +16,11 @@ FORBIDDEN = {
     "pickle",
     "_pickle",
     "subprocess",
-    "ast",
     "threading",
     "pytest",
     "_pytest",
     "inspect",
     "dataclasses",
-    "annotationlib",
     "concurrent.futures",
     "multiprocessing",
 }

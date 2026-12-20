@@ -2,6 +2,7 @@
 
 import os
 import struct
+from enum import IntEnum
 from typing import NamedTuple
 
 from zest._version import __version__
@@ -10,11 +11,15 @@ from zest.core.ir import Locator
 PROTOCOL = 1
 MARKER = b"ZEST"
 
-# ResultEnvelope.status
-OK = 0
-FAILED = 1
-CANCELLED = 2
-NOT_STORED = 3
+
+class Status(IntEnum):
+    """How a run ended, as `ResultEnvelope.status` reports it."""
+
+    OK = 0
+    FAILED = 1
+    CANCELLED = 2
+    NOT_STORED = 3
+
 
 # The words that mark a run's warning about `local=` patterns that match nothing; the invoker shows it once per task.
 UNMATCHED_LOCAL = "` has `local=` pattern"
@@ -121,7 +126,7 @@ class ResultEnvelope(NamedTuple):
     found up to date or restored."""
 
     run: str
-    status: int
+    status: Status
     value: bytes | None = None  # the pickled return value
     result_digest: bytes | None = None
     paths: tuple = ()

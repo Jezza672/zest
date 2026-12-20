@@ -7,30 +7,38 @@ failure, and runs already started finish.
 """
 
 import heapq
-from collections import namedtuple
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from typing import Protocol
+from enum import StrEnum
+from typing import NamedTuple, Protocol
 
 from zest.core.encoding import Encoded
 from zest.core.errors import UsageError
 from zest.core.expand import Deferred, Expander, Graph
-from zest.core.ir import SOURCE, RunId, TaskSpec
+from zest.core.ir import Kind, RunId, TaskSpec
 from zest.exec import protocol
 from zest.exec.executors.base import Executor
 from zest.exec.follow import Follower
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
 
-PENDING = "pending"
-RUNNING = "running"
-DONE = "done"
-FAILED = "failed"
-NOT_RUN = "not run"
 
-Summary = namedtuple("Summary", "status results cause")
-Summary.__doc__ = """What happened to every run. `status` maps a run id to PENDING (never started), DONE, FAILED or
-NOT_RUN; `results` holds the envelope of each run that finished; `cause` maps a NOT_RUN run to the run whose
-failure stopped it."""
+class RunStatus(StrEnum):
+    """Where a run stands in the schedule."""
+
+    PENDING = "pending"  # not started
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    NOT_RUN = "not run"
+
+
+class Summary(NamedTuple):
+    """What happened to every run."""
+
+    status: dict[RunId, RunStatus]
+    results: dict[RunId, ResultEnvelope]  # the envelope of each run that finished
+    cause: dict[RunId, RunId]  # for a NOT_RUN run, the run whose failure stopped it
+
 
 RESTORE_THREADS = 4  # restores wait on the filesystem, so they run on threads of their own and need no run slot
 
@@ -111,7 +119,7 @@ class Scheduler:
         self.max_running = max_running
         self._only = only
         self._done = dict(done or {})
-        self._status: dict[RunId, str] = {}
+        self._status: dict[RunId, RunStatus] = {}
         self._results: dict[RunId, ResultEnvelope] = {}
         self._cause: dict[RunId, RunId] = {}
         self._needs: dict[str, set[str]] = {}  # run or node -> what it still waits for
@@ -151,9 +159,9 @@ class Scheduler:
                     self._restored(future, self._restoring.pop(future))
         finally:
             for run, _, _ in self._running.values():
-                self._status[run] = FAILED
+                self._status[run] = RunStatus.FAILED
             for run in self._restoring.values():
-                self._status[run] = FAILED
+                self._status[run] = RunStatus.FAILED
             if self._pool is not None:
                 self._pool.shutdown(wait=True, cancel_futures=True)
         return Summary(self._status, self._results, self._cause)
@@ -175,7 +183,7 @@ class Scheduler:
                 rid = heapq.heappop(self._ready)[1]
             else:
                 break
-            if self._status[rid] == PENDING:
+            if self._status[rid] == RunStatus.PENDING:
                 self._start(rid)
             if full:
                 return bool(self._ready)
@@ -188,14 +196,14 @@ class Scheduler:
         before it has found all it waits for.
         """
         for rid in runs:
-            self._status[rid] = PENDING
+            self._status[rid] = RunStatus.PENDING
             self._rank[rid] = len(self._rank)
             self._needs[rid] = set()
             if rid in self._done:
                 self._results[rid] = self._done[rid]
-                self._status[rid] = DONE if self._done[rid].status == protocol.OK else FAILED
-                self._failed = self._failed or self._status[rid] == FAILED
-        runs = [r for r in runs if self._status[r] == PENDING]
+                self._status[rid] = RunStatus.DONE if self._done[rid].status == protocol.Status.OK else RunStatus.FAILED
+                self._failed = self._failed or self._status[rid] == RunStatus.FAILED
+        runs = [r for r in runs if self._status[r] == RunStatus.PENDING]
         doomed: list[tuple[RunId, RunId]] = []
         nodes: list[str] = []
         for rid in runs:
@@ -206,7 +214,10 @@ class Scheduler:
                         raise ValueError(
                             f"run {rid} waits for a fan-out, which a scheduler given only some runs can't expand"
                         )
-                    failed = next((p for _, p in node.awaiting if self._status.get(p) in (FAILED, NOT_RUN)), None)
+                    failed = next(
+                        (p for _, p in node.awaiting if self._status.get(p) in (RunStatus.FAILED, RunStatus.NOT_RUN)),
+                        None,
+                    )
                     if failed is not None:
                         doomed.append((rid, failed))
                         continue
@@ -216,7 +227,7 @@ class Scheduler:
                 for producer in edge.producers:
                     if producer not in self._status:
                         raise ValueError(f"run {rid} waits for run {producer}, which this scheduler wasn't given")
-                    if self._status[producer] in (FAILED, NOT_RUN):
+                    if self._status[producer] in (RunStatus.FAILED, RunStatus.NOT_RUN):
                         doomed.append((rid, producer))
                     else:
                         self._wait(rid, producer)
@@ -234,7 +245,7 @@ class Scheduler:
             self._wait(node.id, producer)
 
     def _wait(self, who: str, prerequisite: str) -> None:
-        if self._status.get(prerequisite) == DONE:
+        if self._status.get(prerequisite) == RunStatus.DONE:
             return
         self._needs[who].add(prerequisite)
         self._waiters.setdefault(prerequisite, []).append(who)
@@ -245,7 +256,7 @@ class Scheduler:
             return
         if who in self._nodes:
             self._expand(self._nodes.pop(who))
-        elif self._status.get(who) == PENDING and who not in self._queued:
+        elif self._status.get(who) == RunStatus.PENDING and who not in self._queued:
             self._queued.add(who)
             heapq.heappush(self._ready, (self._rank[who], who))
 
@@ -258,7 +269,7 @@ class Scheduler:
             if problem is not None:
                 raise UsageError(problem)
         except UsageError as e:
-            self._status[consumer] = FAILED
+            self._status[consumer] = RunStatus.FAILED
             self.hooks.failed(consumer, ErrorInfo("FanOutFailed", str(e), "", True))
             self._failed = True
             self._stop_dependants(consumer, consumer)
@@ -266,7 +277,7 @@ class Scheduler:
         self._add([r.id for r in delta.runs])
         self._needs[consumer].discard(node.id)
         for producer in delta.edge.producers:
-            if self._status[producer] in (FAILED, NOT_RUN):
+            if self._status[producer] in (RunStatus.FAILED, RunStatus.NOT_RUN):
                 self._not_run(consumer, producer)
                 return
             self._wait(consumer, producer)
@@ -280,17 +291,17 @@ class Scheduler:
                 if waiter in self._nodes:
                     self._needs.pop(waiter, None)
                     waiter = self._nodes.pop(waiter).consumer
-                if self._status.get(waiter) == PENDING:
-                    self._status[waiter] = NOT_RUN
+                if self._status.get(waiter) == RunStatus.PENDING:
+                    self._status[waiter] = RunStatus.NOT_RUN
                     self._cause[waiter] = cause
                     todo.append(waiter)
 
     def _not_run(self, run: RunId, cause: RunId) -> None:
         """`run` can't run because `cause` (or what stopped `cause`) failed."""
-        if self._status.get(run) != PENDING:
+        if self._status.get(run) != RunStatus.PENDING:
             return
         root = self._cause.get(cause, cause)
-        self._status[run] = NOT_RUN
+        self._status[run] = RunStatus.NOT_RUN
         self._cause[run] = root
         self._stop_dependants(run, root)
 
@@ -310,7 +321,7 @@ class Scheduler:
         if hit is not None:
             if self._pool is None:
                 self._pool = ThreadPoolExecutor(RESTORE_THREADS, thread_name_prefix="zest-restore")
-            self._status[rid] = RUNNING
+            self._status[rid] = RunStatus.RUNNING
             self._restoring[self._pool.submit(hit)] = rid
             return
         if len(self._running) >= self.max_running:
@@ -318,7 +329,7 @@ class Scheduler:
             return
         item = self.hooks.item(rid, self._results)
         handle = self.executor.start(item, {})
-        self._status[rid] = RUNNING
+        self._status[rid] = RunStatus.RUNNING
         self._running[handle] = (rid, Follower(item.log), item)
 
     def _restored(self, future: Future, rid: RunId) -> None:
@@ -332,7 +343,7 @@ class Scheduler:
             self._complete(rid, envelope)
             return
         self._missed.add(rid)
-        self._status[rid] = PENDING
+        self._status[rid] = RunStatus.PENDING
         heapq.heappush(self._ready, (self._rank[rid], rid))
 
     def _finish(self, end) -> None:
@@ -343,14 +354,14 @@ class Scheduler:
         if envelope is None:
             envelope = ResultEnvelope(
                 run=item.run,
-                status=protocol.FAILED,
+                status=protocol.Status.FAILED,
                 error=ErrorInfo("WorkerDied", died_message(end.status, end.detail), "", True),
             )
-        if envelope.status == protocol.OK and self.specs[self.graph.runs[rid].task].kind == SOURCE:
+        if envelope.status == protocol.Status.OK and self.specs[self.graph.runs[rid].task].kind == Kind.SOURCE:
             problem = self.hooks.check_source(rid, envelope)
             if problem is not None:
                 error = ErrorInfo("CheckFailed", problem, "", True)
-                envelope = envelope._replace(status=protocol.FAILED, error=error)
+                envelope = envelope._replace(status=protocol.Status.FAILED, error=error)
         self._complete(rid, envelope)
 
     def _complete(self, rid: RunId, envelope: ResultEnvelope) -> None:
@@ -358,18 +369,18 @@ class Scheduler:
         try:
             self.hooks.finished(rid, envelope)
         except (UsageError, OSError) as e:
-            if envelope.status == protocol.OK:
+            if envelope.status == protocol.Status.OK:
                 envelope = _failed_envelope(rid, "FinishFailed", e)
         self._results[rid] = envelope
-        if envelope.status == protocol.OK:
-            self._status[rid] = DONE
+        if envelope.status == protocol.Status.OK:
+            self._status[rid] = RunStatus.DONE
             for waiter in self._waiters.pop(rid, ()):
                 if waiter not in self._needs:
                     continue  # a node that was dropped when another producer failed
                 self._needs[waiter].discard(rid)
                 self._settle(waiter)
         else:
-            self._status[rid] = FAILED
+            self._status[rid] = RunStatus.FAILED
             self._failed = True
             self.hooks.failed(rid, envelope.error or ErrorInfo("Failed", "the task failed", "", True))
             self._stop_dependants(rid, rid)
@@ -377,7 +388,7 @@ class Scheduler:
 
 def _failed_envelope(rid: RunId, kind: str, error: Exception) -> ResultEnvelope:
     """The result of a run that couldn't be decided, restored or finished because of `error`."""
-    return ResultEnvelope(run=rid, status=protocol.FAILED, error=ErrorInfo(kind, str(error), "", True))
+    return ResultEnvelope(run=rid, status=protocol.Status.FAILED, error=ErrorInfo(kind, str(error), "", True))
 
 
 def died_message(status: int | None, detail: str = "") -> str:

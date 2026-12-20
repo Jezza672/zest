@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from zest.state import layout, manifests, restore
+from zest.state import entries, layout, manifests, restore
 
 
 def _setup(tmp_path):
@@ -37,7 +37,7 @@ def test_being_written_accounts_for_nothing(tmp_path):
     done = manifests.finish(lay, out, "r")
     assert manifests.accounts_for(done, "f", os.path.join(out, "f"), now)
     begun = manifests.begin(lay, out, "r")
-    assert begun.state == manifests.BEING_WRITTEN and not manifests.accounts_for(
+    assert begun.state == manifests.ManifestState.BEING_WRITTEN and not manifests.accounts_for(
         begun, "f", os.path.join(out, "f"), now
     )
     assert not manifests.accounts_for(None, "f", os.path.join(out, "f"), now)
@@ -59,7 +59,11 @@ def test_scan_records_links_dirs_and_missing_locations(tmp_path):
     os.makedirs(os.path.join(out, "d"))
     os.symlink("d", os.path.join(out, "l"))
     found = manifests.scan(out)
-    assert found["d"].kind == manifests.DIR and found["l"].kind == manifests.LINK and found["l"].target == "d"
+    assert (
+        found["d"].kind == entries.FileKind.DIR
+        and found["l"].kind == entries.FileKind.LINK
+        and found["l"].target == "d"
+    )
 
 
 def test_empty_deletes_what_the_manifest_accounts_for_and_rescues_the_rest(tmp_path):
@@ -130,7 +134,7 @@ def test_finish_with_a_scan_from_before_keeps_what_the_old_manifest_accounts_for
     Path(os.path.join(out, "ours.txt")).write_text("ours")
     Path(os.path.join(out, "theirs.txt")).write_text("theirs")
     scanned = manifests.scan(out)
-    old = manifests.Manifest("i", manifests.WRITTEN, "r0", None, (), {"ours.txt": scanned["ours.txt"]})
+    old = manifests.Manifest("i", manifests.ManifestState.WRITTEN, "r0", None, (), {"ours.txt": scanned["ours.txt"]})
     before = manifests.scan(out)
     done = manifests.finish(lay, out, "r", before=before, old=old)
     assert list(done.files) == ["ours.txt"]

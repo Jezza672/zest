@@ -133,7 +133,7 @@ def sh(command, *, quiet: bool = False, check: bool = True, cwd=None, env=None, 
                     continue
                 chunks[key.data].append(data)
                 if quiet:
-                    capture.write_quiet(logs.STDOUT if key.data == 1 else logs.STDERR, data)
+                    capture.write_quiet(logs.LogKind.STDOUT if key.data == 1 else logs.LogKind.STDERR, data)
                 else:
                     _forward(key.data, data)
         code = proc.wait()

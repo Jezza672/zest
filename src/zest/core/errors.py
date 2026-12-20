@@ -1,6 +1,6 @@
 """Typed errors that carry plain data. `surfaces/cli` maps each to one exit code (J49)."""
 
-from collections import namedtuple
+from typing import NamedTuple
 
 
 class ZestError(Exception):
@@ -27,5 +27,7 @@ class RunFailed(ZestError):
     exit_code = 1
 
 
-Error = namedtuple("Error", "message")
-Error.__doc__ = "What a callback returns when it can't give a value: a message for the user."
+class Error(NamedTuple):
+    """What a callback returns when it can't give a value."""
+
+    message: str  # for the user

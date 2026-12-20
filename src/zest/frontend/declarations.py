@@ -9,11 +9,12 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from zest.core import ir
-from zest.core.ir import ALWAYS, CACHED, HIDDEN, TEST
 from zest.frontend import ownership
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+_NO_FLAGS = ir.Flag(0)
 
 
 class TaskFailed(Exception):
@@ -34,10 +35,10 @@ class TaskDecl:
     def __init__(
         self,
         fn,
-        flags: int = 0,
+        flags: ir.Flag = _NO_FLAGS,
         fixed: dict | None = None,
         base: TaskDecl | None = None,
-        kind: int = ir.TASK,
+        kind: ir.Kind = ir.Kind.TASK,
     ):
         self.fn = fn
         self.kind = kind
@@ -103,7 +104,7 @@ def _implicit(obj):
 def hidden(fn):
     """Mark a task as hidden: it can be run by name but isn't in the task list."""
     task = _task_of(fn, "hidden")
-    task.flags |= HIDDEN
+    task.flags |= ir.Flag.HIDDEN
     return task
 
 
@@ -281,8 +282,8 @@ def source(*args, allow_empty: bool = False, exclude: Sequence[str | os.PathLike
         task.static = (args, allow_empty, omitted)
     else:
         raise TypeError("`source` takes a function, or the file names and globs of a static source")
-    task.kind = ir.SOURCE
-    task.flags |= ALWAYS | HIDDEN
+    task.kind = ir.Kind.SOURCE
+    task.flags |= ir.Flag.ALWAYS | ir.Flag.HIDDEN
     return task
 
 
@@ -318,14 +319,14 @@ def modifies(*patterns: str):
 def always(fn):
     """Mark a task as never cached, even if it produces files."""
     task = _task_of(fn, "always")
-    task.flags |= ALWAYS
+    task.flags |= ir.Flag.ALWAYS
     return task
 
 
 def test(fn):
     """Mark a task as a test. A test is cached: it is skipped while its inputs haven't changed."""
     task = _task_of(fn, "test")
-    task.flags |= TEST | CACHED
+    task.flags |= ir.Flag.TEST | ir.Flag.CACHED
     return task
 
 
@@ -336,7 +337,7 @@ def cached(fn=None, *, local=(), version=None, fingerprint=None):
 
     def apply(f):
         task = _task_of(f, "cached")
-        task.flags |= CACHED
+        task.flags |= ir.Flag.CACHED
         task.local = tuple(local)
         task.version = version
         task.fingerprint = fingerprint

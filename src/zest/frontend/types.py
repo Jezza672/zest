@@ -10,10 +10,9 @@ import enum
 import os
 import sys
 import types
-from collections import namedtuple
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from zest.core import ir
 from zest.frontend import declarations
@@ -360,10 +359,21 @@ def _is_typing(origin: object, name: str) -> bool:
     return typing is not None and origin is getattr(typing, name, None)
 
 
-class Parameter(namedtuple("Parameter", "name kind hint default")):
+class ParameterKind(enum.StrEnum):
+    """How a parameter of a function is passed."""
+
+    POSITIONAL = "positional"
+    KEYWORD = "keyword"
+    VARARGS = "varargs"
+
+
+class Parameter(NamedTuple):
     """One parameter of a task or `@parameter` function, as read from its code object."""
 
-    __slots__ = ()
+    name: str
+    kind: ParameterKind
+    hint: Any  # the annotation, MISSING when there is none
+    default: Any  # MISSING when there is none
 
 
 def read_parameters(fn: types.FunctionType) -> list[Parameter]:
@@ -381,7 +391,7 @@ def read_parameters(fn: types.FunctionType) -> list[Parameter]:
         found.append(
             Parameter(
                 names[index],
-                "positional",
+                ParameterKind.POSITIONAL,
                 annotations.get(names[index], MISSING),
                 default,
             )
@@ -391,14 +401,14 @@ def read_parameters(fn: types.FunctionType) -> list[Parameter]:
         found.append(
             Parameter(
                 name,
-                "keyword",
+                ParameterKind.KEYWORD,
                 annotations.get(name, MISSING),
                 kwdefaults.get(name, MISSING),
             )
         )
     if code.co_flags & _VARARGS:
         name = names[positional + keyword_only]
-        found.append(Parameter(name, "varargs", annotations.get(name, MISSING), MISSING))
+        found.append(Parameter(name, ParameterKind.VARARGS, annotations.get(name, MISSING), MISSING))
     return found
 
 
@@ -411,10 +421,16 @@ def annotations_of(fn: types.FunctionType) -> dict:
         return dict(annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF))
 
 
-class Info(namedtuple("Info", "name role converter default keyed kind template", defaults=(None,))):
+class Info(NamedTuple):
     """What lowering and conversion need to know about one parameter."""
 
-    __slots__ = ()
+    name: str
+    role: ir.Role
+    converter: Converter
+    default: Any  # MISSING when there is none
+    keyed: bool
+    kind: ParameterKind
+    template: str | None = None  # the text of an `Out` template
 
 
 def classify(fn: types.FunctionType) -> list[Info]:
@@ -431,7 +447,7 @@ def classify(fn: types.FunctionType) -> list[Info]:
         hint = evaluate(p.hint, namespace)
         default = MISSING if isinstance(p.default, declarations.EachDecl) else p.default
         keyed = True
-        role = ir.VALUE
+        role = ir.Role.VALUE
         template = None
         while isinstance(hint, declarations.Marked):
             if hint.marker is declarations.Unkeyed:
@@ -440,17 +456,17 @@ def classify(fn: types.FunctionType) -> list[Info]:
         if hint is declarations.Unkeyed:
             keyed = False
             hint = MISSING
-        if p.kind == "varargs":
-            role = ir.ARGS
+        if p.kind == ParameterKind.VARARGS:
+            role = ir.Role.ARGS
         elif isinstance(p.default, declarations.Needs):
-            role = ir.NEEDS
+            role = ir.Role.NEEDS
         elif hint is declarations.Out:
-            role = ir.OUT
+            role = ir.Role.OUT
             template = p.default if isinstance(p.default, str) else None
         elif hint is declarations.Scratch:
-            role = ir.SCRATCH
+            role = ir.Role.SCRATCH
         elif hint is declarations.Interactive:
-            role = ir.INTERACTIVE
+            role = ir.Role.INTERACTIVE
             hint = bool
         converter = inferred(default) if hint is MISSING or isinstance(hint, declarations._Marker) else None
         if converter is None:

@@ -115,8 +115,10 @@ def test_log_writer_writes_a_whole_record_after_short_writes(tmp_path, monkeypat
     path = str(tmp_path / "log")
     writer = logs.LogWriter(path)
     monkeypatch.setattr(os, "write", short_write)
-    writer.write(logs.STDOUT, b"hello world, this is longer than five bytes")
+    writer.write(logs.LogKind.STDOUT, b"hello world, this is longer than five bytes")
     monkeypatch.undo()
     writer.close()
     records = logs.read_all(path)
-    assert [(r.kind, r.data) for r in records] == [(logs.STDOUT, b"hello world, this is longer than five bytes")]
+    assert [(r.kind, r.data) for r in records] == [
+        (logs.LogKind.STDOUT, b"hello world, this is longer than five bytes")
+    ]

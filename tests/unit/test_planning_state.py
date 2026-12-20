@@ -28,7 +28,7 @@ def record(**kw: object) -> history.RunRecord:
         task_id="tid",
         assignment="asg",
         values=(("w", "8"),),
-        outcome=history.OK,
+        outcome=history.Outcome.OK,
         started=1.0,
         duration=2.0,
         key="ab",

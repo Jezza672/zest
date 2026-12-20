@@ -66,7 +66,7 @@ def output_locations(module) -> tuple[str, ...]:
             infos = types.classify(task.fn)
         except Exception:  # noqa: BLE001, S112 -- lowering reports a task whose signature is wrong
             continue
-        templates.update(i.template for i in infos if i.role == ir.OUT and i.template is not None)
+        templates.update(i.template for i in infos if i.role == ir.Role.OUT and i.template is not None)
     return globbing.output_locations(os.path.dirname(module.__file__), sorted(templates))
 
 
