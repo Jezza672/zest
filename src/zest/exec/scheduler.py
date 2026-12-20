@@ -120,6 +120,7 @@ class Scheduler:
         self._rank: dict[RunId, int] = {}
         self._ready: list[tuple[int, RunId]] = []
         self._queued: set[RunId] = set()
+        self._held: list[tuple[int, RunId]] = []  # decided to run, and waiting for a slot
         self._running: dict[object, tuple[RunId, Follower, WorkItem]] = {}
         self._restoring: dict[Future, RunId] = {}
         self._missed: set[RunId] = set()  # runs whose restoration found nothing to restore
@@ -131,21 +132,21 @@ class Scheduler:
         self._add([r for r in self.graph.order if self._only is None or r in self._only or r in self._done])
         try:
             while True:
-                while self._ready and len(self._running) < self.max_running and self._may_start():
-                    rid = heapq.heappop(self._ready)[1]
-                    if self._status[rid] == PENDING:
-                        self._start(rid)
+                deciding = self._start_ready()
                 if not self._running and not self._restoring:
+                    if deciding:
+                        continue
                     break
+                pause = 0 if deciding else 0.05
                 if self._running:
-                    ends = self.executor.poll(0.05)
+                    ends = self.executor.poll(pause)
                     for _, follower, _ in list(self._running.values()):
                         for record in follower.poll():
                             self.hooks.record(record)
                     for end in ends:
                         self._finish(end)
                 else:
-                    wait(self._restoring, timeout=0.05, return_when=FIRST_COMPLETED)
+                    wait(self._restoring, timeout=pause, return_when=FIRST_COMPLETED)
                 for future in [f for f in self._restoring if f.done()]:
                     self._restored(future, self._restoring.pop(future))
         finally:
@@ -161,6 +162,24 @@ class Scheduler:
 
     def _may_start(self) -> bool:
         return self.keep_going or not self._failed
+
+    def _start_ready(self) -> bool:
+        """Decide ready runs, and start the ones there is room for. A run that is up to date or is restored takes
+        no slot, so runs are decided while the slots are full too: one per call, so that the running ones are still
+        followed. Returns whether more are waiting to be decided."""
+        while self._may_start():
+            full = len(self._running) >= self.max_running
+            if self._held and not full and (not self._ready or self._held[0] < self._ready[0]):
+                rid = heapq.heappop(self._held)[1]  # decided again, just before it starts
+            elif self._ready:
+                rid = heapq.heappop(self._ready)[1]
+            else:
+                break
+            if self._status[rid] == PENDING:
+                self._start(rid)
+            if full:
+                return bool(self._ready)
+        return False
 
     def _add(self, runs: list[RunId]) -> None:
         """Take new runs into account: what each waits for, and which are ready.
@@ -293,6 +312,9 @@ class Scheduler:
                 self._pool = ThreadPoolExecutor(RESTORE_THREADS, thread_name_prefix="zest-restore")
             self._status[rid] = RUNNING
             self._restoring[self._pool.submit(hit)] = rid
+            return
+        if len(self._running) >= self.max_running:
+            heapq.heappush(self._held, (self._rank[rid], rid))
             return
         item = self.hooks.item(rid, self._results)
         handle = self.executor.start(item, {})

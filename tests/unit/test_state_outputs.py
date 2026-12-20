@@ -35,10 +35,12 @@ def test_being_written_accounts_for_nothing(tmp_path):
     Path(os.path.join(out, "f")).write_text("x")
     now = manifests.scan(out)["f"]
     done = manifests.finish(lay, out, "r")
-    assert manifests.accounts_for(done, "f", now)
+    assert manifests.accounts_for(done, "f", os.path.join(out, "f"), now)
     begun = manifests.begin(lay, out, "r")
-    assert begun.state == manifests.BEING_WRITTEN and not manifests.accounts_for(begun, "f", now)
-    assert not manifests.accounts_for(None, "f", now)
+    assert begun.state == manifests.BEING_WRITTEN and not manifests.accounts_for(
+        begun, "f", os.path.join(out, "f"), now
+    )
+    assert not manifests.accounts_for(None, "f", os.path.join(out, "f"), now)
 
 
 def test_a_changed_file_is_not_accounted_for(tmp_path):
@@ -48,7 +50,7 @@ def test_a_changed_file_is_not_accounted_for(tmp_path):
     Path(path).write_text("x")
     done = manifests.finish(lay, out, "r")
     Path(path).write_text("longer")
-    assert not manifests.accounts_for(done, "f", manifests.scan(out)["f"])
+    assert not manifests.accounts_for(done, "f", os.path.join(out, "f"), manifests.scan(out)["f"])
 
 
 def test_scan_records_links_dirs_and_missing_locations(tmp_path):

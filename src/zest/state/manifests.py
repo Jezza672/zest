@@ -1,5 +1,9 @@
 """One manifest per output location (wiki Architecture §6, J25): the run that wrote it, a fresh identity and the
-stat of each file Zest put there.
+stat and digest of each file Zest put there.
+
+A file is unchanged when its size, modification time and permissions are the recorded ones and so is its change
+time. A change time also moves when only metadata does (an extended attribute, a hard link), so where it alone
+differs the content is compared with the recorded digest.
 
 A writer replaces the manifest with a "being written" one before it writes, and with the real one when it has
 finished, so a location whose run was cut off never looks complete. Manifests are written under a temporary
@@ -11,12 +15,13 @@ import json
 import os
 import stat
 import uuid
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
-from zest.state import atomic
+from zest.state import atomic, entries, hashing
 from zest.state.layout import Layout
 
-FORMAT = 1  # a manifest of another format counts as missing
+FORMAT = 2  # a manifest of another format counts as missing
 
 BEING_WRITTEN = "being-written"
 WRITTEN = "written"
@@ -29,13 +34,18 @@ DIR = "dir"
 
 class FileStat(NamedTuple):
     """What the manifest holds for one path below a location: its kind, size, modification time in
-    nanoseconds, permission bits, and for a symbolic link the text it holds."""
+    nanoseconds, permission bits, and for a symbolic link the text it holds. A file also has its change time, the
+    hex of its content digest (`""` when it isn't known) and whether it is a `local=` output, which no entry
+    holds a copy of."""
 
     kind: str
     size: int
     mtime_ns: int
     mode: int
     target: str = ""
+    ctime_ns: int = 0
+    digest: str = ""
+    local: bool = False
 
 
 class Manifest(NamedTuple):
@@ -88,7 +98,7 @@ def stat_of(path: str, info: os.stat_result) -> FileStat:
         return FileStat(LINK, 0, info.st_mtime_ns, 0, os.readlink(path))
     if stat.S_ISDIR(info.st_mode):
         return FileStat(DIR, 0, 0, stat.S_IMODE(info.st_mode))
-    return FileStat(FILE, info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode))
+    return FileStat(FILE, info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode), ctime_ns=info.st_ctime_ns)
 
 
 def read(layout: Layout, location: str) -> Manifest | None:
@@ -141,16 +151,96 @@ def finish(
     entry: str | None = None,
     before: dict[str, FileStat] | None = None,
     old: Manifest | None = None,
+    known: Mapping[str, tuple[hashing.StatKey, bytes]] | None = None,
+    local: Sequence[str] = (),
 ) -> Manifest:
     """Replace the manifest of `location` with one that lists what is there now, under a new identity.
 
     With `before`, a `scan` of the location from before the run, only the paths that are new or whose stat
     differs from it are listed, and so are the paths `old` accounts for: what the run wrote, and what an earlier
-    run wrote that is still as it left it, when the location held files of someone else's."""
-    files = scan(location)
-    if before is not None:
-        files = {rel: info for rel, info in files.items() if before.get(rel) != info or accounts_for(old, rel, info)}
+    run wrote that is still as it left it, when the location held files of someone else's.
+
+    `known` holds digests that are already computed, by absolute path, each with the stat the file had when it was
+    hashed. A file that isn't in it, or whose stat differs, is read. `local` are the `@cached(local=...)`
+    patterns of the run.
+    """
+    files: dict[str, FileStat] = {}
+    for rel, info in scan(location).items():
+        path = _below(location, rel)
+        if before is not None:
+            then = before.get(rel)
+            # The change time is left out: a change of metadata alone doesn't make a file the run's.
+            untouched = then is not None and then[:5] == info[:5]
+            if accounts_for(old, rel, path, info):
+                assert old is not None
+                if untouched:
+                    info = old.files[rel]._replace(ctime_ns=info.ctime_ns)
+            elif untouched:
+                continue
+        if info.kind == FILE and not info.digest:
+            marked = bool(rel) and entries.is_local(rel, local)
+            info = info._replace(digest=_digest(path, info, known), local=marked)
+        files[rel] = info
+    return record(layout, location, run, values, entry, files)
+
+
+def record(
+    layout: Layout,
+    location: str,
+    run: str,
+    values: tuple[tuple[str, str, str], ...],
+    entry: str | None,
+    files: dict[str, FileStat],
+) -> Manifest:
+    """Replace the manifest of `location` with a complete one that lists `files`, under a new identity."""
     return _write(layout, location, Manifest(uuid.uuid4().hex, WRITTEN, run, entry, values, files))
+
+
+def _below(location: str, rel: str) -> str:
+    return os.path.join(location, rel) if rel else location
+
+
+def _digest(path: str, info: FileStat, known: Mapping[str, tuple[hashing.StatKey, bytes]] | None) -> str:
+    found = (known or {}).get(path)
+    if found is not None:
+        (size, mtime_ns, ctime_ns, *_), digest = found
+        if (size, mtime_ns, ctime_ns) == (info.size, info.mtime_ns, info.ctime_ns):
+            return digest.hex()
+    try:
+        return hashing.digest_file(path).hex()
+    except OSError:
+        return ""
+
+
+def same(then: FileStat, path: str, now: FileStat) -> bool:
+    """Whether the file, link or directory at `path`, whose stat is `now`, is the one `then` records."""
+    if (then.kind, then.size, then.mtime_ns, then.mode, then.target) != now[:5]:
+        return False
+    if now.kind != FILE or then.ctime_ns == now.ctime_ns:
+        return True
+    try:
+        return bool(then.digest) and hashing.digest_file(path).hex() == then.digest
+    except OSError:
+        return False
+
+
+def matches(location: str, manifest: Manifest) -> bool:
+    """Whether `location` holds exactly what `manifest` lists, unchanged."""
+    found = scan(location)
+    return found.keys() == manifest.files.keys() and all(
+        same(manifest.files[rel], _below(location, rel), now) for rel, now in found.items()
+    )
+
+
+def still_there(location: str, manifest: Manifest | None) -> dict[str, FileStat]:
+    """The paths `manifest` accounts for that are in `location` now, unchanged, as it records them."""
+    if manifest is None:
+        return {}
+    return {
+        rel: manifest.files[rel]
+        for rel, now in scan(location).items()
+        if accounts_for(manifest, rel, _below(location, rel), now)
+    }
 
 
 def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...]) -> bool:
@@ -165,14 +255,21 @@ def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...])
     return set(manifest.values) != set(values)
 
 
-def accounts_for(manifest: Manifest | None, rel: str, now: FileStat) -> bool:
-    """Whether `manifest` shows that Zest wrote the path `rel` below its location and that it is unchanged: the
-    manifest is complete and holds the same kind, size, time, permissions and link text."""
+def accounts_for(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:
+    """Whether `manifest` shows that Zest wrote the path `rel` below its location, which is at `path` with the stat
+    `now`, and that it is unchanged: the manifest is complete and records it as it is."""
     if manifest is None or manifest.state != WRITTEN:
         return False
     then = manifest.files.get(rel)
     if then is None or then.kind != now.kind:
         return False
-    if now.kind == DIR:
-        return True
-    return then == now
+    return now.kind == DIR or same(then, path, now)
+
+
+def has_copy(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:
+    """Whether Zest wrote the path, it is unchanged and it isn't a `local=` output, so that removing it loses
+    nothing Zest can't give back."""
+    if not accounts_for(manifest, rel, path, now):
+        return False
+    assert manifest is not None
+    return not manifest.files[rel].local

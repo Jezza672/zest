@@ -181,6 +181,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
         for f in location.files:
             where: list | None = None
             if f.kind == FILE and f.local:
+                _check_seen(f, os.stat(f.source))
                 where = ["x"]
             elif f.kind == FILE and f.size >= LARGE:
                 where = ["l", len(larges)]

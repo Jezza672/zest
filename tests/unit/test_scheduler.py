@@ -495,3 +495,40 @@ def test_restorations_dont_take_a_run_slot():
     assert opened == [True], "the other run started while the restoration was still waiting"
     assert executor.started == ["independent"]
     assert set(summary.status.values()) == {scheduler.DONE}
+
+
+def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
+    import threading
+
+    restored = threading.Event()
+
+    def restoring():
+        restored.set()
+        return ResultEnvelope("", protocol.OK, value=pickle.dumps(1), restored=True)
+
+    class Busy(FakeExecutor):
+        polls = 0
+
+        def poll(self, timeout):
+            self.polls += 1
+            if (not restored.wait(timeout) or "waiting" not in decided) and self.polls < 200:
+                return []
+            return super().poll(timeout)
+
+    table = {s.id: s for s in (spec("running"), spec("hit"), spec("waiting"))}
+    expander = Expander(table, {}, Ask())
+    graph = expander(list(table))
+    executor = Busy(graph, table, {})
+    decided = []
+
+    class Counting(Hooks):
+        def cached(self, run, results):
+            decided.append(table[graph.runs[run].task].name)
+            return super().cached(run, results)
+
+    hooks = Counting(graph, table, cache={"hit": restoring})
+    summary = scheduler.Scheduler(graph, table, expander, executor, hooks, max_running=1).run()
+    assert executor.polls < 200, "the restoration ran while the only slot was taken"
+    assert executor.started == ["running", "waiting"]
+    assert decided.count("waiting") == 2, "a run that waits for a slot is decided again just before it starts"
+    assert set(summary.status.values()) == {scheduler.DONE}

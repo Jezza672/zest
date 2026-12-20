@@ -140,7 +140,9 @@ class Runtime:
                 )
         return None
 
-    def _end(self, item: WorkItem, before: dict[str, _Before], failed: bool, entry: str | None) -> None:
+    def _end(
+        self, item: WorkItem, before: dict[str, _Before], failed: bool, entry: str | None, outputs: _Outputs | None
+    ) -> None:
         """Step 5: replace the manifests of the item's output locations with ones that list what is there and
         name `entry`, the entry the run stored, if any.
 
@@ -149,12 +151,33 @@ class Runtime:
         that were there aren't Zest's."""
         outs, creates = self._locations(item)
         values = dict(item.keyed)
+        known = {
+            f.source: (f.seen, f.digest)
+            for location in (outputs.locations if outputs is not None else ())
+            for f in location.files
+            if f.seen is not None and f.digest is not None
+        }
         for location in outs:
-            manifests.finish(self.layout, location, item.run, values.get(location, ()), entry=entry)
+            manifests.finish(
+                self.layout,
+                location,
+                item.run,
+                values.get(location, ()),
+                entry=entry,
+                known=known,
+                local=item.local,
+            )
         for location in creates:
             held, old = before[location] if failed else (None, None)
             manifests.finish(
-                self.layout, location, item.run, values.get(location, ()), entry=entry, before=held, old=old
+                self.layout,
+                location,
+                item.run,
+                values.get(location, ()),
+                entry=entry,
+                before=held,
+                old=old,
+                known=known,
             )
 
     def _scratch(self, item: WorkItem) -> dict[str, str]:
@@ -250,7 +273,7 @@ class Runtime:
                 found.append(path)
         for location, identity in item.watch_locations:
             manifest = manifests.read(self.layout, location)
-            if manifest is None or manifest.identity != identity or manifests.scan(location) != manifest.files:
+            if manifest is None or manifest.identity != identity or not manifests.matches(location, manifest):
                 found.append(location)
         return found
 
@@ -328,7 +351,7 @@ class Runtime:
                 entry_name = entries.entry_id(ir.task_id(item.task.full_path), item.key)
         if began is not None:
             try:
-                self._end(item, began, error is not None, entry_name)
+                self._end(item, began, error is not None, entry_name, outputs)
             except OSError as e:
                 if error is None:
                     error = ErrorInfo("StateError", f"can't record the outputs of the run: {e}", "", True)

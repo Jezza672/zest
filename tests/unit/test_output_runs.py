@@ -120,8 +120,8 @@ def test_a_manifest_of_another_format_counts_as_missing(project):
     manifests.finish(lay, out, "r")
     path = manifests.path_of(lay, out)
     raw = json.loads(Path(path).read_text())
-    assert raw["format"] == 1
-    raw["format"] = 2
+    assert raw["format"] == manifests.FORMAT
+    raw["format"] = manifests.FORMAT + 1
     Path(path).write_text(json.dumps(raw))
     assert manifests.read(lay, out) is None
 

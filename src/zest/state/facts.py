@@ -45,7 +45,7 @@ def state_against(location: str, manifest: manifests.Manifest | None, entry: str
         return BEING_WRITTEN
     if entry is None or manifest.entry != entry:
         return OTHER
-    if check_files and manifests.scan(location) != manifest.files:
+    if check_files and not manifests.matches(location, manifest):
         return OTHER
     return HOLDS
 

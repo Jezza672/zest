@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from zest.core import decide
-from zest.state import entries, facts, manifests, restore
+from zest.state import entries, facts, hashing, manifests, restore
 from zest.state.layout import create_root
 
 NAME = "tid/" + "ab" * 32
@@ -501,3 +501,164 @@ def test_a_restore_stopped_by_a_late_edit_leaves_no_location_being_written(layou
     moved = restore.empty(layout, second, stopped)
     assert [m.original for m in moved] == [f"{second}/a.txt"]
     assert not os.path.exists(f"{second}/z.txt")
+
+
+# files that change or arrive around a restore -----------------------------------------------------------------
+
+
+def test_an_edit_that_keeps_size_time_and_permissions_is_noticed(layout, tmp_path):
+    out = str(tmp_path / "out")
+    entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
+    path = f"{out}/a.txt"
+    put(path, "same size")
+    written_by_zest(layout, out)
+    then = os.stat(path)
+    put(path, "SAME SIZE")
+    os.utime(path, ns=(then.st_atime_ns, then.st_mtime_ns))
+    assert restore.blocked(layout, entry) == [path]
+
+
+def test_a_change_of_metadata_alone_is_not_an_edit(layout, tmp_path):
+    out = str(tmp_path / "out")
+    entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
+    put(f"{out}/a.txt", "zest's")
+    manifests.finish(layout, out, "r", entry=NAME)
+    os.link(f"{out}/a.txt", tmp_path / "second-name")  # moves the change time only
+    assert restore.blocked(layout, entry) == []
+    assert facts.location_state(layout, out, NAME, True) == facts.HOLDS
+
+
+def test_a_local_output_of_the_location_is_not_removed_by_restoring_an_entry_without_it(layout, tmp_path):
+    out = str(tmp_path / "out")
+    entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
+    put(f"{out}/waves/b.vcd", "only here")
+    manifests.finish(layout, out, "r", local=["waves/**"])
+    with pytest.raises(restore.RestoreBlocked) as stop:
+        restore.restore(layout, entry, "run-1", NAME, {})
+    assert stop.value.paths == [f"{out}/waves/b.vcd"]
+    with pytest.raises(restore.RestoreBlocked):
+        restore.empty(layout, out, manifests.read(layout, out), destroy=True, verify=True)
+    assert Path(out, "waves", "b.vcd").read_text() == "only here"
+    assert restore.empty(layout, out, manifests.read(layout, out)) == []  # emptying before a run deletes it
+
+
+@pytest.mark.parametrize("large", [False, True])
+@pytest.mark.parametrize("arrives", ["file", "link"])
+def test_a_file_that_arrives_during_a_restore_is_not_written_over(layout, tmp_path, monkeypatch, large, arrives):
+    out = str(tmp_path / "out")
+    content = b"A" * (entries.LARGE if large else 1)
+    entry = stored(layout, tmp_path, out, {"a.txt": content})
+    target = tmp_path / "target"
+    target.write_text("elsewhere")
+    real = restore._create
+
+    def arrive(e, f, path):
+        if arrives == "file":
+            put(path, "mine")
+        else:
+            os.symlink(target, path)
+        real(e, f, path)
+
+    monkeypatch.setattr(restore, "_create", arrive)
+    with pytest.raises(restore.RestoreBlocked) as stop:
+        restore.restore(layout, entry, "run-1", NAME, {})
+    assert stop.value.paths == [f"{out}/a.txt"]
+    assert Path(out, "a.txt").read_text() == ("mine" if arrives == "file" else "elsewhere")
+    assert target.read_text() == "elsewhere"
+    assert restore.blocked(layout, entry) == [f"{out}/a.txt"]
+
+
+def test_a_file_added_during_a_restore_is_not_claimed_as_zests(layout, tmp_path, monkeypatch):
+    out = str(tmp_path / "out")
+    entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
+    real = restore._write
+
+    def write_then_add(*args):
+        real(*args)
+        put(f"{out}/notes.txt", "mine")
+
+    monkeypatch.setattr(restore, "_write", write_then_add)
+    restore.restore(layout, entry, "run-1", NAME, {})
+    manifest = manifests.read(layout, out)
+    assert manifest is not None and "notes.txt" not in manifest.files
+    assert restore.blocked(layout, entry) == [f"{out}/notes.txt"]
+
+
+def test_an_inline_entry_evicted_during_a_restore_is_a_miss(layout, tmp_path, monkeypatch):
+    out = str(tmp_path / "out")
+    entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
+    real = restore._write
+
+    def write_then_evict(*args):
+        real(*args)
+        os.unlink(entry.path)
+
+    monkeypatch.setattr(restore, "_write", write_then_evict)
+    with pytest.raises(entries.EntryGone):
+        restore.restore(layout, entry, "run-1", NAME, {})
+
+
+@pytest.mark.parametrize("step", ["writing", "clearing"])
+def test_a_restore_that_cant_finish_leaves_nothing_of_its_own_in_the_way(layout, tmp_path, monkeypatch, step):
+    out = str(tmp_path / "out")
+    entry = stored(layout, tmp_path, out, {"a.txt": b"A", "b.txt": b"B"})
+    put(f"{out}/a.txt", "zest's old")
+    put(f"{out}/b.txt", "zest's old")
+    written_by_zest(layout, out)
+    with monkeypatch.context() as broken:
+        if step == "writing":
+            real = os.chmod
+
+            def full(path, mode):
+                if str(path).endswith("b.txt"):
+                    raise OSError(28, "No space left on device", str(path))
+                real(path, mode)
+
+            broken.setattr(restore.os, "chmod", full)
+        else:
+            real_unlink = os.unlink
+
+            def busy(path, *args, **kwargs):
+                if str(path).endswith("b.txt"):
+                    raise OSError(16, "Device or resource busy", str(path))
+                real_unlink(path, *args, **kwargs)
+
+            broken.setattr(restore.os, "unlink", busy)
+        with pytest.raises(OSError):
+            restore.restore(layout, entry, "run-1", NAME, {})
+    manifest = manifests.read(layout, out)
+    assert manifest is not None and manifest.state == manifests.WRITTEN and manifest.entry is None
+    assert restore.blocked(layout, entry) == []
+    restore.restore(layout, entry, "run-1", NAME, {})
+    assert Path(out, "b.txt").read_text() == "B"
+
+
+@pytest.mark.parametrize("change", ["linked parent", "permissions"])
+def test_a_local_copy_reached_through_a_link_or_with_other_permissions_is_not_intact(layout, tmp_path, change):
+    content = b"W" * 5000
+    out = tmp_path / "out"
+    entry, _ = local_entry(layout, tmp_path, str(out), hashlib.sha256(content).digest())
+    path = out / "waves" / "big.vcd"
+    put(str(path), content.decode())
+    path.chmod(0o644)
+    assert restore.local_intact(entry)
+    if change == "permissions":
+        path.chmod(0o600)
+    else:
+        (out / "waves").rename(tmp_path / "elsewhere")
+        os.symlink(tmp_path / "elsewhere", out / "waves")
+    assert not restore.local_intact(entry)
+
+
+def test_a_local_file_edited_after_it_was_hashed_isnt_stored(layout, tmp_path):
+    path = tmp_path / "big.vcd"
+    path.write_bytes(b"W")
+    seen = hashing.stat_key(os.stat(path))
+    path.write_bytes(b"edited")
+    files = (entries.OutFile("big.vcd", entries.FILE, 0o644, 1, b"w" * 32, None, str(path), "", seen, True),)
+    new = entries.NewEntry(
+        "t", "tid", "12" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {},
+        [entries.OutLocation(str(tmp_path), files)],
+    )  # fmt: skip
+    with pytest.raises(entries.SourceChanged):
+        entries.store(layout, new)
