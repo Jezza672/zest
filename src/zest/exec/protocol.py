@@ -68,6 +68,8 @@ class Snapshot(NamedTuple):
 
 
 class TaskRef(NamedTuple):
+    """The task a work item runs: its name as shown to the user, how a worker finds it, and the sources it came from."""
+
     full_path: str
     locator: Locator
     snapshots: tuple
@@ -75,13 +77,16 @@ class TaskRef(NamedTuple):
 
 
 class WorkItem(NamedTuple):
-    """One run. `values` are `(name, pickled value, None)` for a converted value, or `(name, None, (text, base, pickled fixed values))`
-    for a value that couldn't be pickled and is converted again by the worker, with the values its `needs` link fixed.
-    `inputs` is a pickled dict from a parameter to the result of its dependency, or to the results of a fan-out (see
-    `Runtime`). `args` are the pickled pass-through arguments, `outs` the `(name, absolute path)` of each output
-    directory and `scratch` the names of the `Scratch` parameters. `creates` are the `(template, absolute path)` of
-    each `@creates`. `keyed` is `(location, ((name, tag, text), ...))` for each output location: the values behind
-    its hash. `scratch_dir` is where `Scratch` directories go, None for the temp directory.
+    """One run.
+
+    `values` are `(name, pickled value, None)` for a converted value, or `(name, None, (text, base, pickled
+    fixed values))` for a value that couldn't be pickled and is converted again by the worker, with the values
+    its `needs` link fixed. `inputs` is a pickled dict from a parameter to the result of its dependency, or to
+    the results of a fan-out (see `Runtime`). `args` are the pickled pass-through arguments, `outs` the `(name,
+    absolute path)` of each output directory and `scratch` the names of the `Scratch` parameters. `creates` are
+    the `(template, absolute path)` of each `@creates`. `keyed` is `(location, ((name, tag, text), ...))` for
+    each output location: the values behind its hash. `scratch_dir` is where `Scratch` directories go, None for
+    the temp directory.
 
     The rest is what the run needs to store its result. `cached` says the run stores an entry when it succeeds, and
     `replace` that it replaces one that exists (`--rerun`). `key` is the hex of the cache key and `components` its
@@ -92,7 +97,8 @@ class WorkItem(NamedTuple):
     `((relative name, stat), ...)`, and `watch_locations` `(location, manifest identity)` of each location a direct
     dependency wrote; `skip` lists the paths left out of those checks, which the run writes itself. `snapshots`
     are the digests of the Zestfile sources the run executes. `claims` lists what the run holds claims on, and `local` the
-    `@cached(local=...)` patterns of files in its output directories that the entry records by digest and doesn't store."""
+    `@cached(local=...)` patterns of files in its output directories that the entry records by digest and doesn't store.
+    """
 
     invocation: str
     run: str
@@ -126,20 +132,29 @@ class WorkItem(NamedTuple):
 
 
 class ErrorInfo(NamedTuple):
+    """What a failed run reports: the kind of failure, its message and traceback, and notes to show after it."""
+
     type: str
+    """The name of the exception's type, or of the kind of failure Zest detected."""
     message: str
+    """The text shown for the failure."""
     traceback: str
     """Empty when only the message is to be shown."""
     task_failed: bool
+    """False when the task's code raised an exception. True for a failure that Zest reports itself, such as a
+    missing `@creates` file or a worker that died."""
     notes: tuple[str, ...] = ()
     """Lines shown after the failure, such as where a `Scratch` directory was kept."""
 
 
 class ResultEnvelope(NamedTuple):
-    """What a run reports. `result_digest` is what its dependants' keys see, `paths` the `Path`s in its return
-    value, `outputs` the file-index records the run made, by path, and `stored` whether its entry was stored
-    (`entry` names it, `size` is what it is charged). `restored` is set on the envelope the invoker makes for a run it
-    found up to date or restored."""
+    """What a run reports.
+
+    `result_digest` is what its dependants' keys see, `paths` the `Path`s in its return value, `outputs` the
+    file-index records the run made, by path, and `stored` whether its entry was stored (`entry` names it,
+    `size` is what it is charged). `restored` is set on the envelope the invoker makes for a run it found up to
+    date or restored.
+    """
 
     run: str
     status: Status
@@ -187,6 +202,14 @@ _LENGTH = struct.Struct(">Q")
 
 
 def encode_frame(payload: bytes) -> bytes:
+    """Wraps `payload` in a frame: its length as eight bytes, then the payload.
+
+    Args:
+        payload: The bytes to send.
+
+    Returns:
+        The bytes to write to the pipe.
+    """
     return _LENGTH.pack(len(payload)) + payload
 
 
@@ -206,9 +229,18 @@ class FrameBuffer:
     """Collects bytes read from a pipe and hands out complete frames."""
 
     def __init__(self) -> None:
+        """Starts with no bytes buffered."""
         self._data = bytearray()
 
     def feed(self, data: bytes) -> list[bytes]:
+        """Adds bytes read from the pipe and returns the frames that are now complete.
+
+        Args:
+            data: The bytes just read. A frame may be split across calls.
+
+        Returns:
+            The payload of each complete frame, in order. A partial frame stays buffered.
+        """
         self._data += data
         frames = []
         while len(self._data) >= _LENGTH.size:

@@ -11,13 +11,22 @@ class Handle:
     __slots__ = ("id", "item")
 
     def __init__(self, id: int, item: WorkItem) -> None:
+        """Creates the handle of a started item.
+
+        Args:
+            id: The number that identifies the handle among the executor's handles.
+            item: The work item that was started.
+        """
         self.id = id
         self.item = item
 
 
 class End(NamedTuple):
-    """An item ended: with its result, or with `envelope` None, the process's exit status and the tail of
-    its error output."""
+    """An item ended.
+
+    `envelope` is its result. When it is None, `status` is the process's exit status and `detail` the tail of its error
+    output.
+    """
 
     handle: Handle
     envelope: ResultEnvelope | None
@@ -26,12 +35,41 @@ class End(NamedTuple):
 
 
 class Executor(Protocol):
+    """The interface an executor implements to run work items.
+
+    Attributes:
+        name: The executor's name, as shown to the user.
+    """
+
     name: str
 
-    def start(self, item: WorkItem, amounts: dict) -> Handle: ...
+    def start(self, item: WorkItem, amounts: dict) -> Handle:
+        """Starts running `item` and returns its handle.
 
-    def poll(self, timeout: float) -> list[End]: ...
+        Args:
+            item: The work item to run.
+            amounts: The amount of each resource the item uses. Executors that run every item the same way ignore it.
 
-    def cancel(self, handle: Handle) -> None: ...
+        Returns:
+            The handle that `poll` reports the item's end under.
+        """
 
-    def close(self) -> None: ...
+    def poll(self, timeout: float) -> list[End]:
+        """Waits up to `timeout` seconds and returns the items that ended.
+
+        Args:
+            timeout: The longest time to wait, in seconds.
+
+        Returns:
+            One `End` for each item that ended since the last call.
+        """
+
+    def cancel(self, handle: Handle) -> None:
+        """Stops a started item that hasn't ended.
+
+        Args:
+            handle: The handle `start` returned for the item.
+        """
+
+    def close(self) -> None:
+        """Stops the executor and releases what it holds."""

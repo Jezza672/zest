@@ -27,9 +27,19 @@ class _Worker:
 
 
 class LocalExecutor:
+    """Runs work items in worker processes on this machine, one item at a time in each worker."""
+
     name = "local"
 
     def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None) -> None:
+        """Prepares the executor without starting a worker.
+
+        Args:
+            layout: The `.zest/` layout, which gives the directory for worker error output.
+            invocation: The id of the invocation, used to name that directory.
+            root: The project root, which workers run in.
+            python: The interpreter that runs workers. The one running Zest when omitted.
+        """
         self.layout = layout
         self.invocation = invocation
         self.root = root
@@ -76,6 +86,15 @@ class LocalExecutor:
             return False
 
     def start(self, item: WorkItem, amounts: dict | None = None) -> Handle:
+        """Sends `item` to an idle worker, starting a worker when none is idle.
+
+        Args:
+            item: The work item to run.
+            amounts: The resources the item uses. The local executor ignores them.
+
+        Returns:
+            The handle that `poll` reports the item's end under.
+        """
         worker = next(
             (w for w in self._workers if w.handle is None and w.proc.returncode is None),
             None,
@@ -94,6 +113,14 @@ class LocalExecutor:
         return handle
 
     def poll(self, timeout: float) -> list[End]:
+        """Reads what workers have written and returns the items that ended.
+
+        Args:
+            timeout: The longest time to wait, in seconds.
+
+        Returns:
+            One `End` for each item whose worker sent its result or died.
+        """
         ends: list[End] = []
         if not any(w.handle for w in self._workers):
             return ends
@@ -125,6 +152,11 @@ class LocalExecutor:
         return [End(handle, None, worker.proc.returncode, detail)]
 
     def cancel(self, handle: Handle) -> None:
+        """Stops the worker that runs the item behind `handle`.
+
+        Args:
+            handle: The handle `start` returned for the item.
+        """
         for worker in list(self._workers):
             if worker.handle is handle:
                 self._sel.unregister(worker.stdout)

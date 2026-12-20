@@ -176,6 +176,21 @@ class Scheduler:
         only: Collection[RunId] | None = None,
         done: Mapping[RunId, ResultEnvelope] | None = None,
     ) -> None:
+        """Prepares a scheduler for one graph.
+
+        Args:
+            graph: The graph of runs to execute. Fan-outs add runs to it.
+            specs: The spec of each task, by task key.
+            expander: Turns requests into runs and expands each run's parameters.
+            executor: Runs the work items.
+            planner: Decides each run.
+            growth: Expands fan-outs and checks the runs they add.
+            events: Receives what happens to runs.
+            keep_going: Whether to run what doesn't depend on a failed run, instead of stopping at the first failure.
+            max_running: The most runs executing at once.
+            only: The runs to execute. All of them when None.
+            done: The envelopes of runs that already finished.
+        """
         self.graph = graph
         self.specs = specs
         self.expander = expander
@@ -240,9 +255,12 @@ class Scheduler:
         return self.keep_going or not self._failed
 
     def _start_ready(self) -> bool:
-        """Decide ready runs, and start the ones there is room for. A run that is up to date or is restored takes
-        no slot, so runs are decided while the slots are full too: one per call, so that the running ones are still
-        followed. Returns whether more are waiting to be decided."""
+        """Decide ready runs, and start the ones there is room for.
+
+        A run that is up to date or is restored takes no slot, so runs are decided while the slots are full
+        too: one per call, so that the running ones are still followed. Returns whether more are waiting to
+        be decided.
+        """
         while self._may_start():
             full = len(self._running) >= self.max_running
             if self._held and not full and (not self._ready or self._held[0] < self._ready[0]):

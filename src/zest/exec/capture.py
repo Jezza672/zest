@@ -18,6 +18,7 @@ _current: Capture | None = None
 
 
 def current() -> Capture | None:
+    """Returns the capture of the run in progress, or None when output isn't being captured."""
     return _current
 
 
@@ -50,6 +51,11 @@ class Capture:
         self._saved: tuple[int, int] | None = None
 
     def __enter__(self) -> Self:
+        """Starts capturing the process's standard output and error into the log.
+
+        Returns:
+            This capture, so `with Capture(path) as cap` binds it.
+        """
         global _current
         _current = self
         sys.stdout.flush()
@@ -74,6 +80,11 @@ class Capture:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """Stops capturing, restores standard output and error and closes the log.
+
+        Args:
+            *exc: The exception raised in the `with` block, if any. It isn't handled.
+        """
         global _current
         try:
             sys.stdout.flush()

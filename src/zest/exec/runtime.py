@@ -33,6 +33,11 @@ class Runtime:
     """Runs work items one at a time, keeping the Zestfiles it has loaded by their source digest."""
 
     def __init__(self, root: str) -> None:
+        """Prepares a runtime for the project at `root`.
+
+        Args:
+            root: The project root.
+        """
         self.root = root
         self.layout = state_layout.Layout(root)
         self.index = FileIndex(self.layout)
@@ -109,8 +114,9 @@ class Runtime:
         return outs, creates
 
     def _begin(self, item: WorkItem) -> dict[str, _Before]:
-        """Replace the manifests of the item's output locations with "being written", and empty each
-        output directory. What the old manifest doesn't account for goes to `.zest/rescued/`, with a warning.
+        """Replace the manifests of the item's output locations with "being written", and empty each output directory.
+
+        What the old manifest doesn't account for goes to `.zest/rescued/`, with a warning.
 
         Returns what each `@creates` location held before the task, by path, and its manifest, to tell what the
         task wrote.
@@ -143,12 +149,14 @@ class Runtime:
     def _end(
         self, item: WorkItem, before: dict[str, _Before], failed: bool, entry: str | None, outputs: _Outputs | None
     ) -> None:
-        """Replace the manifests of the item's output locations with ones that list what is there and
-        name `entry`, the entry the run stored, if any.
+        """Replace the manifests of the item's output locations with ones that list what is there.
+
+        The manifests name `entry`, the entry the run stored, if any.
 
         When the task failed, a `@creates` location lists only what is new or different since the run started, and what
         the old manifest accounts for, because the task may not have written anything there and the other files
-        that were there aren't Zest's."""
+        that were there aren't Zest's.
+        """
         outs, creates = self._locations(item)
         values = dict(item.keyed)
         known = {
@@ -245,9 +253,10 @@ class Runtime:
         return _Outputs(keys.combine(h), tuple(locations), self.index.export(paths))
 
     def _changed(self, item: WorkItem) -> list[str]:
-        """What the run read that changed while it ran (J23): input files whose stat differs from when they were
-        hashed, directories that list other files, and the output locations of its direct dependencies whose
-        manifest or files changed. What the run writes itself is left out."""
+        """What the run read that changed while it ran (J23): input files whose stat differs from when they were hashed, directories that list other files, and the output locations of its direct dependencies whose manifest or files changed.
+
+        What the run writes itself is left out.
+        """
         skip = set(item.skip)
         found: list[str] = []
         for path, then in item.watch_files:
@@ -273,6 +282,16 @@ class Runtime:
         return found
 
     def run(self, item: WorkItem) -> ResultEnvelope:
+        """Runs one work item and returns what it reported.
+
+        Whatever the task does, including failing, is in the returned envelope.
+
+        Args:
+            item: The work item to run.
+
+        Returns:
+            The result envelope of the run.
+        """
         started = time.time()
         t0 = time.perf_counter()
         saved_env = dict(os.environ)
@@ -428,8 +447,11 @@ class Runtime:
 
 
 class _Outputs(NamedTuple):
-    """What a run wrote: the digest of its output files, where to read them for an entry, and the file-index
-    records made while hashing them."""
+    """What a run wrote.
+
+    It holds the digest of its output files, where to read them for an entry, and the file-index records made while
+    hashing them.
+    """
 
     digest: bytes
     locations: tuple[entries.OutLocation, ...]
@@ -445,8 +467,10 @@ def _fingerprint_bytes(value: object) -> bytes:
 
 
 def _value_digest(result: object, base: str, pickled: bytes | None, item: WorkItem) -> bytes:
-    """The digest of a return value by the canonical walk (J21). A value nested too deeply for the walk is
-    known by the digest of its pickle, with a warning."""
+    """The digest of a return value by the canonical walk (J21).
+
+    A value nested too deeply for the walk is known by the digest of its pickle, with a warning.
+    """
     try:
         return walk.walk(result, base).digest
     except RecursionError:
@@ -520,9 +544,12 @@ def _store_log(layout: state_layout.Layout, item: WorkItem) -> str | None:
 
 
 def dump_result(result: object, base: str, found: list[str] | None = None) -> bytes:
-    """The pickled form of a task's or source's return value. A relative `Path` in it is made absolute and
-    normalised against `base`, the directory the code ran in, so that it names the same file wherever it is
-    read. A `PurePath` is left as it is. Each `Path` in the value is appended to `found`, as an absolute path."""
+    """The pickled form of a task's or source's return value.
+
+    A relative `Path` in it is made absolute and normalised against `base`, the directory the code ran in, so
+    that it names the same file wherever it is read. A `PurePath` is left as it is. Each `Path` in the value is
+    appended to `found`, as an absolute path.
+    """
 
     class Pickler(pickle.Pickler):
         def reducer_override(self, obj: Any) -> Any:  # noqa: ANN401 -- the signature of `pickle.Pickler`
