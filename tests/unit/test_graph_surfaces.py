@@ -6,7 +6,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from zest.core import ir
+from zest.core import decide, ir
 from zest.core.encoding import encode
 from zest.core.ir import Each, Link, ParamSlot, TaskSpec
 from zest.exec.protocol import ErrorInfo
@@ -137,6 +137,7 @@ def plan_rows(specs, requested, raw=None, flags=None):
     from zest.core.expand import Expander
     from zest.session.graphing import Evaluation
     from zest.session.loading import Project, Zestfiles
+    from zest.session.planning import SUMMARY_CHANGES, Forecast
     from zest.session.planning import plan_rows as rows_of
 
     flags = flags or {}
@@ -152,7 +153,12 @@ def plan_rows(specs, requested, raw=None, flags=None):
 
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
     zestfiles = Zestfiles(Project("/z", "/z", "/z"), None, {}, {"/z": {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
-    return rows_of(zestfiles, graph, Evaluation())
+    forecasts = {}
+    for r in graph.order:
+        task = zestfiles.specs[graph.runs[r].task]
+        facts = decide.RunFacts(kind=task.kind, flags=task.flags, pending=graph.pending_run([r]))
+        forecasts[r] = Forecast(decide.action_for(facts))
+    return rows_of(zestfiles, graph, Evaluation(), forecasts, SUMMARY_CHANGES)
 
 
 def needs_slot(name):

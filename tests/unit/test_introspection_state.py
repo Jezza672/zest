@@ -41,7 +41,7 @@ def make_location(layout, name: str, files: dict[str, str]) -> str:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
-    manifests.finish(layout, location, "run-1", (("w", "int", "8"),), entry="tid/ab")
+    manifests.finish(layout, location, "run-1", "z:t", (("w", "int", "8"),), entry="tid/ab")
     return location
 
 
@@ -92,3 +92,32 @@ def test_the_record_that_stored_an_entry_is_found_by_the_entry(layout):
     assert found is not None and found.values == (("w", "16"),)
     assert history.storing(layout, "tid", "tid/03") is None
     assert history.storing(layout, "other", "tid/02") is None
+
+
+def test_a_record_being_written_is_not_the_latest_record_or_the_one_that_stored_an_entry(layout):
+    history.write(layout, record(assignment="one", key="01", entry="tid/01"))
+    os.utime(history.record_path(layout, "tid", "one"), (1_000, 1_000))
+    partial = history.record_path(layout, "tid", "two") + ".tmp-host-1-0-abcd1234"
+    with open(partial, "w") as f:
+        f.write('{"format": 1')
+    found = history.latest(layout, "tid")
+    assert found is not None and found.key == "01"
+    assert history.storing(layout, "tid", "tid/01") is not None
+
+
+def test_a_record_that_disappears_while_the_directory_is_read_is_skipped(layout, monkeypatch):
+    history.write(layout, record(assignment="one", key="01"))
+    real = os.listdir
+    monkeypatch.setattr(history.os, "listdir", lambda path: [*real(path), "gone"])
+    found = history.latest(layout, "tid")
+    assert found is not None and found.key == "01"
+
+
+def test_a_manifest_names_the_task_that_wrote_the_location(layout):
+    location = make_location(layout, "t", {"a.txt": "a"})
+    manifest = manifests.read(layout, location)
+    assert manifest is not None and manifest.task == "z:t"
+    begun = manifests.begin(layout, location, "run-2", "z:u")
+    assert begun.task == "z:u"
+    done = manifests.record(layout, location, "run-2", "z:u", (), None, {})
+    assert manifests.read(layout, location) == done

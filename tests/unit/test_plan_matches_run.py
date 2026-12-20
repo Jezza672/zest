@@ -1,8 +1,9 @@
 """`--plan` and the run that follows it agree, for every state the cache and the files can be in.
 
 Each case brings a small project into a state, plans, runs, and compares. A task that the plan says would run
-has to run, and one the plan says would be restored has to stay untouched. A task the plan can't decide yet, because
-it waits for a run, may do either.
+has to run, and one the plan says would be restored, skipped or completed has to stay untouched. A task the plan
+can't decide yet, because it waits for a run, may do either, but only when a task before it runs. For a task with
+several runs, the plan says how many of them run, and that many do.
 """
 
 import os
@@ -18,7 +19,7 @@ import pytest
 ZESTFILE = """
     import os
     from pathlib import Path
-    from zest import Out, always, creates, each, needs, source
+    from zest import Out, always, cached, creates, each, modifies, needs, source
 
     def trace(name):
         with open(os.environ["TRACE"], "a") as f:
@@ -26,7 +27,7 @@ ZESTFILE = """
 
     @source
     def seeds():
-        return [1, 2]
+        return [int(x) for x in Path("seeds.txt").read_text().split()]
 
     def a(src: Path = Path("in.txt"), width: int = 8, *, out: Out) -> Path:
         trace("a")  # MARK
@@ -40,7 +41,7 @@ ZESTFILE = """
         (out / "b.txt").write_text(x.read_text())
 
     def sim(seed: int = each(seeds), *, out: Out):
-        trace("sim")
+        trace(f"sim:{seed}")
         (out / "s.txt").write_text(str(seed))
 
     @creates("gen/fixed.txt")
@@ -53,11 +54,34 @@ ZESTFILE = """
     def stamp():
         trace("stamp")
 
-    def top(b_result=needs(b), s=needs(sim), f=needs(fixed), st=needs(stamp)):
+    @modifies("m/*.txt")
+    def bump():
+        trace("bump")
+        for path in sorted(Path("m").glob("*.txt")):
+            path.write_text(path.read_text() + "x")
+
+    @modifies("n/*.txt")
+    def tweak(*, out: Out):
+        trace("tweak")
+        (out / "t.txt").write_text("t")
+        for path in sorted(Path("n").glob("*.txt")):
+            path.write_text(path.read_text() + "x")
+
+    @cached(local=["waves/**"])
+    def wave(*, out: Out):
+        trace("wave")
+        (out / "waves").mkdir()
+        (out / "waves" / "w.bin").write_text("w")
+        (out / "keep.txt").write_text("k")
+
+    def top(
+        b_result=needs(b), s=needs(sim), f=needs(fixed), st=needs(stamp), m=needs(bump), w=needs(wave)
+    ):
         trace("top")
 """
 
 ROW = re.compile(r"^\s+(\w+)(?: \u00d7 [\d?]+)?\s+(evaluate|restored|run|unknown|skip|complete|stop)\b", re.MULTILINE)
+RUNS_OF = re.compile(r"(\d+) of \d+ runs")
 
 
 class Project:
@@ -78,6 +102,12 @@ class Project:
         }
         (root / "pyproject.toml").write_text("")
         self.write("in.txt", "one")
+        self.write("seeds.txt", "1 2")
+        (root / "m").mkdir()
+        (root / "n").mkdir()
+        for name in ("f", "g"):
+            self.write(f"m/{name}.txt", "0")
+            self.write(f"n/{name}.txt", "0")
         self.zestfile(ZESTFILE)
 
     def write(self, name: str, text: str) -> None:
@@ -93,6 +123,7 @@ class Project:
         )
 
     def ran(self) -> set[str]:
+        """The runs that were traced since the last call, as `<task>` or `<task>:<seed>`."""
         found = set(self.trace.read_text().split()) if self.trace.exists() else set()
         self.trace.unlink(missing_ok=True)
         return found
@@ -142,6 +173,31 @@ def extra_output_file(project: Project) -> None:
     (project.outputs("a") / "extra.txt").write_text("not ours")
 
 
+def change_code_of_b(project: Project) -> None:
+    project.zestfile(ZESTFILE.replace('trace("b")', 'trace("b")\n        y = 1'))
+
+
+def add_a_sweep_point(project: Project) -> None:
+    project.write("seeds.txt", "1 2 3")
+
+
+def change_a_sweep_point(project: Project) -> None:
+    project.write("seeds.txt", "1 4")
+
+
+def remove_a_local_copy(project: Project) -> None:
+    (project.outputs("wave") / "waves" / "w.bin").unlink()
+
+
+def revert_modified_files(project: Project) -> None:
+    for name in ("f", "g"):
+        project.write(f"m/{name}.txt", "0")
+
+
+def revert_one_modified_file(project: Project) -> None:
+    project.write("m/f.txt", "0")
+
+
 CASES = {
     "fresh": (None, ()),
     "nothing changed": (settle, ()),
@@ -158,6 +214,17 @@ CASES = {
     "after a failure": (lambda p: (settle(p), after_a_failure(p)), ()),
     "rerun everything": (settle, ("--rerun",)),
     "rerun one task": (settle, ("--rerun=a",)),
+    # `a` is restored and `b` has to run, so the plan computes b's key from the result of the restored `a`.
+    "dependant's code changed": (lambda p: (settle(p), change_code_of_b(p)), ()),
+    "sweep point added": (lambda p: (settle(p), add_a_sweep_point(p)), ()),
+    "sweep point replaced": (lambda p: (settle(p), change_a_sweep_point(p)), ()),
+    "local copy removed": (lambda p: (settle(p), remove_a_local_copy(p)), ()),
+    "modified files back to their before state": (lambda p: (settle(p), revert_modified_files(p)), ()),
+    "one modified file back to its before state": (lambda p: (settle(p), revert_one_modified_file(p)), ()),
+    "modified files back to their before state, entries removed": (
+        lambda p: (settle(p), revert_modified_files(p), remove_entries(p)),
+        (),
+    ),
 }
 
 
@@ -180,10 +247,47 @@ def test_the_plan_finds_the_outcome_the_run_has(tmp_path, state):
     done = project.zest("top", *flags)
     assert done.returncode == 0, done.stderr
     ran = project.ran()
+    tasks = {name.partition(":")[0] for name in ran}
     for task, outcome in outcomes.items():
         if task == "seeds":
             continue
         if outcome == "run":
-            assert task in ran, f"{task} was planned to run, and didn't\n{planned.stdout}"
-        elif outcome == "restored":
-            assert task not in ran, f"{task} was planned to be restored, and ran\n{planned.stdout}"
+            assert task in tasks, f"{task} was planned to run, and didn't\n{planned.stdout}"
+        elif outcome in ("restored", "skip", "complete"):
+            assert task not in tasks, f"{task} was planned to be {outcome}, and ran\n{planned.stdout}"
+        elif outcome == "unknown":
+            first = {t for t, o in outcomes.items() if o == "run"}
+            assert first & tasks, f"{task} was planned unknown, but nothing before it ran\n{planned.stdout}"
+    assert not tasks & {t for t, o in outcomes.items() if o in ("evaluate", "stop")}
+    if outcomes["sim"] == "run":
+        points = len(project.root.joinpath("seeds.txt").read_text().split())
+        line = next(row for row in planned.stdout.splitlines() if row.split()[:1] == ["sim"])
+        found = RUNS_OF.search(line)
+        expected = int(found[1]) if found else points
+        assert len([r for r in ran if r.startswith("sim:")]) == expected, f"the plan says {line!r}\n{ran}"
+    elif outcomes["sim"] == "restored":
+        assert not [r for r in ran if r.startswith("sim:")]
+
+
+@pytest.mark.parametrize(
+    ("task", "prepare"),
+    [
+        ("tweak", remove_entries),
+        ("bump", lambda p: (revert_one_modified_file(p), remove_entries(p))),
+    ],
+    ids=["other outputs gone", "files to complete gone"],
+)
+def test_the_plan_says_stop_where_the_run_stops(tmp_path, task, prepare):
+    root = tmp_path / "project"
+    root.mkdir()
+    project = Project(root)
+    assert project.zest(task).returncode == 0
+    project.ran()
+    prepare(project)
+
+    planned = project.zest(task, "--plan")
+    assert planned.returncode == 0, planned.stderr
+    assert dict(ROW.findall(planned.stdout)) == {task: "stop"}, planned.stdout
+    done = project.zest(task)
+    assert done.returncode != 0
+    assert project.ran() == set(), "a stopped run doesn't run the task"

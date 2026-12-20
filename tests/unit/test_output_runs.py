@@ -118,7 +118,7 @@ def test_a_manifest_of_another_format_counts_as_missing(project):
     lay = layout.Layout(str(project))
     out = str(project / "out")
     os.makedirs(out)
-    manifests.finish(lay, out, "r")
+    manifests.finish(lay, out, "r", "z:t")
     path = manifests.path_of(lay, out)
     raw = json.loads(Path(path).read_text())
     assert raw["format"] == manifests.FORMAT
@@ -153,7 +153,7 @@ def test_a_failed_run_keeps_the_creates_file_an_earlier_run_wrote_and_left_alone
     made.parent.mkdir()
     made.write_text("ours")
     lay = layout.Layout(str(project))
-    manifests.finish(lay, str(made), "earlier")
+    manifests.finish(lay, str(made), "earlier", "z:t")
     envelope, _ = run_in_worker(project, "def t():\n    raise RuntimeError('no')\n", creates=(("gen/x.h", str(made)),))
     assert envelope.status == protocol.Status.FAILED
     found = manifests.read(lay, str(made))

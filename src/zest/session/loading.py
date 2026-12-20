@@ -48,6 +48,23 @@ def relative(path: str, start: str) -> str:
         return path
 
 
+def typed_task(project: Project, zestfile: str, name: str) -> str:
+    """Name a task the way it is typed on the command line.
+
+    Args:
+        project: The project the command works in.
+        zestfile: The absolute path of the Zestfile that defines the task.
+        name: The task's name.
+
+    Returns:
+        The name when the task is in the nearest Zestfile, otherwise `<directory>:<name>` with the directory
+        relative to the working directory.
+    """
+    if zestfile == project.zestfile:
+        return name
+    return f"{os.path.relpath(os.path.dirname(zestfile), project.cwd)}:{name}"
+
+
 def locate_project(args: CommandLine, cwd: str) -> Project:
     """Find the Zestfile and the project root a command works in.
 
@@ -162,10 +179,7 @@ class Zestfiles:
             Its name when it is in the nearest Zestfile, otherwise `<directory>:<name>` with the directory relative to
             the working directory.
         """
-        if spec.locator.zestfile == self.project.zestfile:
-            return spec.name
-        directory = os.path.relpath(os.path.dirname(spec.locator.zestfile), self.project.cwd)
-        return f"{directory}:{spec.name}"
+        return typed_task(self.project, spec.locator.zestfile, spec.name)
 
     def _resolve(self, path: str | None, name: str) -> TaskSpec:
         """Find the spec of one task as typed.

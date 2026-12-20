@@ -227,6 +227,7 @@ def test_a_record_field_of_the_wrong_type_is_a_bug_that_propagates(layout, tmp_p
                 "identity": "i",
                 "state": "written",
                 "run": "r",
+                "task": "z:t",
                 "entry": None,
                 "values": 3,
                 "files": {},

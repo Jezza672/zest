@@ -9,7 +9,7 @@ import os
 from typing import NamedTuple
 
 from zest.core.errors import UsageError
-from zest.session.loading import Project, relative
+from zest.session.loading import Project, relative, typed_task
 from zest.state import entries, history, manifests
 from zest.state.layout import Layout
 
@@ -37,8 +37,7 @@ def produced(project: Project, path: str) -> Produced:
         The task and the parameter values behind the output location that holds the path.
 
     Raises:
-        UsageError: No output location holds the path, the path isn't one the run wrote, or the run left no record
-            of which task it was.
+        UsageError: No output location holds the path, or the path isn't one the run wrote.
     """
     layout = Layout(project.root)
     absolute = os.path.abspath(os.path.join(project.cwd, path))
@@ -58,46 +57,32 @@ def produced(project: Project, path: str) -> Produced:
             f"`{shown}` is in `{relative(location, project.cwd)}`, but the task that wrote that didn't write it\n"
             "give a file or directory that a task wrote"
         )
-    if manifest.entry is None:
-        raise UsageError(
-            f"`{shown}` is in `{relative(location, project.cwd)}`, but the run that wrote it stored nothing that "
-            "says which task it was\nrun the task again with `zest <task> --rerun`, which stores it"
-        )
-    task_id, _, _ = manifest.entry.partition("/")
-    stored = history.storing(layout, task_id, manifest.entry)
-    full_path = stored.task if stored is not None else _task_path(layout, manifest.entry)
-    if full_path is None:
-        raise UsageError(
-            f"`{shown}` is in `{relative(location, project.cwd)}`, but Zest has no record of the task that wrote it\n"
-            "run the task again with `zest <task> --rerun`, which records it"
-        )
-    zestfile, _, name = full_path.rpartition(":")
-    if zestfile == project.zestfile:
-        typed = name
-    else:
-        typed = f"{relative(os.path.dirname(zestfile), project.cwd)}:{name}"
-    # The record of the run that stored the entry has every keyed value. The manifest has only those that the
-    # location depends on, which are all of them for a location that is named by the default template.
-    given = stored.values if stored is not None else tuple((n, text) for n, _, text in manifest.values)
-    return Produced(shown, typed, tuple(f"{n}={text}" for n, text in given))
+    zestfile, _, name = manifest.task.rpartition(":")
+    return Produced(
+        shown, typed_task(project, zestfile, name), tuple(f"{n}={text}" for n, text in _given(layout, manifest))
+    )
 
 
-def _task_path(layout: Layout, entry: str) -> str | None:
-    """Find the full path of the task that stored an entry.
+def _given(layout: Layout, manifest: manifests.Manifest) -> tuple[tuple[str, str], ...]:
+    """Find the `name=value` pairs that make the run which wrote a location.
 
-    The entry's header names it. When the entry has been evicted, the task's latest history record does.
+    The history record of the run that stored the entry has every keyed value, including those that no output
+    location's hash uses. When a later run of the same parameter assignment replaced it, the entry's header has the
+    values behind each output location's hash. The manifest has the values behind its own location's hash.
 
     Args:
         layout: The project's `.zest/`.
-        entry: The entry's name, `<task id>/<key>`.
+        manifest: The manifest of the output location.
 
     Returns:
-        The task's full path, the absolute Zestfile path, a colon and the task's name; None when neither the
-        entry nor history has it.
+        The (name, text) pairs.
     """
-    task_id, _, key = entry.partition("/")
-    header = entries.read_header(layout, task_id, key)
-    if header is not None:
-        return header.task
-    record = history.latest(layout, task_id)
-    return record.task if record is not None else None
+    if manifest.entry is not None:
+        task_id, _, key = manifest.entry.partition("/")
+        stored = history.storing(layout, task_id, manifest.entry)
+        if stored is not None:
+            return stored.values
+        header = entries.read_header(layout, task_id, key)
+        if header is not None:
+            return tuple(dict.fromkeys((n, text) for _, triples in header.values for n, _, text in triples))
+    return tuple((n, text) for n, _, text in manifest.values)

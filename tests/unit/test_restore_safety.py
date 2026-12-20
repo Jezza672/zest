@@ -53,7 +53,7 @@ def put(path: str, text: str) -> None:
 
 def written_by_zest(layout, location):
     """Record `location` as complete, as a run that wrote what is there would."""
-    return manifests.finish(layout, location, "run-0")
+    return manifests.finish(layout, location, "run-0", "z:t")
 
 
 def test_a_missing_file_is_restored(layout, tmp_path):
@@ -102,7 +102,7 @@ def test_a_location_whose_manifest_says_being_written_accounts_for_nothing(layou
     out = str(tmp_path / "out")
     entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
     put(f"{out}/a.txt", "half written")
-    manifests.begin(layout, out, "run-0")
+    manifests.begin(layout, out, "run-0", "z:t")
     assert restore.blocked(layout, entry) == [f"{out}/a.txt"]
 
 
@@ -272,7 +272,7 @@ def test_an_unknown_file_beside_local_files_still_stops_the_restore(layout, tmp_
 
 def test_a_manifest_clashes_with_other_values_behind_the_same_location(layout, tmp_path):
     out = str(tmp_path / "out")
-    manifest = manifests.finish(layout, out, "r", (("seed", "int", "1"), ("top", "str", "alu")))
+    manifest = manifests.finish(layout, out, "r", "z:t", (("seed", "int", "1"), ("top", "str", "alu")))
     assert not manifests.clashes(manifest, (("top", "str", "alu"), ("seed", "int", "1")))
     assert manifests.clashes(manifest, (("seed", "int", "2"), ("top", "str", "alu")))
     assert manifests.clashes(manifest, (("seed", "str", "1"), ("top", "str", "alu")))
@@ -292,20 +292,20 @@ def test_values_the_location_doesnt_depend_on_are_not_judged(layout, tmp_path):
         if n in locations.values_behind(template, assignment, ["seed", "config"])
     )
     out = str(tmp_path / "out")
-    manifest = manifests.finish(layout, out, "r", behind(a))
+    manifest = manifests.finish(layout, out, "r", "z:t", behind(a))
     assert not manifests.clashes(manifest, behind(b))
     with_hash = lambda assignment: tuple(
         (n, e.tag, e.text)
         for n, e in assignment.items()
         if n in locations.values_behind("{hash}/", assignment, ["seed", "config"])
     )
-    assert manifests.clashes(manifests.finish(layout, out, "r", with_hash(a)), with_hash(b))
+    assert manifests.clashes(manifests.finish(layout, out, "r", "z:t", with_hash(a)), with_hash(b))
 
 
 def test_a_location_with_no_manifest_or_no_recorded_values_doesnt_clash(layout, tmp_path):
     out = str(tmp_path / "out")
     assert not manifests.clashes(None, (("seed", "int", "1"),))
-    assert not manifests.clashes(manifests.finish(layout, out, "r"), (("seed", "int", "1"),))
+    assert not manifests.clashes(manifests.finish(layout, out, "r", "z:t"), (("seed", "int", "1"),))
 
 
 # up to date -----------------------------------------------------------------------------------------------
@@ -314,7 +314,7 @@ def test_a_location_with_no_manifest_or_no_recorded_values_doesnt_clash(layout, 
 def test_a_location_being_written_is_never_up_to_date(layout, tmp_path):
     out = str(tmp_path / "out")
     os.makedirs(out)
-    manifests.begin(layout, out, "r")
+    manifests.begin(layout, out, "r", "z:t")
     for check_files in (False, True):
         assert facts.location_state(layout, out, NAME, check_files) == facts.LocationState.BEING_WRITTEN
     state = facts.location_state(layout, out, NAME, False)
@@ -331,7 +331,7 @@ def decide_facts(states):
 def test_planning_reads_the_manifest_alone_and_execution_compares_every_file(layout, tmp_path):
     out = str(tmp_path / "out")
     put(f"{out}/a.txt", "x")
-    manifests.finish(layout, out, "r", entry=NAME)
+    manifests.finish(layout, out, "r", "z:t", entry=NAME)
     put(f"{out}/extra.txt", "x")
     assert facts.location_state(layout, out, NAME, False) == facts.LocationState.HOLDS
     assert facts.location_state(layout, out, NAME, True) == facts.LocationState.OTHER
@@ -527,7 +527,7 @@ def test_a_change_of_metadata_alone_is_not_an_edit(layout, tmp_path):
     out = str(tmp_path / "out")
     entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
     put(f"{out}/a.txt", "zest's")
-    manifests.finish(layout, out, "r", entry=NAME)
+    manifests.finish(layout, out, "r", "z:t", entry=NAME)
     os.link(f"{out}/a.txt", tmp_path / "second-name")  # moves the change time only
     assert restore.blocked(layout, entry) == []
     assert facts.location_state(layout, out, NAME, True) == facts.LocationState.HOLDS
@@ -537,7 +537,7 @@ def test_a_local_output_of_the_location_is_not_removed_by_restoring_an_entry_wit
     out = str(tmp_path / "out")
     entry = stored(layout, tmp_path, out, {"a.txt": b"A"})
     put(f"{out}/waves/b.vcd", "only here")
-    manifests.finish(layout, out, "r", local=["waves/**"])
+    manifests.finish(layout, out, "r", "z:t", local=["waves/**"])
     with pytest.raises(restore.RestoreBlocked) as stop:
         restore.restore(layout, entry, "run-1", NAME, {})
     assert stop.value.paths == [f"{out}/waves/b.vcd"]

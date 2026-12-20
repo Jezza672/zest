@@ -1,6 +1,6 @@
 """The manifest of each output location (wiki Architecture §6, J25).
 
-A manifest holds the run that wrote the location, a fresh identity and the stat and digest of each file Zest
+A manifest holds the run and the task that wrote the location, a fresh identity and the stat and digest of each file Zest
 put there.
 
 A file is unchanged when its size, modification time and permissions are the recorded ones and so is its change
@@ -25,7 +25,7 @@ from zest.state import atomic, entries, hashing, records
 from zest.state.entries import FileKind
 from zest.state.layout import Layout
 
-FORMAT = 2  # a manifest of another format counts as missing
+FORMAT = 3  # a manifest of another format counts as missing
 
 
 class ManifestState(StrEnum):
@@ -65,6 +65,8 @@ class Manifest(NamedTuple):
     """Whether the run that writes the location has finished."""
     run: str
     """The run that wrote the location."""
+    task: str
+    """The full path of the task that wrote the location: its Zestfile's absolute path, a colon and its name."""
     entry: str | None
     """The cache entry the location holds; None when the run stored none."""
     values: tuple[tuple[str, str, str], ...]
@@ -198,6 +200,7 @@ def read(layout: Layout, location: str) -> Manifest | None:
         raw["identity"],
         ManifestState(raw["state"]),
         raw["run"],
+        raw["task"],
         raw["entry"],
         tuple((n, g, t) for n, g, t in raw["values"]),
         {rel: FileStat(FileKind(item[0]), *item[1:]) for rel, item in raw["files"].items()},
@@ -221,6 +224,7 @@ def _write(layout: Layout, location: str, manifest: Manifest) -> Manifest:
         "identity": manifest.identity,
         "state": manifest.state,
         "run": manifest.run,
+        "task": manifest.task,
         "entry": manifest.entry,
         "values": manifest.values,
         "files": manifest.files,
@@ -231,25 +235,31 @@ def _write(layout: Layout, location: str, manifest: Manifest) -> Manifest:
     return manifest
 
 
-def begin(layout: Layout, location: str, run: str, values: tuple[tuple[str, str, str], ...] = ()) -> Manifest:
+def begin(
+    layout: Layout, location: str, run: str, task: str, values: tuple[tuple[str, str, str], ...] = ()
+) -> Manifest:
     """Replace the manifest of an output location with one that says it is being written, under a new identity.
 
     Args:
         layout: The project's `.zest/`.
         location: The location's absolute path.
         run: The run that writes it.
+        task: The full path of the task that writes it.
         values: The (name, tag, text) triples behind the location's hash.
 
     Returns:
         The manifest that was written.
     """
-    return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.BEING_WRITTEN, run, None, values, {}))
+    return _write(
+        layout, location, Manifest(uuid.uuid4().hex, ManifestState.BEING_WRITTEN, run, task, None, values, {})
+    )
 
 
 def finish(
     layout: Layout,
     location: str,
     run: str,
+    task: str,
     values: tuple[tuple[str, str, str], ...] = (),
     entry: str | None = None,
     before: dict[str, FileStat] | None = None,
@@ -267,6 +277,7 @@ def finish(
         layout: The project's `.zest/`.
         location: The location's absolute path.
         run: The run that wrote it.
+        task: The full path of the task that wrote it.
         values: The (name, tag, text) triples behind the location's hash.
         entry: The cache entry the location holds; None when the run stored none.
         before: A `scan` of the location from before the run.
@@ -295,13 +306,14 @@ def finish(
             marked = bool(rel) and entries.is_local(rel, local)
             info = info._replace(digest=_digest(path, info, known), local=marked)
         files[rel] = info
-    return record(layout, location, run, values, entry, files)
+    return record(layout, location, run, task, values, entry, files)
 
 
 def record(
     layout: Layout,
     location: str,
     run: str,
+    task: str,
     values: tuple[tuple[str, str, str], ...],
     entry: str | None,
     files: dict[str, FileStat],
@@ -312,6 +324,7 @@ def record(
         layout: The project's `.zest/`.
         location: The location's absolute path.
         run: The run that wrote it.
+        task: The full path of the task that wrote it.
         values: The (name, tag, text) triples behind the location's hash.
         entry: The cache entry the location holds; None when the run stored none.
         files: The stat of each path below the location.
@@ -319,7 +332,7 @@ def record(
     Returns:
         The manifest that was written.
     """
-    return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.WRITTEN, run, entry, values, files))
+    return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.WRITTEN, run, task, entry, values, files))
 
 
 def _below(location: str, rel: str) -> str:

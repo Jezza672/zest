@@ -7,7 +7,9 @@ what changed: the code, a parameter, a dependency's result or the content of a f
 """
 
 import json
+import os
 from collections.abc import Mapping
+from typing import NamedTuple
 
 from zest.core import keys
 from zest.core.graph import Graph
@@ -16,39 +18,41 @@ from zest.session.loading import Zestfiles, relative
 from zest.state import history
 from zest.state.layout import Layout
 
-_CODE = "code"
 _RANK = {
-    "task": 0,
-    "key-format": 0,
-    _CODE: 1,
-    "version": 2,
-    "param": 3,
-    "args": 4,
-    "local": 5,
-    "result": 6,
-    "content": 7,
+    keys.ComponentKind.TASK: 0,
+    keys.ComponentKind.KEY_FORMAT: 0,
+    keys.ComponentKind.CODE: 1,
+    keys.ComponentKind.VERSION: 2,
+    keys.ComponentKind.PARAM: 3,
+    keys.ComponentKind.ARGS: 4,
+    keys.ComponentKind.LOCAL: 5,
+    keys.ComponentKind.RESULT: 6,
+    keys.ComponentKind.CONTENT: 7,
 }
+"""Where a component's difference comes in the explanation: the code first, then the parameters, the results of
+dependencies and the files. Kinds that aren't listed come last."""
 
 
-class Comparison:
-    """An earlier run and whether it had the same parameters as the run it is compared with.
+class Comparison(NamedTuple):
+    """An earlier run and whether it had the same parameters as the run it is compared with."""
 
-    Attributes:
-        record: The earlier run's record.
-        same: True when the earlier run had the same keyed parameter values.
-    """
+    record: history.RunRecord
+    """The earlier run's record."""
+    then: dict[str, str]
+    """The earlier run's component map, name to hex."""
+    same: bool
+    """True when the earlier run had the same keyed parameter values."""
 
-    __slots__ = ("record", "same")
 
-    def __init__(self, record: history.RunRecord, same: bool) -> None:
-        """Hold an earlier run.
+class Listed(NamedTuple):
+    """What a listing holds for one path an input names."""
 
-        Args:
-            record: The earlier run's record.
-            same: Whether it had the same keyed parameter values.
-        """
-        self.record = record
-        self.same = same
+    kind: keys.ContentKind
+    """Whether the path was missing, a file or a directory."""
+    digest: str
+    """The digest of the file, or of the directory's listing."""
+    files: dict[str, str]
+    """The digest of each file below a directory, by relative path; empty for anything else."""
 
 
 class Explainer:
@@ -84,11 +88,13 @@ class Explainer:
         spec = self.zestfiles.specs[run.task]
         exact = history.read(self.layout, spec.id, keys.assignment_digest(run.assignment, run.keyed))
         if exact is not None:
-            return Comparison(exact, True) if exact.components is not None else None
+            return Comparison(exact, exact.components, True) if exact.components is not None else None
         if spec.id not in self._latest:
             self._latest[spec.id] = history.latest(self.layout, spec.id)
         other = self._latest[spec.id]
-        return Comparison(other, False) if other is not None and other.components is not None else None
+        if other is None or other.components is None:
+            return None
+        return Comparison(other, other.components, False)
 
     def changes(
         self, run_id: RunId, compared: Comparison, components: Mapping[str, bytes], listings: Mapping[str, bytes]
@@ -106,7 +112,7 @@ class Explainer:
             is empty when the inputs are the same. The location the runs write to isn't compared when their
             parameters differ, because it follows from the parameters.
         """
-        then = compared.record.components or {}
+        then = compared.then
         now = {name: value.hex() for name, value in components.items()}
         names = sorted(
             (n for n in now.keys() | then.keys() if now.get(n) != then.get(n) and not self._skipped(n, compared)),
@@ -154,11 +160,11 @@ class Explainer:
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
         kind, _, label = name.partition(":")
-        if kind == _CODE:
+        if kind == keys.ComponentKind.CODE:
             return [f"the code of `{spec.name}` or of what it calls changed"]
-        if kind == "version":
+        if kind == keys.ComponentKind.VERSION:
             return ["its cache version changed"]
-        if kind == "param":
+        if kind == keys.ComponentKind.PARAM:
             was = dict(compared.record.values).get(label)
             now_text = {n: e.text for n, e in run.assignment}.get(label)
             if then is None:
@@ -168,20 +174,20 @@ class Explainer:
             if was is not None and now_text is not None:
                 return [f"parameter `{label}` is {now_text}, was {was}"]
             return [f"parameter `{label}` changed"]
-        if kind == "args":
+        if kind == keys.ComponentKind.ARGS:
             return ["the arguments after `--` changed"]
-        if kind == "local":
+        if kind == keys.ComponentKind.LOCAL:
             return ["its `local=` patterns changed"]
-        if kind == "result":
+        if kind == keys.ComponentKind.RESULT:
             return [self._dependency(run_id, label)]
-        if kind == "content":
+        if kind == keys.ComponentKind.CONTENT:
             found = self._files(then, now, listings)
             return found or [f"the files given to `{label}` changed"]
-        if kind == "task":
+        if kind == keys.ComponentKind.TASK:
             return ["its task path changed"]
-        if kind == "key-format":
+        if kind == keys.ComponentKind.KEY_FORMAT:
             return ["the format of cache keys changed"]
-        if kind == "location":
+        if kind == keys.ComponentKind.LOCATION:
             return ["where it writes changed"]
         return [f"`{name}` changed"]
 
@@ -231,28 +237,28 @@ class Explainer:
                 phrases.append(f"{shown} was removed")
             elif a == b:
                 continue
-            elif a[0] == "missing":
+            elif a.kind == keys.ContentKind.MISSING:
                 phrases.append(f"{shown} now exists")
-            elif b[0] == "missing":
+            elif b.kind == keys.ContentKind.MISSING:
                 phrases.append(f"{shown} no longer exists")
-            elif a[0] == "dir" and b[0] == "dir":
-                for rel in dict.fromkeys([*b[2], *a[2]]):
-                    if a[2].get(rel) == b[2].get(rel):
+            elif a.kind == keys.ContentKind.DIR and b.kind == keys.ContentKind.DIR:
+                for rel in dict.fromkeys([*b.files, *a.files]):
+                    if a.files.get(rel) == b.files.get(rel):
                         continue
-                    verb = "was added" if rel not in a[2] else "was removed" if rel not in b[2] else "changed"
-                    phrases.append(f"{relative(path + '/' + rel, cwd)} {verb}")
+                    verb = "was added" if rel not in a.files else "was removed" if rel not in b.files else "changed"
+                    phrases.append(f"{relative(os.path.join(path, rel), cwd)} {verb}")
             else:
                 phrases.append(f"{shown} changed")
         return phrases
 
 
-def _parse(data: bytes) -> dict[str, tuple[str, str, dict[str, str]]]:
+def _parse(data: bytes) -> dict[str, Listed]:
     """Read a listing of the paths an input holds.
 
     Args:
         data: The listing as the planner stores it: a JSON list of `[path, kind, digest, [[name, digest], ...]]`.
 
     Returns:
-        The kind, digest and the digest of each file below it, by path.
+        What each path held, by path.
     """
-    return {path: (kind, digest, dict(files)) for path, kind, digest, files in json.loads(data)}
+    return {path: Listed(keys.ContentKind(kind), digest, dict(files)) for path, kind, digest, files in json.loads(data)}

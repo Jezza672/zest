@@ -124,6 +124,8 @@ def _command(args: Args, console: Console) -> int:
     project = loading.locate_project(args, os.getcwd())
     what = args.value("what")
     if what is not None:
+        if args.tasks:
+            raise UsageError("`--what` takes a path and no task: `zest --what <path>`")
         # Reading the manifests needs the state layer, which the other commands that stop after loading keep out
         # (J45).
         from zest.session import provenance
@@ -218,7 +220,8 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
                 # The points of a sweep over a run that needs a task aren't known until that task has run (J44).
                 console.error(
                     f"the locations of `{task}` can't be known until `{producer}` has run\n"
-                    "give the values of the sweep on the command line, or run the task and ask again"
+                    "a task can sweep its own parameter only over a source that needs no task, so give the values of "
+                    "the sweep on the command line"
                 )
             return 1 if built.evaluation.unknown else 0
         if args.flag("help"):

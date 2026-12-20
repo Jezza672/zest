@@ -36,11 +36,23 @@ def graph_of(specs, requested):
     return zestfiles, graph
 
 
+def static_forecasts(zestfiles, graph):
+    """The forecast of each run when nothing is known about the state: its kind, flags and what it waits for."""
+    found = {}
+    for r in graph.order:
+        task = zestfiles.specs[graph.runs[r].task]
+        found[r] = Forecast(
+            decide.action_for(decide.RunFacts(kind=task.kind, flags=task.flags, pending=graph.pending_run([r])))
+        )
+    return found
+
+
 def rows_for(specs, requested, forecast_of=None, limit=SUMMARY_CHANGES):
     """Plan rows where `forecast_of(run_id, task_name)` gives the forecast of each run."""
     zestfiles, graph = graph_of(specs, requested)
-    forecasts = None
-    if forecast_of is not None:
+    if forecast_of is None:
+        forecasts = static_forecasts(zestfiles, graph)
+    else:
         forecasts = {r: forecast_of(r, zestfiles.specs[graph.runs[r].task].name) for r in graph.order}
     return plan_rows(zestfiles, graph, Evaluation(), forecasts, limit)
 
@@ -99,6 +111,7 @@ def test_an_unknown_task_names_the_run_it_waits_for():
         graph,
         Evaluation(),
         {r: forecast_of(r, zestfiles.specs[graph.runs[r].task].name) for r in graph.order},
+        SUMMARY_CHANGES,
     )
     assert rows[1] == ("use", "1", "unknown", "its inputs depend on `gen`, which hasn't run yet")
 
@@ -142,6 +155,6 @@ def test_a_task_with_runs_that_differ_shows_the_most_urgent_and_how_many_have_it
     assert len(runs) == 3
     forecasts = {r: Forecast(decision(decide.Action.UP_TO_DATE, decide.Reason.UP_TO_DATE)) for r in graph.order}
     forecasts[runs[1]] = changed("parameter `prop` changed")
-    rows = plan_rows(zestfiles, graph, Evaluation(), forecasts)
+    rows = plan_rows(zestfiles, graph, Evaluation(), forecasts, SUMMARY_CHANGES)
     assert rows[0][:3] == ("prove", "3", "run")
     assert rows[0][3].startswith("1 of 3 runs: parameter `prop` changed")
