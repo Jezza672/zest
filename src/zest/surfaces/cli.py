@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
-    "on",
     "cache",
     "clear",
     "completions",
@@ -175,7 +174,7 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
         def evaluator() -> graphing.SourceEvaluator:
             """Start the worker that evaluates sources, on the first call."""
             # A sweep over a source needs a worker, which the fast path keeps out. This is called only then (J45).
-            from zest.session.demands import local_capacity
+            from zest.session.placement import local_capacity
             from zest.session.running import Runner
             from zest.session.workspace import Workspace
 
@@ -206,12 +205,7 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
         if args.flag("where") and not args.tasks:
             raise UsageError("`--where` needs a task: `zest <task> --where`")
         if args.flag("where"):
-            # Imported here because only `--where` checks resources on the fast path (J43).
-            from zest.core.resources import LOCAL_EXECUTOR, Offer
-            from zest.session.demands import local_capacity
-
-            offers = [Offer(LOCAL_EXECUTOR, local_capacity(zestfiles.settings))]
-            built = build(graphing.Evaluate.SWEEPS, offers)
+            built = build(graphing.Evaluate.SWEEPS, zestfiles.placement.offers())
             for run_id in built.graph.requested:
                 console.text(graphing.run_location(zestfiles, built.graph, run_id) + "\n")
             for task, producer in built.evaluation.unknown:

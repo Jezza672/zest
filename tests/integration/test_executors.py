@@ -823,7 +823,7 @@ class TestCancel:
         project.wait_for_event("held", timeout=20)
         running.interrupt()
         r = running.wait(timeout=60)
-        assert not r.ok, r
+        assert r.code == 130, r
         project.wait_for_event("fake-farm.cancelled", timeout=20)
         assert project.count("hold-finished") == 0
 
@@ -915,7 +915,7 @@ class TestPythonExecutor:
         project.wait_for_event("held", timeout=20)
         running.interrupt()
         r = running.wait(timeout=60)
-        assert not r.ok, r
+        assert r.code == 130, r
         project.wait_for_event("py.cancel", timeout=20)
         assert project.count("hold-finished") == 0
 

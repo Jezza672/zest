@@ -1,12 +1,15 @@
 """Work items, result envelopes, the plain header and pipe framing (wiki Architecture §7)."""
 
 import os
+import pickle
 import struct
+from collections.abc import Sequence
 from enum import IntEnum
 from typing import BinaryIO, NamedTuple
 
 from zest._version import __version__
 from zest.core.ir import Locator, RunId
+from zest.state import atomic
 from zest.state.entries import Entry
 
 PROTOCOL = 1
@@ -21,6 +24,15 @@ class Status(IntEnum):
     CANCELLED = 2
     NOT_STORED = 3
 
+
+SPEC_SUFFIX = ".spec"
+"""The ending of the name of a spec file, which holds the work items of a farm job."""
+
+RESULT_SUFFIX = ".result"
+"""The ending of the name of a result file, which a farm job writes next to its spec."""
+
+CANCEL_MARKER = "cancel"
+"""The name of the file in an invocation's run directory that tells its farm jobs to stop."""
 
 # The words that mark a run's warning about `local=` patterns that match nothing; the invoker shows it once per task.
 UNMATCHED_LOCAL = "` has `local=` pattern"
@@ -310,3 +322,88 @@ class FrameBuffer:
             frames.append(bytes(self._data[_LENGTH.size : end]))
             del self._data[:end]
         return frames
+
+
+def result_path(spec: str) -> str:
+    """Find where the job that reads a spec file writes its result.
+
+    Args:
+        spec: The path of the spec file.
+
+    Returns:
+        The path of the result file, next to the spec.
+    """
+    return os.path.splitext(spec)[0] + RESULT_SUFFIX
+
+
+def write_spec(path: str, root: str, items: Sequence[WorkItem]) -> None:
+    """Write the spec file of a farm job: the header, then the pickled list of work items.
+
+    The file appears under its name only when it is complete.
+
+    Args:
+        path: The spec file to write.
+        root: The project root, which goes into the header.
+        items: The work items of the job.
+
+    Raises:
+        OSError: The file can't be written.
+    """
+    atomic.write_atomic(path, header_line(root) + encode_frame(pickle.dumps(list(items))))
+
+
+def read_spec(path: str, root: str) -> list[WorkItem]:
+    """Read the work items of a spec file, after checking its header.
+
+    Nothing is unpickled before the header has passed.
+
+    Args:
+        path: The spec file.
+        root: The project root the job serves.
+
+    Returns:
+        The work items.
+
+    Raises:
+        HeaderError: The file is from another protocol, Zest version or project root, or isn't a spec.
+        OSError: The file can't be read.
+    """
+    with open(path, "rb") as f:
+        check_header(f.readline(), root)
+        frame = read_frame(f)
+    if frame is None:
+        raise HeaderError("the spec file is incomplete")
+    return pickle.loads(frame)
+
+
+def write_result(path: str, envelopes: Sequence[ResultEnvelope]) -> None:
+    """Write the result file of a farm job: the pickled list of the result envelopes, one per work item.
+
+    The file appears under its name only when it is complete.
+
+    Args:
+        path: The result file to write.
+        envelopes: The result of each work item, in the order of the spec.
+
+    Raises:
+        OSError: The file can't be written.
+    """
+    atomic.write_atomic(path, encode_frame(pickle.dumps(list(envelopes))))
+
+
+def read_result(path: str) -> list[ResultEnvelope] | None:
+    """Read the result file of a farm job.
+
+    Args:
+        path: The result file.
+
+    Returns:
+        The envelopes, in the order of the spec; None when the file doesn't exist or isn't complete, which is
+        what a job that never ran or died leaves.
+    """
+    try:
+        with open(path, "rb") as f:
+            frame = read_frame(f)
+    except FileNotFoundError:
+        return None
+    return None if frame is None else pickle.loads(frame)

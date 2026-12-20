@@ -10,12 +10,11 @@ answer after loading and need neither (the task list, `--help`, `--where`, compl
 """
 
 from zest.core.errors import RunFailed
-from zest.core.resources import Offer
 from zest.exec.executors.local import LocalExecutor
 from zest.session import graphing, loading, planning
-from zest.session.demands import local_capacity
 from zest.session.graphing import Built, Evaluate, Outcome
 from zest.session.loading import Project, Zestfiles
+from zest.session.placement import local_capacity
 from zest.session.planning import PlanRow
 from zest.session.ports import CommandLine, Terminal
 from zest.session.running import Runner
@@ -146,7 +145,7 @@ class Invocation:
             CheckError: A structural error in the graph, a failed output or read check, or a run that uses more of
                 a resource than a pool or every executor can give.
         """
-        offers = [Offer(LocalExecutor.name, runner.workspace.capacity)]
+        offers = zestfiles.placement.offers()
         return graphing.expand_graph(
             zestfiles, self.args, self.console, self.outcome, Evaluate.ALL, lambda: runner, offers
         )

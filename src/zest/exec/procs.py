@@ -61,6 +61,30 @@ def stop(proc: subprocess.Popen, grace: float = 3.0) -> None:
     adapter.stop_group(proc.pid, grace)
 
 
+def stop_started(proc: subprocess.Popen, grace: float = 3.0) -> None:
+    """Stop a child process and everything it started, leaving another thread to collect the child.
+
+    The thread that waits for the child collects it. Call `stop_leftovers` after that.
+
+    Args:
+        proc: The child, started by `popen_in_group`, which another thread is waiting for.
+        grace: How long to wait, in seconds, for each step to end the processes before killing them.
+    """
+    adapter.stop_tree(proc.pid, grace, proc)
+
+
+def stop_leftovers(proc: subprocess.Popen, grace: float = 3.0) -> None:
+    """Stop the processes still in the group of a child that has been collected.
+
+    The group number stays assigned to the group while any member exists, so this reaches only the child's leftovers.
+
+    Args:
+        proc: The child, started by `popen_in_group`, that has been collected.
+        grace: How long to wait, in seconds, for each step to end the processes before killing them.
+    """
+    adapter.stop_group(proc.pid, grace)
+
+
 def stop_orphans(grace: float = 1.0) -> None:
     """Stop processes that were reparented to this one, such as a task's detached daemons.
 

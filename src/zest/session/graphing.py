@@ -23,7 +23,7 @@ from zest.core.ir import RunId, TaskSpec, Write
 from zest.core.resources import Offer
 from zest.frontend import globbing, loader, types, values
 from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, TaskDecl
-from zest.session.demands import Demands, describe
+from zest.session.demands import Demands, describe, describe_unfilled
 from zest.session.loading import Zestfiles
 from zest.session.ports import CommandLine, Terminal
 
@@ -678,7 +678,7 @@ class Growth(FanOut):
         errors += self._static_errors(runs, paths)
         try:
             errors += self._resource_errors(runs)
-        except UsageError as e:
+        except (UsageError, CheckError) as e:
             return str(e)
         if errors:
             self.access.forget(runs)
@@ -701,6 +701,8 @@ class Growth(FanOut):
     def _resource_errors(self, run_ids: Sequence[RunId]) -> list[CheckError]:
         """Find the errors for runs that use more of a resource than a pool or every executor can give.
 
+        A run whose executor's command template has a placeholder for a resource the run doesn't use is an error too.
+
         Args:
             run_ids: The runs to check.
 
@@ -708,7 +710,9 @@ class Growth(FanOut):
             One error for each such run.
 
         Raises:
-            UsageError: A function that gives an amount fails.
+            UsageError: A function that gives an amount fails, or a setting or `@runs_on` names an executor that
+                isn't declared.
+            CheckError: A required task has none of its executors in use.
         """
         if not self.offers:
             return []
@@ -717,6 +721,9 @@ class Growth(FanOut):
         for run_id, unmet in self.demands.unmet(run_ids, self.offers):
             run = self.graph.runs[run_id]
             errors.append(CheckError(describe(unmet, label(specs[run.task].name, run.own))))
+        for run_id, unfilled in self.demands.unfilled(run_ids, self.offers):
+            run = self.graph.runs[run_id]
+            errors.append(CheckError(describe_unfilled(unfilled, label(specs[run.task].name, run.own))))
         return errors
 
     def _static_errors(self, run_ids: Sequence[RunId], runs: list[RunPaths]) -> list[CheckError]:

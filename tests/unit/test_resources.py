@@ -23,7 +23,7 @@ from zest.frontend import declarations as decl
 from zest.frontend import importhook, loader, lower
 from zest.frontend.callbacks import Callbacks
 from zest.frontend.settings import Settings
-from zest.session.demands import Demands, describe
+from zest.session.demands import Demands, describe, is_interactive
 from zest.session.graphing import Growth
 from zest.session.loading import Project, Zestfiles
 
@@ -503,3 +503,24 @@ def test_the_check_of_runs_a_fan_out_adds_passes_runs_that_fit(project):
         """,
     )
     assert growth.check_added(added) is None
+
+
+def test_a_run_is_interactive_when_its_task_is_or_an_interactive_value_of_it_is_true(project):
+    zestfiles = _zestfiles(
+        project,
+        """
+        from zest import Interactive, interactive
+
+        @interactive
+        def flagged(): pass
+
+        def plain(): pass
+
+        def asked(ui: Interactive = True): pass
+
+        def not_asked(ui: Interactive = False): pass
+        """,
+    )
+    graph = _graph(zestfiles, "flagged", "plain", "asked", "not_asked")
+    found = {zestfiles.specs[graph.runs[r].task].name: is_interactive(zestfiles, graph, r) for r in graph.requested}
+    assert found == {"flagged": True, "plain": False, "asked": True, "not_asked": False}

@@ -6,12 +6,45 @@ out per run, once the graph is expanded (wiki Architecture §4, *Checks before a
 
 from collections.abc import Sequence
 
+from zest.core import ir
 from zest.core.errors import CallbackError, UsageError
 from zest.core.graph import Graph
 from zest.core.ir import RunId
-from zest.core.resources import CPUS, DEFAULT_CPUS, Capacity, Demand, Offer, Unmet, exceeds_executors, exceeds_pool
-from zest.frontend.settings import Settings
+from zest.core.resources import (
+    CPUS,
+    DEFAULT_CPUS,
+    Demand,
+    Offer,
+    Unfilled,
+    Unmet,
+    exceeds_executors,
+    exceeds_pool,
+    unfilled_placeholder,
+)
 from zest.session.loading import Zestfiles
+
+
+def is_interactive(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> bool:
+    """Say whether a run needs the terminal: its task is `@interactive`, or one of its `Interactive` values is true.
+
+    Args:
+        zestfiles: The loaded Zestfiles.
+        graph: The graph the run is in.
+        run_id: The run.
+
+    Returns:
+        True when the run is interactive.
+
+    Raises:
+        UsageError: A `@parameter` function fails for a default.
+    """
+    run = graph.runs[run_id]
+    spec = zestfiles.specs[run.task]
+    if spec.flags & ir.Flag.INTERACTIVE:
+        return True
+    python = zestfiles.callbacks.values.python
+    flagged = {slot.name for slot in spec.params if slot.role == ir.Role.INTERACTIVE}
+    return any(name in flagged and python(enc) is True for name, enc in run.own)
 
 
 class Demands:
@@ -36,11 +69,13 @@ class Demands:
             run_id: The run.
 
         Returns:
-            The amount of each resource, with `cpus` as the task gives it or one CPU, and the limit of each
-            pool the run draws from.
+            The amount of each resource, with `cpus` as the task gives it or one CPU, the limit of each
+            pool the run draws from, and the executors the run may go to.
 
         Raises:
-            UsageError: A function that gives an amount fails or doesn't return a whole number.
+            UsageError: A function that gives an amount fails or doesn't return a whole number, or the task's
+                `@runs_on` names an executor that no Zestfile declares.
+            CheckError: A required task has none of its executors in use.
         """
         if run_id not in self._found:
             self._found[run_id] = self._work_out(run_id)
@@ -65,6 +100,26 @@ class Demands:
         for run_id in run_ids:
             demand = self.of(run_id)
             problem = exceeds_pool(demand) or exceeds_executors(demand, offers)
+            if problem is not None:
+                found.append((run_id, problem))
+        return found
+
+    def unfilled(self, run_ids: Sequence[RunId], offers: Sequence[Offer]) -> list[tuple[RunId, Unfilled]]:
+        """Find the runs whose executors have a template placeholder that the run has no amount for.
+
+        Args:
+            run_ids: The runs to check.
+            offers: What each executor in use can give, with the placeholders of its templates.
+
+        Returns:
+            Each such run with the first placeholder it has no amount for.
+
+        Raises:
+            UsageError: A function that gives an amount fails or doesn't return a whole number.
+        """
+        found = []
+        for run_id in run_ids:
+            problem = unfilled_placeholder(self.of(run_id), offers)
             if problem is not None:
                 found.append((run_id, problem))
         return found
@@ -94,7 +149,9 @@ class Demands:
                 raise UsageError(f"`{spec.name}` can't work out how much `{use.name}` it uses: {got.message}")
             amounts[use.name] = got
         pools = self.zestfiles.pools.limits_for(spec.locator.zestfile, amounts)
-        return Demand(amounts, pools)
+        return Demand(
+            amounts, pools, self.zestfiles.placement.names_for(spec, is_interactive(self.zestfiles, self.graph, run_id))
+        )
 
 
 def describe(unmet: Unmet, name: str) -> str:
@@ -119,18 +176,18 @@ def describe(unmet: Unmet, name: str) -> str:
     )
 
 
-def local_capacity(settings: Settings) -> Capacity:
-    """Work out what the local machine can give: its CPUs and the `local-resources` setting.
+def describe_unfilled(unfilled: Unfilled, name: str) -> str:
+    """Word the error for a run whose executor's template has a placeholder the run has no amount for.
 
     Args:
-        settings: The invocation's settings, with `-j` among its flags.
+        unfilled: The executor and the placeholder.
+        name: The run, as an error message shows it.
 
     Returns:
-        The capacity of the local executor. It takes at most as many runs at once as it has CPUs, so a run that
-        uses no CPUs still counts as a job.
-
-    Raises:
-        UsageError: A setting has the wrong form.
+        The message, which says what to change.
     """
-    cpus = settings.cpus()
-    return Capacity({**settings.local_resources(), CPUS: cpus}, max_jobs=cpus)
+    return (
+        f"{name} can go to `{unfilled.executor}`, whose command template has the placeholder "
+        f"`{{{unfilled.resource}}}`, but the task doesn't use `{unfilled.resource}`\n"
+        f"add `@uses({unfilled.resource}=...)` to the task, or take the placeholder out of the template"
+    )

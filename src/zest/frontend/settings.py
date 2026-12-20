@@ -22,10 +22,11 @@ from zest.frontend import loader, types
 SETTING_NAMES = ("cache-size", "cpus", "executor", "local-resources", "output-dir", "scratch-dir")
 """The settings, spelled as in `pyproject.toml`."""
 
-FLAG_NAMES = {"cpus": "-j"}
+FLAG_NAMES = {"cpus": "-j", "executor": "--on"}
 """The command-line flag that sets each setting, as the user types it."""
 
 CPUS_FORM = "a whole number of at least 1"
+EXECUTOR_FORM = 'an executor name, a list of names such as `["local", "farm"]`, or `all`'
 LOCAL_RESOURCES_FORM = "a table of whole numbers of at least 0, such as `{ mem_gb = 16 }`"
 SIZE_FORM = 'a size such as `"500MB"` or `"20GB"`, or a number of bytes'
 PATH_FORM = "a path"
@@ -90,6 +91,31 @@ class Settings:
             name = FLAG_NAMES["cpus"] if "cpus" in self.flags else "cpus"
             raise UsageError(f"`{name}` has to be {CPUS_FORM}, not {found!r}")
         return found
+
+    def executor(self) -> tuple[str, ...] | None:
+        """Find the executors that every task runs on, in order of preference.
+
+        Returns:
+            The `executor` setting as a list of names: a single name, a list, or the text `local,farm`
+            from a flag or an environment variable. The list `("all",)` stands for every executor. None when no
+            setting names any, which leaves each task to its own executors.
+
+        Raises:
+            UsageError: The setting isn't a name or a list of names.
+        """
+        found = self._find("executor", EXECUTOR_FORM, textual=True)
+        if found is None:
+            return None
+        if isinstance(found, str):
+            names = [n.strip() for n in found.split(",")]
+        elif isinstance(found, list) and all(isinstance(n, str) for n in found):
+            names = [n.strip() for n in found]
+        else:
+            names = []
+        if not names or not all(names):
+            name = FLAG_NAMES["executor"] if "executor" in self.flags else "executor"
+            raise UsageError(f"`{name}` has to be {EXECUTOR_FORM}, not {found!r}")
+        return tuple(names)
 
     def local_resources(self) -> dict[str, int]:
         """Find the limits of the local machine other than CPUs.

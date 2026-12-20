@@ -338,6 +338,7 @@ def _spec(
             fingerprint=None if task.fingerprint is None else task.fingerprint.__name__,
         ),
         uses=_uses(task, key, loaded.directory, cb),
+        runs_on=task.runs_on,
         version=None if task.version is None else str(task.version),
         key=key,
         named=named and not name.startswith("_"),

@@ -9,6 +9,7 @@ commands that stop after loading use these without the executor or the state lay
 
 import difflib
 import os
+from functools import cached_property
 from typing import NamedTuple
 
 from zest.core import expand
@@ -17,8 +18,10 @@ from zest.core.ir import TaskId, TaskSpec
 from zest.core.resources import PoolLimits
 from zest.frontend import loader, locate, lower, types, values
 from zest.frontend.callbacks import Callbacks
+from zest.frontend.declarations import ExecutorDecl
 from zest.frontend.loader import LoadedZestfile
 from zest.frontend.settings import Settings
+from zest.session.placement import Placement, local_capacity
 from zest.session.ports import CommandLine
 
 
@@ -141,6 +144,38 @@ class Zestfiles:
         spec's name, which is the spec's `id` except for an alias made with `bind`. A task that a Zestfile
         reaches under several names has the first of them as its name."""
 
+    @cached_property
+    def executors(self) -> dict[str, ExecutorDecl]:
+        """Find the executors that the project's Zestfiles declare.
+
+        The Zestfile at the project root is read for them even when the command didn't load it (J11). Where two
+        Zestfiles declare an executor of the same name, the root's wins, then the earlier loaded one.
+
+        Returns:
+            The executors by name, in order of declaration.
+
+        Raises:
+            UsageError: The root Zestfile can't be loaded.
+        """
+        found = dict(loader.declared_executors(self.project.root))
+        for loaded in self.files.values():
+            for name, decl in loaded.executors.items():
+                found.setdefault(name, decl)
+        return found
+
+    @cached_property
+    def placement(self) -> Placement:
+        """Find which executors each task may use: the declared executors and the `executor` setting.
+
+        Returns:
+            The placement, made once for the invocation.
+
+        Raises:
+            UsageError: A setting has the wrong form, or the `executor` setting names an executor that isn't
+                declared.
+        """
+        return Placement(self.executors, local_capacity(self.settings), self.settings.executor())
+
     def nearest_loaded(self) -> LoadedZestfile | None:
         """Find the loaded nearest Zestfile; None when the project has none and every task is given with a path."""
         zestfile = self.project.zestfile
@@ -230,13 +265,15 @@ def project_settings(project: Project, args: CommandLine) -> Settings:
 
     Args:
         project: The located project, whose root holds the settings files.
-        args: The parsed command line, whose `-j` sets the CPUs.
+        args: The parsed command line, whose `-j` sets the CPUs and `--on` the executors.
 
     Returns:
         The settings. Nothing is read until a setting is asked for.
     """
-    jobs = args.value("jobs")
-    return Settings(project.root, {} if jobs is None else {"cpus": jobs}, os.environ)
+    flags = {
+        name: text for name, key in (("cpus", "jobs"), ("executor", "on")) if (text := args.value(key)) is not None
+    }
+    return Settings(project.root, flags, os.environ)
 
 
 def load(project: Project, args: CommandLine, settings: Settings) -> Zestfiles:
