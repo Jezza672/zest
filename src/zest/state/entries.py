@@ -23,7 +23,7 @@ from enum import StrEnum
 from typing import BinaryIO, NamedTuple
 
 from zest.platform import adapter
-from zest.state import atomic
+from zest.state import atomic, records
 from zest.state.hashing import stat_key
 from zest.state.layout import Layout
 
@@ -461,43 +461,39 @@ def _discard(path: str) -> None:
 # reading ---------------------------------------------------------------------------------------------------
 
 
-def _open(path: str) -> BinaryIO:
+def _open(path: str) -> BinaryIO | None:
     """Open the entry file at a path, which is the entry itself or `entry` inside a directory entry.
 
     Args:
         path: The entry's path.
 
     Returns:
-        The file opened for reading in binary mode.
-
-    Raises:
-        OSError: The path can't be opened.
+        The file opened for reading in binary mode, or None when there is no entry at `path`.
     """
     try:
         return open(path, "rb")
     except IsADirectoryError:
-        return open(os.path.join(path, "entry"), "rb")
+        return records.open_record(os.path.join(path, "entry"))
+    except FileNotFoundError, NotADirectoryError:
+        return None
 
 
-def _read_header(f: BinaryIO) -> tuple[Header, dict]:
-    """Read the start of an entry.
+def _read_header(f: BinaryIO) -> tuple[Header, dict] | None:
+    """Read the header at the start of an open entry.
 
     Args:
-        f: The entry file, at its start.
+        f: The open entry, at its start.
 
     Returns:
-        The header, and the raw header fields, which hold the section offsets.
+        The parsed header and the header's raw object, or None when the entry isn't of this format.
 
     Raises:
-        ValueError: The file isn't an entry of this format.
+        KeyError: The header lacks a field that entries of this format have.
+        TypeError: A field has the wrong type.
     """
-    prefix = f.read(PREFIX.size)
-    if len(prefix) < PREFIX.size:
-        raise ValueError("short entry")
-    magic, version, length = PREFIX.unpack(prefix)
-    if magic != MAGIC or version != VERSION:
-        raise ValueError("not an entry of this format")
-    raw = json.loads(f.read(length))
+    raw = records.read_framed(f, PREFIX, MAGIC, VERSION)
+    if raw is None:
+        return None
     header = Header(
         raw["task"],
         raw["key"],
@@ -524,13 +520,14 @@ def read_header(layout: Layout, task_id: str, key: str) -> Header | None:
         key: The run's cache key in hex.
 
     Returns:
-        The header; None when there is none or it can't be read.
+        The header; None when there is no entry, or its bytes don't parse or are of another format.
     """
-    try:
-        with _open(entry_path(layout, task_id, key)) as f:
-            return _read_header(f)[0]
-    except OSError, ValueError, KeyError, TypeError:
+    f = _open(entry_path(layout, task_id, key))
+    if f is None:
         return None
+    with f:
+        found = _read_header(f)
+    return None if found is None else found[0]
 
 
 def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entry | None:
@@ -544,21 +541,26 @@ def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entr
             is up to date.
 
     Returns:
-        The entry; None when there is none or it can't be read.
+        The entry; None when there is none, or its bytes don't parse or are of another format.
     """
     path = entry_path(layout, task_id, key)
-    try:
-        with _open(path) as f:
-            header, raw = _read_header(f)
-            sections = raw["sections"]
-            base = f.tell()
-            f.seek(base + sections["value"][0])
-            value = f.read(sections["value"][1]) if raw["has_value"] else None
-            f.seek(base + sections["meta"][0])
-            meta = json.loads(f.read(sections["meta"][1]))
-            f.seek(base + sections["data"][0])
-            data = f.read(sections["data"][1]) if with_data else b""
-    except OSError, ValueError, KeyError, TypeError:
+    f = _open(path)
+    if f is None:
+        return None
+    with f:
+        found = _read_header(f)
+        if found is None:
+            return None
+        header, raw = found
+        sections = raw["sections"]
+        base = f.tell()
+        f.seek(base + sections["value"][0])
+        value = f.read(sections["value"][1]) if raw["has_value"] else None
+        f.seek(base + sections["meta"][0])
+        meta = records.parse_json(f.read(sections["meta"][1]))
+        f.seek(base + sections["data"][0])
+        data = f.read(sections["data"][1]) if with_data else b""
+    if meta is None:
         return None
     outputs = []
     for loc in meta["outputs"]:
@@ -653,13 +655,14 @@ def unchanged(entry: Entry) -> bool:
         entry: The entry as it was read.
 
     Returns:
-        True when the entry still has that header. False when the entry is gone, or can't be read.
+        True when the entry still has that header. False when the entry is gone, or isn't of this format.
     """
-    try:
-        with _open(entry.path) as f:
-            return _read_header(f)[0] == entry.header
-    except OSError, ValueError, KeyError, TypeError:
+    f = _open(entry.path)
+    if f is None:
         return False
+    with f:
+        found = _read_header(f)
+    return found is not None and found[0] == entry.header
 
 
 def touch(layout: Layout, task_id: str, key: str) -> None:
@@ -674,4 +677,4 @@ def touch(layout: Layout, task_id: str, key: str) -> None:
     try:
         os.utime(entry_path(layout, task_id, key), (now, now))
     except OSError:
-        pass
+        pass  # the time only steers eviction, so an entry that is gone or a `.zest/` that can't be written costs nothing

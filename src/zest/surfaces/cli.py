@@ -10,7 +10,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from zest._version import __version__
-from zest.core.errors import UsageError
+from zest.core.errors import HasExitCode, UsageError
 
 if TYPE_CHECKING:
     # Imported only for annotations: the fast path imports these modules inside the functions that need them (J43).
@@ -50,14 +50,13 @@ def main(argv: list[str] | None = None) -> int:
         return _run(argv)
     except Exception as e:
         # Zest's own errors say what exit code they stand for (J49); anything else is a bug and is raised.
-        code = getattr(e, "exit_code", None)
-        if code is None:
+        if not isinstance(e, HasExitCode):
             raise
         # Imported here so that `__complete` doesn't pay for the console (J43).
         from zest.surfaces.console import Console
 
         Console().error(str(e))
-        return code
+        return e.exit_code
     except KeyboardInterrupt:
         return 130
 
@@ -89,7 +88,7 @@ def _run(argv: list[str]) -> int:
         if args.flag(key):
             flag = next(name for name, (k, _) in argmod.FLAGS.items() if k == key and name.startswith("--"))
             raise UsageError(f"`{flag}` isn't supported")
-    directory = args.flag("directory")
+    directory = args.value("directory")
     if directory:
         try:
             os.chdir(directory)
@@ -191,7 +190,7 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
                 h = fastpath.task_help(plan, resolved, index, locations)
                 console.text(reports.task_help(h.name, h.doc, h.rows, h.outputs, h.args, h.needs))
             return 0
-    rows = fastpath.task_list(zestfiles.default_specs(), bool(args.flag("all")))
+    rows = fastpath.task_list(zestfiles.default_specs(), args.flag("all"))
     console.text(reports.task_list(rows, fastpath.shared_parameters(zestfiles)))
     return 0
 

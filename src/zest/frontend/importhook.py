@@ -138,6 +138,20 @@ def install(root: str) -> None:
         sys.meta_path.insert(0, _State.finder)
 
 
+def _installed_root() -> str:
+    """Find the project root that `install` set.
+
+    Returns:
+        The root.
+
+    Raises:
+        RuntimeError: `install` hasn't been called.
+    """
+    if _State.root is None:
+        raise RuntimeError("importhook.install() hasn't been called")
+    return _State.root
+
+
 def register(path: str, source: bytes | None = None) -> ZestfileSource:
     """Record the source the importer will execute for the Zestfile at `path`.
 
@@ -152,14 +166,13 @@ def register(path: str, source: bytes | None = None) -> ZestfileSource:
         RuntimeError: `install` hasn't been called.
         OSError: The file can't be read.
     """
-    if _State.root is None:
-        raise RuntimeError("importhook.install() hasn't been called")
+    root = _installed_root()
     path = os.path.abspath(path)
     if source is None:
         with open(path, "rb") as f:
             source = f.read()
     found = ZestfileSource(path, source)
-    name = module_name(_State.root, path)
+    name = module_name(root, path)
     old = _State.sources.get(name)
     if old is not None and old.digest != found.digest:
         sys.modules.pop(name, None)
@@ -178,10 +191,10 @@ def import_zestfile(path: str) -> ModuleType:
         The module.
 
     Raises:
+        RuntimeError: `install` hasn't been called.
         UsageError: The Zestfile has a syntax error.
     """
-    assert _State.root is not None
-    name = module_name(_State.root, path)
+    name = module_name(_installed_root(), path)
     if name not in _State.sources:
         register(path)
     if name not in _State.executed:

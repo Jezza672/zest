@@ -192,11 +192,10 @@ class RunEvents:
         Returns:
             The command's parts.
         """
-        directory = self.args.flag("directory")
         return Rerun(
             typed,
             given,
-            directory if isinstance(directory, str) else "",
+            self.args.value("directory") or "",
             tuple(self.args.passthrough) if passthrough else (),
         )
 

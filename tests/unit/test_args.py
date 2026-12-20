@@ -48,3 +48,21 @@ def test_unknown_flag_and_missing_value_are_usage_errors():
         args.parse(["-C"])
     with pytest.raises(UsageError):
         args.parse(["--list=1"])
+
+
+def test_flag_says_whether_a_flag_was_given_and_value_gives_its_text():
+    given = args.parse(["-C", "sub", "--rerun", "--keep-going"])
+    assert given.flag("directory") is True
+    assert given.value("directory") == "sub"
+    assert given.flag("rerun") is True
+    assert given.value("rerun") is None
+    assert given.flag("keep_going") is True
+    assert given.value("keep_going") is None
+    assert given.flag("plan") is False
+    assert given.value("plan") is None
+
+
+def test_a_flag_given_an_empty_value_counts_as_not_given():
+    given = args.parse(["-C", ""])
+    assert given.flag("directory") is False
+    assert given.value("directory") is None

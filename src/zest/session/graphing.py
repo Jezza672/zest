@@ -372,7 +372,7 @@ def expand_graph(
     typed = {spec.table_key: text for text, spec in wanted}
     expander = Expander(specs, dict(args.values), zestfiles.callbacks)
     requested = [spec.table_key for _, spec in wanted]
-    keep_going = bool(args.flag("keep_going"))
+    keep_going = args.flag("keep_going")
     evaluation = Evaluation()
     while True:
         try:

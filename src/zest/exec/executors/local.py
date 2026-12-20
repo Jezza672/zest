@@ -108,6 +108,8 @@ class LocalExecutor:
             worker.stdin.flush()
             return True
         except OSError:
+            # Normally a BrokenPipeError: the worker exited, so nothing reads the pipe. Other platforms report
+            # that with another errno. The caller finds out from the worker's exit.
             return False
 
     def start(self, item: WorkItem, amounts: dict | None = None) -> Handle:
@@ -269,5 +271,5 @@ def _stderr_tail(path: str) -> str:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - _ERR_TAIL))
             return f.read().decode(errors="replace").strip()
-    except OSError:
-        return ""
+    except FileNotFoundError:
+        return ""  # the worker wrote no stderr file

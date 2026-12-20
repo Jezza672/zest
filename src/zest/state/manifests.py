@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import NamedTuple
 
-from zest.state import atomic, entries, hashing
+from zest.state import atomic, entries, hashing, records
 from zest.state.entries import FileKind
 from zest.state.layout import Layout
 
@@ -151,23 +151,19 @@ def read(layout: Layout, location: str) -> Manifest | None:
         location: The location's absolute path.
 
     Returns:
-        The manifest; None when it has none, the file can't be read, or it is of another format.
+        The manifest; None when it has none, its bytes don't parse or it is of another format.
     """
-    try:
-        with open(path_of(layout, location), "rb") as f:
-            raw = json.load(f)
-        if raw["format"] != FORMAT:
-            return None
-        return Manifest(
-            raw["identity"],
-            ManifestState(raw["state"]),
-            raw["run"],
-            raw["entry"],
-            tuple((n, g, t) for n, g, t in raw["values"]),
-            {rel: FileStat(FileKind(item[0]), *item[1:]) for rel, item in raw["files"].items()},
-        )
-    except OSError, ValueError, KeyError, TypeError:
+    raw = records.read_json(path_of(layout, location), FORMAT)
+    if raw is None:
         return None
+    return Manifest(
+        raw["identity"],
+        ManifestState(raw["state"]),
+        raw["run"],
+        raw["entry"],
+        tuple((n, g, t) for n, g, t in raw["values"]),
+        {rel: FileStat(FileKind(item[0]), *item[1:]) for rel, item in raw["files"].items()},
+    )
 
 
 def _write(layout: Layout, location: str, manifest: Manifest) -> Manifest:
@@ -251,10 +247,10 @@ def finish(
             then = before.get(rel)
             # The change time is left out: a change of metadata alone doesn't make a file the run's.
             untouched = then is not None and then[:5] == info[:5]
-            if accounts_for(old, rel, path, info):
-                assert old is not None
+            recorded = recorded_as(old, rel, path, info)
+            if recorded is not None:
                 if untouched:
-                    info = old.files[rel]._replace(ctime_ns=info.ctime_ns)
+                    info = recorded._replace(ctime_ns=info.ctime_ns)
             elif untouched:
                 continue
         if info.kind == FileKind.FILE and not info.digest:
@@ -399,6 +395,26 @@ def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...])
     return set(manifest.values) != set(values)
 
 
+def recorded_as(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> FileStat | None:
+    """Find the stat a manifest records for a path, when it shows that Zest wrote the path and that it is unchanged.
+
+    Args:
+        manifest: The location's manifest, None when it has none.
+        rel: The path relative to the location.
+        path: The path as an absolute path.
+        now: The stat the path has now.
+
+    Returns:
+        The recorded stat, or None when the manifest isn't complete or doesn't record the path as it is now.
+    """
+    if manifest is None or manifest.state != ManifestState.WRITTEN:
+        return None
+    then = manifest.files.get(rel)
+    if then is None or then.kind != now.kind:
+        return None
+    return then if now.kind == FileKind.DIR or same(then, path, now) else None
+
+
 def accounts_for(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:
     """Say whether a manifest shows that Zest wrote a path and that it is unchanged.
 
@@ -413,12 +429,7 @@ def accounts_for(manifest: Manifest | None, rel: str, path: str, now: FileStat) 
     Returns:
         True when the manifest is complete, records the path with the same kind and the path is unchanged.
     """
-    if manifest is None or manifest.state != ManifestState.WRITTEN:
-        return False
-    then = manifest.files.get(rel)
-    if then is None or then.kind != now.kind:
-        return False
-    return now.kind == FileKind.DIR or same(then, path, now)
+    return recorded_as(manifest, rel, path, now) is not None
 
 
 def has_copy(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> bool:
@@ -435,7 +446,5 @@ def has_copy(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> b
     Returns:
         True when the manifest accounts for the path and the path isn't a `local=` output.
     """
-    if not accounts_for(manifest, rel, path, now):
-        return False
-    assert manifest is not None
-    return not manifest.files[rel].local
+    recorded = recorded_as(manifest, rel, path, now)
+    return recorded is not None and not recorded.local

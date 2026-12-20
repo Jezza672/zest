@@ -125,8 +125,8 @@ def _load(before: list[str], cwd: str) -> tuple[Args, Zestfiles] | None:
         args = argmod.parse(before)
     except UsageError:
         return None
-    directory = args.flag("directory")
-    if isinstance(directory, str):
+    directory = args.value("directory")
+    if directory is not None:
         os.chdir(os.path.join(cwd, directory))
     try:
         project = loading.locate_project(args, os.getcwd())

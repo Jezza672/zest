@@ -18,7 +18,7 @@ import types
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from zest.state import atomic
+from zest.state import atomic, records
 from zest.state.layout import Layout
 
 FORMAT = 2
@@ -197,20 +197,16 @@ def _load(data: bytes) -> Analysis | None:
         data: The bytes `_dump` wrote.
 
     Returns:
-        The analysis; None when the data isn't valid JSON, has another format version, or isn't shaped like an
-        analysis.
+        The analysis; None when the data isn't valid JSON or has another format version.
     """
-    try:
-        raw = json.loads(data)
-        if raw["format"] != FORMAT:
-            return None
-        nodes = {
-            int(n): Node(bytes.fromhex(b), bytes.fromhex(f), tuple(r), tuple(s), tuple(br))
-            for n, (b, f, r, s, br) in raw["nodes"].items()
-        }
-        return Analysis({k: int(v) for k, v in raw["top"].items()}, nodes)
-    except ValueError, KeyError, TypeError:
+    raw = records.parse_json(data, FORMAT)
+    if raw is None:
         return None
+    nodes = {
+        int(n): Node(bytes.fromhex(b), bytes.fromhex(f), tuple(r), tuple(s), tuple(br))
+        for n, (b, f, r, s, br) in raw["nodes"].items()
+    }
+    return Analysis({k: int(v) for k, v in raw["top"].items()}, nodes)
 
 
 def analysis_of(layout: Layout | None, source: bytes) -> Analysis:
@@ -232,18 +228,23 @@ def analysis_of(layout: Layout | None, source: bytes) -> Analysis:
     path = os.path.join(layout.code, "digests", f"{name}.json") if layout is not None else None
     if path is not None:
         try:
-            with open(path, "rb") as f:
-                found = _load(f.read())
-            if found is not None:
-                return found
+            f = records.open_record(path)
+            found = None
+            if f is not None:
+                with f:
+                    found = _load(f.read())
         except OSError:
-            pass
+            found = None  # an unreadable memo costs only the pass it saves
+        if found is not None:
+            return found
     analysis = analyse(source)
     if path is not None:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             atomic.write_atomic(path, _dump(analysis))
         except OSError:
+            # The memo only saves time on the next invocation, so a directory that can't be written (read-only
+            # checkout, full disk) costs nothing but that.
             pass
     return analysis
 

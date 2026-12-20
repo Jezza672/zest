@@ -1,7 +1,7 @@
 """Reads what the state holds about a run, as the facts the decision function takes (wiki Architecture §9).
 
-The decision function takes these facts and doesn't see the state itself. A lookup reads an entry's header and
-a location's manifest; it opens nothing else.
+The decision function takes these facts and doesn't see the state itself. A lookup reads an entry without its inline
+file data, and a location's manifest; it opens nothing else.
 """
 
 import os
@@ -25,25 +25,29 @@ class LocationState(StrEnum):
     MISSING = "missing"  # no manifest and nothing at the location
 
 
-def lookup(layout: Layout, task_id: str, task: str, key: str, values: entries.Values) -> entries.Header | None:
-    """Find the header of the entry for a key.
+def lookup_entry(layout: Layout, task_id: str, task: str, key: str, values: entries.Values) -> entries.Entry | None:
+    """The entry for `key`, without its inline file data, if there is one and it is for this task and these values.
 
-    An entry whose task, key or values differ is a hash clash and counts as a miss.
+    Reads the entry once, so a caller that needs more than the header doesn't open the file twice. An entry whose
+    task, key or values differ is a hash clash and counts as a miss.
 
     Args:
         layout: The project's `.zest/`.
-        task_id: The task's id, which names the directory the entry is in.
-        task: The task's name.
-        key: The run's cache key, in hex.
-        values: The keyed parameter values of the run.
+        task_id: The task's id.
+        task: The task's full path, which the entry records.
+        key: The hex of the run's cache key.
+        values: The values the output locations' hashes depend on, which the entry records.
 
     Returns:
-        The header; None when there is no entry, or it belongs to another task or other values.
+        The entry, or None when there is no entry for this key or it belongs to another task or other values.
     """
-    header = entries.read_header(layout, task_id, key)
-    if header is None or header.task != task or header.key != key or header.values != values:
+    entry = entries.read(layout, task_id, key, with_data=False)
+    if entry is None:
         return None
-    return header
+    header = entry.header
+    if header.task != task or header.key != key or header.values != values:
+        return None
+    return entry
 
 
 def location_state(layout: Layout, location: str, entry: str | None, check_files: bool) -> LocationState:

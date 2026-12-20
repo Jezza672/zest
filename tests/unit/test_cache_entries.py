@@ -346,9 +346,9 @@ def test_a_hash_clash_at_lookup_is_a_miss(layout):
     values = (("out", (("w", "int", "8"),)),)
     entries.store(layout, new_entry(layout)._replace(values=values))
     key = "ab" * 32
-    assert facts.lookup(layout, "tid", "t", key, values) is not None
-    assert facts.lookup(layout, "tid", "t", key, (("out", (("w", "int", "9"),)),)) is None
-    assert facts.lookup(layout, "tid", "other", key, values) is None
+    assert facts.lookup_entry(layout, "tid", "t", key, values) is not None
+    assert facts.lookup_entry(layout, "tid", "t", key, (("out", (("w", "int", "9"),)),)) is None
+    assert facts.lookup_entry(layout, "tid", "other", key, values) is None
 
 
 def test_a_cached_task_with_no_entry_runs():

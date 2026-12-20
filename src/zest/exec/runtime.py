@@ -48,6 +48,8 @@ class Runtime:
         try:
             self.index.save()
         except OSError:
+            # The index only saves hashing on the next invocation. A `.zest/` that can't be written (read-only
+            # or full filesystem) loses that and nothing else.
             pass
 
     def _locate(self, item: WorkItem) -> tuple[loader.LoadedZestfile, TaskDecl]:
@@ -276,7 +278,7 @@ class Runtime:
             found[name] = tempfile.mkdtemp(prefix="zest-scratch-", dir=parent)
         return found
 
-    def _hash_outputs(self, item: WorkItem, decl: TaskDecl | None) -> _Outputs:
+    def _hash_outputs(self, item: WorkItem, decl: TaskDecl) -> _Outputs:
         """Hash everything the run wrote, and collect what an entry needs to hold it.
 
         Each output file is hashed through the file index, and a task with a fingerprint function has it called
@@ -289,9 +291,10 @@ class Runtime:
 
         Returns:
             The digest of the outputs, the files of each location and the file-index records made.
+
         """
         outs, creates = self._locations(item)
-        fingerprint = getattr(decl, "fingerprint", None) if item.fingerprint else None
+        fingerprint = decl.fingerprint if item.fingerprint else None
         h = []
         locations = []
         paths: list[str] = []
@@ -359,14 +362,14 @@ class Runtime:
             try:
                 now = hashing.stat_key(os.stat(path))
             except OSError:
-                now = None
+                now = None  # a file that is gone or can't be read differs from the stat it had
             if now != (tuple(then) if then is not None else None):
                 found.append(path)
         for path, listing in item.watch_dirs:
             try:
                 now = tuple((f.rel, f.stat) for f in hashing.walk_tree(path, skip))
             except OSError:
-                now = None
+                now = None  # a directory that is gone, can't be read or was replaced by a file differs from its listing
             if now != tuple((rel, tuple(st)) for rel, st in listing):
                 found.append(path)
         for location, identity in item.watch_locations:
@@ -565,6 +568,8 @@ class Runtime:
                 ),
             )
         except OSError:
+            # History is for `zest log` and `--why`. A record that can't be written (full disk, `.zest/`
+            # removed during the run) is lost, and the run's own result stands.
             pass
 
 
@@ -742,6 +747,7 @@ def _store_log(layout: state_layout.Layout, item: WorkItem) -> str | None:
     try:
         return log_id if logs.store(layout, item.log, log_id) else None
     except OSError:
+        # The log is kept for `zest log`. When it can't be stored (full disk), the run has no stored log.
         return None
 
 
@@ -844,4 +850,6 @@ def _restore(env: dict, cwd: str) -> None:
     try:
         os.chdir(cwd)
     except OSError:
+        # A task can remove its working directory or make it unreachable. The next task changes to its own
+        # directory before it runs, so staying where we are is harmless.
         pass

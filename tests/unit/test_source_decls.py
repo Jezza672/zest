@@ -558,7 +558,7 @@ class _Planner:
     def plan(self, run_id, results):
         return scheduler.Start()
 
-    def item(self, run_id, results):
+    def item(self, run_id, results, start):
         return protocol.WorkItem("i", run_id, protocol.TaskRef("", ir.Locator("", "", ""), ()), "/nonexistent/log")
 
 

@@ -123,7 +123,7 @@ class Runner:
             CheckError: A source or a run a fan-out added breaks an output or read check.
         """
         specs = self.zestfiles.specs
-        keep_going = bool(self.args.flag("keep_going"))
+        keep_going = self.args.flag("keep_going")
         skipped: set[str] = set()  # fan-outs that can't expand
         planner, events = self._parts(graph, typed)
 
@@ -207,7 +207,7 @@ class Runner:
             planner,
             built.growth,
             events,
-            keep_going=bool(self.args.flag("keep_going")),
+            keep_going=self.args.flag("keep_going"),
             done=built.evaluation.results,
         )
         summary = sched.run()
@@ -303,13 +303,12 @@ class Runner:
         """
         specs = self.zestfiles.specs
         for run_id in graph.requested:
-            envelope = summary.results.get(run_id)
             if (
                 specs[graph.runs[run_id].task].kind != ir.Kind.SOURCE
                 or summary.status.get(run_id) != scheduler.RunStatus.DONE
             ):
                 continue
-            assert envelope is not None
+            envelope = summary.results[run_id]
             result = pickle.loads(envelope.value) if envelope.value is not None else None
             if result is None:
                 continue

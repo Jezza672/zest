@@ -79,8 +79,8 @@ class FakeExecutor:
         pass
 
 
-def _for_run(envelope, run):
-    return None if envelope is None else envelope._replace(run=run)
+def _for_run(found, run):
+    return found if isinstance(found, scheduler.Start) else found._replace(run=run)
 
 
 class FakePlanner:
@@ -92,6 +92,7 @@ class FakePlanner:
         self.table = table
         self.cache = cache
         self.given = given
+        self.starts = {}
 
     def plan(self, run_id, results):
         found = self.cache.get(self.table[self.graph.runs[run_id].task].name)
@@ -103,7 +104,8 @@ class FakePlanner:
             return scheduler.Start()
         return scheduler.UpToDate(found._replace(run=run_id))
 
-    def item(self, run_id, results):
+    def item(self, run_id, results, start):
+        self.starts[self.table[self.graph.runs[run_id].task].name] = start
         self.given[self.table[self.graph.runs[run_id].task].name] = dict(results)
         return WorkItem(
             "i",
@@ -495,10 +497,17 @@ def test_a_restoration_runs_on_another_thread_and_its_result_stands_for_the_run(
 
 
 def test_a_restoration_that_finds_nothing_to_restore_lets_the_run_run():
-    r = schedule(chain(), ["middle"], {}, cache={"broken": lambda: None})
+    r = schedule(chain(), ["middle"], {}, cache={"broken": lambda: scheduler.Start()})
     assert r.executor.started == ["broken", "middle"]
     assert set(r.summary.status.values()) == {scheduler.RunStatus.DONE}
     assert r.hooks.finished_runs == ["broken", "middle"]
+    assert r.hooks.planner.starts["broken"] == scheduler.Start(replaces_entry=False)
+
+
+def test_the_start_a_restoration_gives_back_reaches_the_work_item():
+    r = schedule(chain(), ["middle"], {}, cache={"broken": lambda: scheduler.Start(replaces_entry=True)})
+    assert r.executor.started == ["broken", "middle"]
+    assert r.hooks.planner.starts["broken"] == scheduler.Start(replaces_entry=True)
 
 
 def test_a_restoration_that_fails_fails_the_run_and_stops_its_dependants():

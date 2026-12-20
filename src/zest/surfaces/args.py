@@ -54,16 +54,29 @@ class Args:
         self.values: list[tuple[str, str]] = []  # key=value, the key possibly prefixed
         self.passthrough: list[str] = []
 
-    def flag(self, key: str) -> str | bool:
-        """Look up a flag.
+    def flag(self, key: str) -> bool:
+        """Whether a flag was given.
 
         Args:
-            key: The flag's key from `FLAGS`, such as `keep_going`.
+            key: The flag's key in `FLAGS`.
 
         Returns:
-            The flag's value, or False when it wasn't given.
+            True when the flag is given. A flag given an empty value counts as not given.
         """
-        return self.flags.get(key, False)
+        return bool(self.flags.get(key, False))
+
+    def value(self, key: str) -> str | None:
+        """The text a flag was given.
+
+        Args:
+            key: The flag's key in `FLAGS`.
+
+        Returns:
+            The text of a flag that takes a value, or of `--rerun` given names. None when the flag isn't
+            given, or is given without a value.
+        """
+        found = self.flags.get(key)
+        return found if isinstance(found, str) and found else None
 
 
 def classify(token: str) -> str:
