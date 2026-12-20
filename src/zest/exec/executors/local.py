@@ -16,7 +16,7 @@ _ERR_TAIL = 4000  # bytes of a dead worker's stderr that go into the failure mes
 
 
 class _Worker:
-    def __init__(self, proc: subprocess.Popen, err_path: str):
+    def __init__(self, proc: subprocess.Popen, err_path: str) -> None:
         assert proc.stdin is not None and proc.stdout is not None
         self.proc = proc
         self.stdin = proc.stdin
@@ -29,7 +29,7 @@ class _Worker:
 class LocalExecutor:
     name = "local"
 
-    def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None):
+    def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None) -> None:
         self.layout = layout
         self.invocation = invocation
         self.root = root

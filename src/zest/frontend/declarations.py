@@ -5,8 +5,9 @@ They only record what they were given; nothing is analysed while a Zestfile load
 
 import os
 import types
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 from zest.core import ir
 from zest.frontend import globbing, ownership
@@ -31,12 +32,12 @@ class TaskDecl:
 
     def __init__(
         self,
-        fn,
+        fn: types.FunctionType,
         flags: ir.Flag = _NO_FLAGS,
         fixed: dict | None = None,
         base: TaskDecl | None = None,
         kind: ir.Kind = ir.Kind.TASK,
-    ):
+    ) -> None:
         self.fn = fn
         self.kind = kind
         self.local: tuple = ()
@@ -58,13 +59,13 @@ class TaskDecl:
         self.__module__ = fn.__module__
         self.__qualname__ = fn.__qualname__
 
-    def __call__(self, *args, **kwargs):
+    def __call__(self, *args: object, **kwargs: object) -> Any:  # noqa: ANN401 -- what the task returns
         return self.fn(*args, **kwargs)
 
     def __repr__(self) -> str:
         return f"<task {self.name}>"
 
-    def bind(self, **values) -> TaskDecl:
+    def bind(self, **values: object) -> TaskDecl:
         """A new task that is this one with some parameter values fixed. Its runs are runs of this task."""
         alias = TaskDecl(
             self.fn,
@@ -83,7 +84,7 @@ class TaskDecl:
         return alias
 
 
-def _task_of(obj, what: str) -> TaskDecl:
+def _task_of(obj: object, what: str) -> TaskDecl:
     if isinstance(obj, TaskDecl):
         return obj
     if isinstance(obj, types.FunctionType):
@@ -91,14 +92,14 @@ def _task_of(obj, what: str) -> TaskDecl:
     raise TypeError(f"@{what} applies to a task function, not {type(obj).__name__}")
 
 
-def _implicit(obj):
+def _implicit(obj: object) -> object:
     """What the loader wraps around every public top-level function (J9): the function becomes a task."""
     if isinstance(obj, types.FunctionType):
         return TaskDecl(obj)
     return obj
 
 
-def hidden(fn):
+def hidden(fn: object) -> TaskDecl:
     """Mark a task as hidden: it can be run by name but isn't in the task list."""
     task = _task_of(fn, "hidden")
     task.flags |= ir.Flag.HIDDEN
@@ -110,13 +111,13 @@ class _Marker:
 
     __slots__ = ("name",)
 
-    def __init__(self, name: str):
+    def __init__(self, name: str) -> None:
         self.name = name
 
     def __repr__(self) -> str:
         return self.name
 
-    def __getitem__(self, inner) -> Marked:
+    def __getitem__(self, inner: object) -> Marked:
         return Marked(self, inner)
 
 
@@ -125,7 +126,7 @@ class Marked:
 
     __slots__ = ("inner", "marker")
 
-    def __init__(self, marker: _Marker, inner):
+    def __init__(self, marker: _Marker, inner: object) -> None:
         self.marker = marker
         self.inner = inner
 
@@ -147,12 +148,12 @@ class Needs:
 
     __slots__ = ("fixed", "owner", "target")
 
-    def __init__(self, target, **fixed):
+    def __init__(self, target: object, **fixed: object) -> None:
         self.target = target
         self.fixed = fixed
         self.owner = ownership.current_owner()
 
-    def __call__(self, fn):
+    def __call__(self, fn: object) -> TaskDecl:
         task = _task_of(fn, "needs")
         task.links.insert(0, self)
         return task
@@ -161,7 +162,7 @@ class Needs:
         return f"needs({self.target!r})"
 
 
-def needs(target, **fixed) -> Needs:
+def needs(target: object, **fixed: object) -> Needs:
     """Declare a dependency on `target`: a task, a source or `choose(...)`. Keyword arguments fix some of its
     parameters for this link, or sweep them with `each(...)`."""
     return Needs(target, **fixed)
@@ -173,7 +174,7 @@ class EachDecl:
 
     __slots__ = ("_values", "arg")
 
-    def __init__(self, arg):
+    def __init__(self, arg: Any) -> None:  # noqa: ANN401 -- an iterable, function or task from a Zestfile
         self.arg = arg
         self._values: list | None = None
 
@@ -184,7 +185,7 @@ class EachDecl:
         return self._values
 
 
-def each(arg) -> EachDecl:
+def each(arg: Any) -> EachDecl:  # noqa: ANN401 -- an iterable, function or task from a Zestfile
     """Sweep a parameter over `arg`."""
     return EachDecl(arg)
 
@@ -194,13 +195,13 @@ class ChooseDecl:
 
     __slots__ = ("branches", "default", "param")
 
-    def __init__(self, param: str, default: str | None = None, **branches):
+    def __init__(self, param: str, default: str | None = None, **branches: object) -> None:
         self.param = param
         self.default = default
         self.branches = branches
 
 
-def choose(param: str, default: str | None = None, **branches) -> ChooseDecl:
+def choose(param: str, default: str | None = None, **branches: object) -> ChooseDecl:
     """Choose a dependency from the value of the parameter `param`; `default` is that parameter's default."""
     return ChooseDecl(param, default, **branches)
 
@@ -235,8 +236,8 @@ def _static_source(
     allow_empty: bool,
     exclude: tuple[str | os.PathLike[str], ...],
     owner: str | None,
-):
-    def static_source():
+) -> types.FunctionType:
+    def static_source() -> list[Path]:
         return static_paths(patterns, allow_empty, exclude, owner)
 
     shown = ", ".join(repr(os.fspath(p)) for p in patterns)
@@ -255,7 +256,11 @@ def _exclusions(exclude: object) -> tuple[str | os.PathLike[str], ...]:
     return found
 
 
-def source(*args, allow_empty: bool = False, exclude: Sequence[str | os.PathLike[str]] | None = None) -> TaskDecl:
+def source(
+    *args: Any,  # noqa: ANN401 -- a function, file name or glob from a Zestfile, which `source` checks
+    allow_empty: bool = False,
+    exclude: Sequence[str | os.PathLike[str]] | None = None,
+) -> TaskDecl:
     """Declare a source: evaluated on every invocation and hidden.
 
     `@source` on a function makes a dynamic source. `source("a.toml", "dir/*.yaml")` makes a static source,
@@ -285,14 +290,14 @@ def source(*args, allow_empty: bool = False, exclude: Sequence[str | os.PathLike
     return task
 
 
-def creates(*paths: str):
+def creates(*paths: str) -> Callable[[object], TaskDecl]:
     """Declare the paths a task writes at fixed places, relative to its Zestfile, as `@creates("gen/{block}.h")`.
     A path can use the task's parameters. Several paths, and several uses of the decorator, add up."""
     for path in paths:
         if not isinstance(path, str):
             raise TypeError(f"@creates takes paths as strings, not {type(path).__name__}")
 
-    def apply(fn):
+    def apply(fn: object) -> TaskDecl:
         task = _task_of(fn, "creates")
         task.creates = (*task.creates, *paths)
         return task
@@ -300,13 +305,13 @@ def creates(*paths: str):
     return apply
 
 
-def modifies(*patterns: str):
+def modifies(*patterns: str) -> Callable[[object], TaskDecl]:
     """Declare the files a task edits in place, as `@modifies("rtl/**/*.sv")`, relative to its Zestfile."""
     for pattern in patterns:
         if not isinstance(pattern, str):
             raise TypeError(f"@modifies takes patterns as strings, not {type(pattern).__name__}")
 
-    def apply(fn):
+    def apply(fn: object) -> TaskDecl:
         task = _task_of(fn, "modifies")
         task.modifies = (*task.modifies, *patterns)
         return task
@@ -314,26 +319,32 @@ def modifies(*patterns: str):
     return apply
 
 
-def always(fn):
+def always(fn: object) -> TaskDecl:
     """Mark a task as never cached, even if it produces files."""
     task = _task_of(fn, "always")
     task.flags |= ir.Flag.ALWAYS
     return task
 
 
-def test(fn):
+def test(fn: object) -> TaskDecl:
     """Mark a task as a test. A test is cached: it is skipped while its inputs haven't changed."""
     task = _task_of(fn, "test")
     task.flags |= ir.Flag.TEST | ir.Flag.CACHED
     return task
 
 
-def cached(fn=None, *, local=(), version=None, fingerprint=None):
+def cached(
+    fn: object = None,
+    *,
+    local: Sequence[str] = (),
+    version: object = None,
+    fingerprint: Callable[..., object] | None = None,
+) -> TaskDecl | Callable[[object], TaskDecl]:
     """Mark a task as cached, as `@cached`, `@cached(local=...)`, `@cached(version=2)` or
     `@cached(fingerprint=fn)`. A different `version` makes the task rerun; `fingerprint` is a function from an
     output file to the bytes that stand for it when results are compared."""
 
-    def apply(f):
+    def apply(f: object) -> TaskDecl:
         task = _task_of(f, "cached")
         task.flags |= ir.Flag.CACHED
         task.local = tuple(local)
@@ -347,7 +358,7 @@ def cached(fn=None, *, local=(), version=None, fingerprint=None):
 class ParameterDecl:
     """A shared parameter: a function that turns a command-line value into the value tasks receive."""
 
-    def __init__(self, fn, choices=None):
+    def __init__(self, fn: types.FunctionType, choices: Callable[[], Iterable[object]] | None = None) -> None:
         self.fn = fn
         self.name = fn.__name__
         self.choices = choices
@@ -355,14 +366,16 @@ class ParameterDecl:
         self.owner = ownership.current_owner()
         self.__doc__ = fn.__doc__
 
-    def __call__(self, *args, **kwargs):
+    def __call__(self, *args: object, **kwargs: object) -> object:
         return self.fn(*args, **kwargs)
 
     def __repr__(self) -> str:
         return f"<parameter {self.name}>"
 
 
-def parameter(fn=None, *, choices=None):
+def parameter(
+    fn: types.FunctionType | None = None, *, choices: Callable[[], Iterable[object]] | None = None
+) -> ParameterDecl | Callable[[types.FunctionType], ParameterDecl]:
     """Define a shared parameter. `choices` is a function that lists the values the parameter accepts."""
     if fn is not None:
         return ParameterDecl(fn, choices)

@@ -8,7 +8,7 @@ the Zestfile's code raises become `UsageError`s that carry the message.
 
 import contextlib
 import os
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterable
 from typing import TYPE_CHECKING, Any
 
 from zest.core import ir
@@ -36,7 +36,7 @@ def in_directory(directory: str) -> Generator[None]:
         os.chdir(saved)
 
 
-def call_choices(fn: Any, directory: str, name: str) -> list[str]:
+def call_choices(fn: Callable[[], Iterable[object]], directory: str, name: str) -> list[str]:
     """The choices a `@parameter(choices=fn)` function lists, as text, in the order it gives them.
 
     Raises `UsageError` when the function fails or doesn't return an iterable.
@@ -49,7 +49,12 @@ def call_choices(fn: Any, directory: str, name: str) -> list[str]:
     return listed
 
 
-def call_parameter(fn: Any, argument: object, directory: str, name: str) -> Any:
+def call_parameter(
+    fn: Callable[[object], Any],
+    argument: object,
+    directory: str,
+    name: str,
+) -> Any:  # noqa: ANN401 -- the value a Zestfile's parameter function returns
     """The value a `@parameter` function gives for `argument`.
 
     Raises `UsageError` with the function's message when it raises.

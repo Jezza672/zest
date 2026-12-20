@@ -13,13 +13,14 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from zest.core import decide, ir, keys
 from zest.core.encoding import NotEncodable, paths_in
-from zest.core.expand import Graph
+from zest.core.expand import Graph, Run
 from zest.frontend import codedigest
 from zest.state import entries, facts, hashing, manifests
 from zest.state.fileindex import FileIndex
 
 if TYPE_CHECKING:
     # Invocation imports this module, so the import is for annotations only.
+    from zest.exec.protocol import ResultEnvelope
     from zest.session.invocation import Invocation
 
 
@@ -54,7 +55,7 @@ class Prepared(NamedTuple):
     skip: tuple[str, ...]
 
 
-def check_encodable(spec: ir.TaskSpec, run) -> None:
+def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
     """Refuse a run whose keyed value has no canonical encoding, because nothing would stand for it in the key.
 
     Raises:
@@ -77,7 +78,7 @@ def _inside(path: str, directory: str) -> bool:
 class Planner:
     """Computes keys for the runs of one graph and looks up what the state holds for them."""
 
-    def __init__(self, inv: Invocation, graph: Graph, index: FileIndex):
+    def __init__(self, inv: Invocation, graph: Graph, index: FileIndex) -> None:
         self.inv = inv
         self.graph = graph
         self.index = index
@@ -153,7 +154,7 @@ class Planner:
 
     # keys ------------------------------------------------------------------------------------------------
 
-    def prepare(self, run_id: str, results: dict) -> Prepared:
+    def prepare(self, run_id: str, results: Mapping[str, ResultEnvelope]) -> Prepared:
         """The component map and key of a run whose dependencies have finished, with the listings behind its
         content components and what the job checks after the run."""
         inv = self.inv

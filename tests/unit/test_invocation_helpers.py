@@ -11,7 +11,7 @@ from zest.surfaces import args as argmod
 
 
 def make(argv):
-    return Invocation(argmod.parse(argv), console=None)
+    return Invocation(argmod.parse(argv), console=None)  # ty: ignore[invalid-argument-type]
 
 
 def test_rerun_keeps_the_path_as_typed():

@@ -2,11 +2,16 @@
 
 import os
 import subprocess
+from collections.abc import Sequence
+from typing import Any
 
 from zest.platform import adapter
 
 
-def popen_in_group(argv, **kwargs) -> subprocess.Popen:
+def popen_in_group(
+    argv: Sequence[str] | str,
+    **kwargs: Any,  # noqa: ANN401 -- forwarded to Popen
+) -> subprocess.Popen:
     """Start a process that leads its own session and process group."""
     return subprocess.Popen(argv, **adapter.start_in_group(), **kwargs)
 

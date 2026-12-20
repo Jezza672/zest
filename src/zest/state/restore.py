@@ -125,7 +125,7 @@ class RestoreBlocked(Exception):
     """A restore would replace or remove files that Zest has no copy of. `paths` are those files, and nothing
     has been changed."""
 
-    def __init__(self, paths: list[str]):
+    def __init__(self, paths: list[str]) -> None:
         super().__init__(f"restoring would replace or remove {len(paths)} file(s) that Zest has no copy of")
         self.paths = paths
 

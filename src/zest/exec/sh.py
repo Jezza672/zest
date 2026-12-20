@@ -6,7 +6,7 @@ import selectors
 import shlex
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from string.templatelib import Interpolation, Template, convert
 
 from zest.exec import capture
@@ -16,7 +16,7 @@ from zest.state import logs
 class ShError(Exception):
     """A command exited with a non-zero code and `check` was on."""
 
-    def __init__(self, message: str, result: ShResult):
+    def __init__(self, message: str, result: ShResult) -> None:
         super().__init__(message)
         self.result = result
 
@@ -24,7 +24,7 @@ class ShError(Exception):
 class ShResult:
     __slots__ = ("code", "err", "out")
 
-    def __init__(self, out: str, err: str, code: int):
+    def __init__(self, out: str, err: str, code: int) -> None:
         self.out = out
         self.err = err
         self.code = code
@@ -33,11 +33,11 @@ class ShResult:
         return f"ShResult(code={self.code}, out={self.out!r}, err={self.err!r})"
 
 
-def _quote_items(value) -> str:
+def _quote_items(value: Iterable[object]) -> str:
     return " ".join(shlex.quote(_text(item)) for item in value)
 
 
-def _text(value) -> str:
+def _text(value: object) -> str:
     if isinstance(value, bytes):
         return os.fsdecode(value)
     return str(value)
@@ -85,7 +85,15 @@ def _forward(fd: int, data: bytes) -> None:
         view = view[os.write(fd, view) :]
 
 
-def sh(command, *, quiet: bool = False, check: bool = True, cwd=None, env=None, shell: str | None = None):
+def sh(
+    command: str | Template,
+    *,
+    quiet: bool = False,
+    check: bool = True,
+    cwd: str | os.PathLike[str] | None = None,
+    env: Mapping[str, object] | None = None,
+    shell: str | None = None,
+) -> ShResult:
     """Run `command` (a string or a t-string) in a shell and return its `ShResult`."""
     if isinstance(command, Template):
         text, warnings = render(command)
@@ -107,7 +115,7 @@ def sh(command, *, quiet: bool = False, check: bool = True, cwd=None, env=None, 
     args = [shell, "-c", text] if shell else text
     cwd_arg = os.fspath(cwd) if cwd is not None else None
 
-    def spawn(argv, use_shell: bool) -> subprocess.Popen:
+    def spawn(argv: str | list[str], use_shell: bool) -> subprocess.Popen:
         return subprocess.Popen(
             argv, shell=use_shell, cwd=cwd_arg, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )

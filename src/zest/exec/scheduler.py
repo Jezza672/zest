@@ -17,9 +17,10 @@ from zest.core.errors import UsageError
 from zest.core.expand import Deferred, Expander, Graph
 from zest.core.ir import Kind, RunId, TaskSpec
 from zest.exec import protocol
-from zest.exec.executors.base import Executor
+from zest.exec.executors.base import End, Executor
 from zest.exec.follow import Follower
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
+from zest.state.logs import LogRecord
 
 
 class RunStatus(StrEnum):
@@ -52,7 +53,7 @@ Restoration = Callable[[], ResultEnvelope | None]
 class Hooks(Protocol):
     """What the scheduler needs from the invocation: work items, fan-out values and reporting."""
 
-    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> WorkItem:
+    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> WorkItem:
         """The work item for a run whose dependencies have finished."""
         ...
 
@@ -72,7 +73,7 @@ class Hooks(Protocol):
         """The error for a source that finished, checked against every write in the graph, or None."""
         ...
 
-    def cached(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | Restoration | None:
+    def cached(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> ResultEnvelope | Restoration | None:
         """Decide a run whose dependencies have finished, on the scheduler's thread. Returns the result of a run
         that was found up to date, a `Restoration` for a run whose outputs have to be put back (the scheduler
         calls it on a thread of its own), and None when it has to run."""
@@ -82,7 +83,7 @@ class Hooks(Protocol):
         """A run ended, by running or by being restored."""
         ...
 
-    def record(self, record) -> None:
+    def record(self, record: LogRecord) -> None:
         """Show a log record of a run."""
         ...
 
@@ -111,7 +112,7 @@ class Scheduler:
         max_running: int = 1,
         only: Collection[RunId] | None = None,
         done: Mapping[RunId, ResultEnvelope] | None = None,
-    ):
+    ) -> None:
         self.graph = graph
         self.specs = specs
         self.expander = expander
@@ -350,7 +351,7 @@ class Scheduler:
         self._status[run_id] = RunStatus.PENDING
         heapq.heappush(self._ready, (self._rank[run_id], run_id))
 
-    def _finish(self, end) -> None:
+    def _finish(self, end: End) -> None:
         run_id, follower, item = self._running.pop(end.handle)
         for record in follower.poll():
             self.hooks.record(record)

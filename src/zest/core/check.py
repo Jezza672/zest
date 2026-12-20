@@ -92,7 +92,7 @@ class AccessSet:
     added while the graph grows: a run added later is checked against everything already in the set.
     """
 
-    def __init__(self, graph: Graph):
+    def __init__(self, graph: Graph) -> None:
         self.graph = graph
         self._writes: PathTrie[tuple[RunPaths, Write]] = PathTrie()
         self._reads: PathTrie[RunPaths] = PathTrie()

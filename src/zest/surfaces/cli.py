@@ -5,9 +5,17 @@
 
 import os
 import sys
+from types import ModuleType
+from typing import TYPE_CHECKING
 
 from zest._version import __version__
 from zest.core.errors import UsageError
+
+if TYPE_CHECKING:
+    # Imported only for annotations: the fast path imports these modules inside the functions that need them (J43).
+    from zest.session.invocation import Invocation
+    from zest.surfaces.args import Args
+    from zest.surfaces.console import Console
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
@@ -88,7 +96,7 @@ def _run(argv: list[str]) -> int:
         inv.finish()
 
 
-def _answer(inv, args, console, reports, fastpath) -> int:
+def _answer(inv: Invocation, args: Args, console: Console, reports: ModuleType, fastpath: ModuleType) -> int:
     """The fast-path commands: the task list, `--help` for named tasks and `--where`."""
     if args.flag("plan"):
         rows = inv.plan()

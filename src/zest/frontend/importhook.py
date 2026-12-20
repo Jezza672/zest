@@ -15,6 +15,8 @@ import marshal
 import os
 import re
 import sys
+from collections.abc import Sequence
+from types import CodeType, ModuleType
 from typing import ClassVar
 
 from zest.core.errors import UsageError
@@ -36,7 +38,7 @@ class ZestfileSource:
 
     __slots__ = ("digest", "path", "source")
 
-    def __init__(self, path: str, source: bytes):
+    def __init__(self, path: str, source: bytes) -> None:
         self.path = path
         self.source = source
         self.digest = hashlib.sha256(source).hexdigest()
@@ -111,7 +113,7 @@ def register(path: str, source: bytes | None = None) -> ZestfileSource:
     return found
 
 
-def import_zestfile(path: str):
+def import_zestfile(path: str) -> ModuleType:
     """Execute the Zestfile (once per source) as its module and return the module."""
     assert _State.root is not None
     name = module_name(_State.root, path)
@@ -127,7 +129,9 @@ class Finder(importlib.abc.MetaPathFinder):
     """Finds `zest.zestfiles.*`. Only a module whose source has been registered runs its Zestfile; the
     packages above it are empty namespaces, so importing `a.b` doesn't run the Zestfile of `a`."""
 
-    def find_spec(self, fullname, path=None, target=None):
+    def find_spec(
+        self, fullname: str, path: Sequence[str] | None = None, target: ModuleType | None = None
+    ) -> importlib.machinery.ModuleSpec | None:
         root = _State.root
         if root is None or not fullname.startswith(PACKAGE + "."):
             return None
@@ -143,14 +147,14 @@ class Finder(importlib.abc.MetaPathFinder):
 
 
 class Loader(importlib.abc.Loader):
-    def __init__(self, registered: ZestfileSource | None, zestfile: str | None):
+    def __init__(self, registered: ZestfileSource | None, zestfile: str | None) -> None:
         self.registered = registered
         self.zestfile = zestfile  # the Zestfile in this directory, which runs only once registered
 
-    def create_module(self, spec):
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
         return None
 
-    def exec_module(self, module):
+    def exec_module(self, module: ModuleType) -> None:
         found = self.registered
         if found is None:
             return  # an empty namespace: the directory's Zestfile hasn't been asked for
@@ -195,7 +199,7 @@ def _bytecode_path(key: str) -> str | None:
     return os.path.join(pyc, f"{key}-{TRANSFORM_VERSION}-{sys.implementation.cache_tag}.pyc")
 
 
-def _compile(found: ZestfileSource):
+def _compile(found: ZestfileSource) -> CodeType:
     """The code object for a Zestfile, from cached bytecode when there is some."""
     # The code object records the file name, so the key covers the path as well as the source.
     key = hashlib.sha256(f"{found.path}\0{found.digest}".encode()).hexdigest()

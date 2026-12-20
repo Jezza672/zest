@@ -52,7 +52,7 @@ class Definition:
         "returns",
     )
 
-    def __init__(self, decl: ParameterDecl, owner: str, directory: str):
+    def __init__(self, decl: ParameterDecl, owner: str, directory: str) -> None:
         found = types.read_parameters(decl.fn)
         if len(found) != 1 or found[0].kind == types.ParameterKind.VARARGS:
             raise UsageError(
@@ -99,7 +99,7 @@ def definition(loaded: LoadedZestfile, name: str) -> Definition | None:
     return decl.definition
 
 
-def absolute(value: Any, directory: str) -> Any:
+def absolute(value: Any, directory: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
     """`value` with every relative `Path` in it taken against `directory`."""
     if isinstance(value, PurePath):
         return value if value.is_absolute() else type(value)(os.path.normpath(os.path.join(directory, value)))
@@ -114,7 +114,7 @@ def absolute(value: Any, directory: str) -> Any:
     return value
 
 
-def encode_value(value: Any, directory: str) -> Encoded:
+def encode_value(value: Any, directory: str) -> Encoded:  # noqa: ANN401 -- a value from a Zestfile
     """The canonical encoding of a default or bound value, relative paths taken against `directory`.
 
     A value with no canonical encoding gets a stand-in that names its type.
@@ -396,7 +396,7 @@ def _suggest(text: str, choices: list[str]) -> str:
     return ""
 
 
-def _convert_text(slot: Slot, text: str, base: str, task: str, cache: dict) -> Any:
+def _convert_text(slot: Slot, text: str, base: str, task: str, cache: dict) -> Any:  # noqa: ANN401 -- a value from a Zestfile
     """Convert `text` for `slot`: check it against the choices, read it with the type, and call the
     `@parameter` function if there is one."""
     shared = slot.shared
@@ -419,7 +419,7 @@ def _convert_text(slot: Slot, text: str, base: str, task: str, cache: dict) -> A
     return typed
 
 
-def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:
+def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:  # noqa: ANN401 -- a value from a Zestfile
     """The value the task gets and its encoding, from the typed argument or value."""
     typed = absolute(typed, directory)
     shared = slot.shared
@@ -435,7 +435,7 @@ def _finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, E
     return cache[key], encode_param(shared.owner, slot.name, argument)
 
 
-def finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:
+def finish(slot: Slot, typed: Any, directory: str, cache: dict) -> tuple[Any, Encoded]:  # noqa: ANN401 -- a value from a Zestfile
     """The value a task gets for `typed` and its encoding. Raises `UsageError` when the value can't be encoded
     or a `@parameter` function fails."""
     return _finish(slot, typed, directory, cache)
@@ -450,7 +450,7 @@ def convert_text(slot: Slot, text: str, cwd: str, task: str, directory: str, cac
     return _finish(slot, _convert_text(slot, text, cwd, task, cache), directory, cache)
 
 
-def convert_argument(slot: Slot, text: str, cwd: str, task: str, cache: dict) -> Any:
+def convert_argument(slot: Slot, text: str, cwd: str, task: str, cache: dict) -> Any:  # noqa: ANN401 -- a value from a Zestfile
     """The value of one argument after `--` for the `*args` parameter `slot`. Raises `UsageError`."""
     return _convert_text(slot, text, cwd, task, cache)
 
@@ -663,7 +663,7 @@ def reconvert(
     text: str | None,
     base: str,
     link_fixed: Mapping[str, Any] | None = None,
-) -> Any:
+) -> Any:  # noqa: ANN401 -- a value from a Zestfile
     """Convert one value again, in a worker, for a value that couldn't be pickled.
 
     `text` is the command-line text, or None to use the parameter's default. `link_fixed` holds the

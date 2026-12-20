@@ -26,7 +26,7 @@ def key_class(fields: tuple[str, ...]) -> type:
     return globals().get(name) or __getattr__(name)
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> type:
     if name.startswith(_PREFIX + "_s"):
         # The field names are known only at run time, which the checker can't follow.
         cls = NamedTuple(name, [(field, Any) for field in _fields(name)])  # ty: ignore[invalid-named-tuple]
@@ -43,7 +43,7 @@ class PointMap(dict):
     when several are, `runs[3, "small"]`.
     """
 
-    def __missing__(self, key):
+    def __missing__(self, key: object) -> object:
         if not isinstance(key, tuple):
             try:
                 return dict.__getitem__(self, (key,))

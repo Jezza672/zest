@@ -150,7 +150,7 @@ def plan_rows(specs, requested, raw=None, flags=None):
             return [encode(v) for v in range(3)]
 
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
-    inv = Invocation(argmod.parse(requested), None)
+    inv = Invocation(argmod.parse(requested), None)  # ty: ignore[invalid-argument-type]
     inv._specs = {"/z": {s.name: s for s in specs}}
     return inv._plan_rows(graph)
 

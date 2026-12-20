@@ -3,7 +3,7 @@
 import os
 import struct
 from enum import IntEnum
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from zest._version import __version__
 from zest.core.ir import Locator
@@ -164,7 +164,7 @@ def encode_frame(payload: bytes) -> bytes:
     return _LENGTH.pack(len(payload)) + payload
 
 
-def read_frame(fp) -> bytes | None:
+def read_frame(fp: BinaryIO) -> bytes | None:
     """The next frame from a blocking binary file, or None at end of file."""
     head = fp.read(_LENGTH.size)
     if len(head) < _LENGTH.size:
@@ -179,7 +179,7 @@ def read_frame(fp) -> bytes | None:
 class FrameBuffer:
     """Collects bytes read from a pipe and hands out complete frames."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._data = bytearray()
 
     def feed(self, data: bytes) -> list[bytes]:

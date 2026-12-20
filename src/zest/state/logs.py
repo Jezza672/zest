@@ -47,7 +47,7 @@ class LogRecord(NamedTuple):
 class LogWriter:
     """Appends records to a log file. A record is written under a lock, so records don't interleave."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str) -> None:
         self.path = path
         self._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         self._lock = threading.Lock()

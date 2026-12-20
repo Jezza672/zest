@@ -4,16 +4,23 @@ See wiki Architecture §7, Output and cancellation."""
 
 import sys
 import time
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, TextIO
+
+if TYPE_CHECKING:
+    # The state and exec layers are imported inside the functions that need them (J45).
+    from zest.exec.protocol import ErrorInfo
+    from zest.state.logs import LogRecord
 
 
 class Console:
     """Writes to the terminal. Only the invoker has one."""
 
-    def __init__(self, out=None, err=None):
+    def __init__(self, out: TextIO | None = None, err: TextIO | None = None) -> None:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
 
-    def record(self, record) -> None:
+    def record(self, record: LogRecord) -> None:
         """Show one log record of a named task. Output marked quiet isn't shown."""
         # Kept off the fast path (J45): zest.state.
         from zest.state import logs
@@ -27,7 +34,7 @@ class Console:
         elif record.kind == logs.LogKind.STDERR:
             self._write(self.err, record.data)
 
-    def show_log(self, records) -> None:
+    def show_log(self, records: Iterable[LogRecord]) -> None:
         """Show a stored log in full: output marked quiet is included."""
         # Kept off the fast path (J45): zest.state.
         from zest.state import logs
@@ -40,7 +47,7 @@ class Console:
             else:
                 self._write(self.err, record.data)
 
-    def _write(self, stream, data: bytes) -> None:
+    def _write(self, stream: TextIO, data: bytes) -> None:
         buffer = getattr(stream, "buffer", None)
         if buffer is not None:
             stream.flush()
@@ -71,7 +78,7 @@ class Console:
             return text.replace("\u2192", "->")
         return text
 
-    def failure(self, name: str, error, rerun: str) -> None:
+    def failure(self, name: str, error: ErrorInfo, rerun: str) -> None:
         """A task failed: its traceback, or only its message for `TaskFailed`, then the rerun command."""
         self.out.flush()
         name = self._arrows(name)

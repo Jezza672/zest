@@ -37,13 +37,13 @@ class Args:
 
     __slots__ = ("flags", "passthrough", "tasks", "values")
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.flags: dict[str, str | bool] = {}
         self.tasks: list[tuple[str | None, str]] = []  # (path or None, task name)
         self.values: list[tuple[str, str]] = []  # key=value, the key possibly prefixed
         self.passthrough: list[str] = []
 
-    def flag(self, key: str):
+    def flag(self, key: str) -> str | bool:
         return self.flags.get(key, False)
 
 
