@@ -1,4 +1,6 @@
-"""Writes everything the user sees on the terminal: a run's output, warnings and failures (wiki Architecture §7, Output and cancellation)."""
+"""Writes everything the user sees on the terminal: a run's output, warnings and failures.
+
+See wiki Architecture §7, Output and cancellation."""
 
 import sys
 

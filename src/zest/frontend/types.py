@@ -1,8 +1,8 @@
 """Reading a function's parameters and turning command-line text into typed values (wiki Architecture §3).
 
 Nothing here imports `inspect`, `dataclasses` or `annotationlib` unless a name in an annotation isn't
-defined yet, because those imports are slow: parameters come from the code object, `__defaults__` and `__kwdefaults__`, and types
-from `__annotations__`.
+defined yet, because those imports are too slow for the fast path (wiki Architecture §8, Fast paths).
+Parameters come from the code object, `__defaults__` and `__kwdefaults__`, and types from `__annotations__`.
 """
 
 import difflib

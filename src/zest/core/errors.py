@@ -1,4 +1,5 @@
-"""Exceptions that each stand for one exit code. `surfaces/cli` exits with that code (J49)."""
+"""The exceptions that set zest's exit code, which `surfaces/cli` exits with (J49), and `Error`, which a callback
+returns when it can't give a value."""
 
 from typing import NamedTuple
 

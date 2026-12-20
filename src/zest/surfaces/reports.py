@@ -1,4 +1,4 @@
-"""Text for the task list and `--help`, built from the task graph."""
+"""Formats the task list, a task's `--help` and the `--plan` table as text, from rows of strings that the session builds."""
 
 USAGE = "usage: zest [options] [task ...] [name=value ...]"
 

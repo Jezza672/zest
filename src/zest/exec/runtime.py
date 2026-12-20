@@ -2,6 +2,7 @@
 
 A work item runs by setting the working directory, capturing output into the log, calling the task, hashing
 what it wrote, checking that what it read stayed the same, storing its entry and reporting the result.
+The methods follow wiki Architecture §7, *Job runtime*, steps 1 to 5.
 """
 
 import os

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from zest.state.fileindex import FileIndex
     from zest.state.layout import Layout
 
-# Flags that the command goes past loading for: a command that names tasks and asks for nothing else.
+# Flags that the command answers without running tasks. A command that names tasks and has none of them runs them.
 _STOPS_AT_LOADING = ("help", "list", "version", "where", "plan", "log")
 
 
@@ -90,7 +90,6 @@ class Invocation:
         self._written: list[tuple[RunPaths, Write]] = []  # every write of a run that passed the access check
         self._static: dict[str, tuple[RunPaths, _StaticSource]] = {}  # static source runs: label, what they list
 
-    # locate the Zestfile and project root
     def locate(self) -> None:
         from zest.frontend import locate
 
@@ -116,7 +115,7 @@ class Invocation:
         return bool(flag) and spec.name in str(flag).split(",")
 
     def will_execute(self) -> bool:
-        """Whether the command goes past loading: it names tasks and no flag stops at loading."""
+        """Whether the command will run tasks: it names tasks and has none of the flags in `_STOPS_AT_LOADING`."""
         return bool(self.args.tasks) and not any(self.args.flag(f) for f in _STOPS_AT_LOADING)
 
     def start(self) -> None:
@@ -151,7 +150,6 @@ class Invocation:
             self.index = FileIndex(self.layout)
         return True
 
-    # load the Zestfiles
     def load(self) -> None:
         from zest.frontend import loader, locate, lower
         from zest.frontend.callbacks import Callbacks
@@ -935,8 +933,9 @@ class Invocation:
             ) from e
         return (name, None, (text, self.cwd, pickled))
 
-    # finish: usage record, file index, eviction, executors
     def finish(self) -> None:
+        """Writes the usage record and the file index, evicts if the cache is over its size, and closes the
+        executors (wiki Architecture §1, *Lifecycle of an invocation*, step 9)."""
         try:
             self._write_state()
         finally:
