@@ -19,9 +19,9 @@ from typing import Any, NamedTuple
 from zest.core import ir, keys
 from zest.exec import capture
 from zest.exec.protocol import UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, Status, WorkItem
-from zest.frontend import loader, points, types, values, walk
+from zest.frontend import globbing, loader, points, types, values, walk
 from zest.frontend.declarations import TaskDecl, TaskFailed
-from zest.state import entries, hashing, history, logs, manifests, restore
+from zest.state import entries, hashing, history, logs, manifests, modifies, restore
 from zest.state import layout as state_layout
 from zest.state.fileindex import FileIndex
 
@@ -341,6 +341,69 @@ class Runtime:
             capture.warn(_unmatched_local_warning(item.task.locator.name, unmatched))
         return _Outputs(keys.combine(h), tuple(locations), self.index.export(paths))
 
+    def _modified_before(self, item: WorkItem, started: float) -> modifies.Snapshot | None:
+        """Take the state of the files a `@modifies` task changes, and store them so they can be put back.
+
+        The files are stored as the entry of their state (`modifies.state_key`), unless it exists already. A state
+        that can't be stored is still recorded: it only costs the ability to restore it.
+
+        Args:
+            item: The work item.
+            started: When the run started, as seconds since the epoch.
+
+        Returns:
+            The state; None for a task that doesn't declare `@modifies` or has no cache key.
+        """
+        if not (item.modifies and item.cached and item.key):
+            return None
+        state = modifies.snapshot(self.index, globbing.files_matching(item.modifies, item.modifies_base))
+        task_id = ir.task_id(item.task.full_path)
+        if not modifies.is_stored(self.layout, task_id, item.key, state.digest):
+            new = entries.NewEntry(
+                task=item.task.full_path,
+                task_id=task_id,
+                key=modifies.state_key(item.key, state.digest),
+                values=(),
+                result=bytes.fromhex(state.digest),
+                duration=0.0,
+                started=started,
+                log=None,
+                listings=(),
+                value=None,
+                paths=(),
+                components={},
+                outputs=modifies.locations(state),
+            )
+            try:
+                entries.store(self.layout, new)
+            except OSError:
+                pass  # the files can't be put back, which the decision handles; the change is still recorded
+        return state
+
+    def _modified_after(self, item: WorkItem, before: modifies.Snapshot, outputs: _Outputs) -> modifies.Snapshot:
+        """Take the state of the files a `@modifies` task changed, and warn when a forced rerun changed them again.
+
+        Args:
+            item: The work item.
+            before: The state before the run.
+            outputs: What the run wrote, which learns the digests of the files.
+
+        Returns:
+            The state of the files the task's patterns match now.
+        """
+        state = modifies.snapshot(self.index, globbing.files_matching(item.modifies, item.modifies_base))
+        outputs.records.update(self.index.export([f.path for f in state.files]))
+        if item.replace and state.digest != before.digest:
+            task_id = ir.task_id(item.task.full_path)
+            if any(r.after_digest == before.digest for r in modifies.read_records(self.layout, task_id, item.key)):
+                capture.warn(
+                    f"`{item.task.locator.name}` was run again on files that it had already changed, and changed "
+                    "them again, so running it twice isn't the same as running it once. "
+                    "Revert the files to their content from before the first run, then run the task without "
+                    "`--rerun`: Zest applies the change once"
+                )
+        return state
+
     def _changed(self, item: WorkItem) -> list[str]:
         """Find what the run read that changed while it ran (J23).
 
@@ -402,6 +465,8 @@ class Runtime:
         digest: bytes | None = None
         outputs: _Outputs | None = None
         changed: list[str] = []
+        before: modifies.Snapshot | None = None
+        after: modifies.Snapshot | None = None
         try:
             with capture.Capture(item.log) as cap:
                 try:
@@ -409,6 +474,7 @@ class Runtime:
                     base = os.getcwd()
                     decl = self._task_decl(item)
                     began = self._begin(item)
+                    before = self._modified_before(item, started)
                     scratch = self._scratch(item)
                     result = self._call(item, scratch)
                     try:
@@ -426,7 +492,11 @@ class Runtime:
                         error = self._missing_creates(item)
                     if error is None:
                         outputs = self._hash_outputs(item, decl)
-                        digest = keys.result_digest(_value_digest(result, base, value, item), outputs.digest)
+                        outputs_digest = outputs.digest
+                        if before is not None:
+                            after = self._modified_after(item, before, outputs)
+                            outputs_digest = keys.combine([outputs_digest, bytes.fromhex(after.digest)])
+                        digest = keys.result_digest(_value_digest(result, base, value, item), outputs_digest)
                         if item.cached:
                             changed = self._changed(item)
                             if changed:
@@ -445,9 +515,13 @@ class Runtime:
         stored: entries.Stored | None = None
         entry_name = None
         log = _store_log(self.layout, item) if item.assignment else None
+        # `after` is set only when `before` is; the second test lets the type checker see it
+        entry_key = (
+            item.key if after is None or before is None else modifies.run_key(item.key, before.digest, after.digest)
+        )
         if error is None and item.cached and item.key and not changed and digest is not None and outputs is not None:
             try:
-                stored = self._store(item, digest, value, found, outputs, log, started, duration)
+                stored = self._store(item, entry_key, after, digest, value, found, outputs, log, started, duration)
             except entries.SourceChanged as e:
                 warnings.append(_late(item, _wrote_warning(item.task.locator.name, e.path)))
                 if item.assignment:
@@ -459,7 +533,18 @@ class Runtime:
                 if item.assignment:
                     log = _store_log(self.layout, item)  # the stored log holds the warning too
             if stored is not None and stored.published:
-                entry_name = entries.entry_id(ir.task_id(item.task.full_path), item.key)
+                entry_name = entries.entry_id(ir.task_id(item.task.full_path), entry_key)
+        if error is None and before is not None and after is not None and digest is not None:
+            try:
+                modifies.record(self.layout, ir.task_id(item.task.full_path), item.key, before, after, digest)
+            except OSError as e:
+                warnings.append(
+                    _late(
+                        item,
+                        f"`{item.task.locator.name}` changed its files, but Zest couldn't record that: "
+                        f"{e.strerror or e}. It may apply the change again",
+                    )
+                )
         if began is not None:
             try:
                 self._end(item, began, error is not None, entry_name, outputs)
@@ -491,6 +576,8 @@ class Runtime:
     def _store(
         self,
         item: WorkItem,
+        entry_key: str,
+        files: modifies.Snapshot | None,
         digest: bytes,
         value: bytes | None,
         found: list[str],
@@ -503,6 +590,9 @@ class Runtime:
 
         Args:
             item: The work item.
+            entry_key: The hex key to store the entry under: the run's key, or for a `@modifies` task the key of
+                the run's entry (`modifies.run_key`).
+            files: The `@modifies` files as the run left them; None for a task that doesn't declare `@modifies`.
             digest: The run's result digest.
             value: The pickled return value.
             found: The paths in the return value.
@@ -519,19 +609,19 @@ class Runtime:
             OSError: The entry can't be written.
         """
         new = entries.NewEntry(
-            item.task.full_path,
-            ir.task_id(item.task.full_path),
-            item.key,
-            item.keyed,
-            digest,
-            duration,
-            started,
-            log,
-            tuple(item.listings),
-            value,
-            tuple(dict.fromkeys(found)),
-            dict(item.components),
-            outputs.locations,
+            task=item.task.full_path,
+            task_id=ir.task_id(item.task.full_path),
+            key=entry_key,
+            values=item.keyed,
+            result=digest,
+            duration=duration,
+            started=started,
+            log=log,
+            listings=tuple(item.listings),
+            value=value,
+            paths=tuple(dict.fromkeys(found)),
+            components=dict(item.components),
+            outputs=outputs.locations if files is None else (*outputs.locations, *modifies.locations(files)),
         )
         return entries.store(self.layout, new, replace=item.replace)
 

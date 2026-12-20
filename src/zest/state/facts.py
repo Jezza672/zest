@@ -25,8 +25,12 @@ class LocationState(StrEnum):
     MISSING = "missing"  # no manifest and nothing at the location
 
 
-def lookup_entry(layout: Layout, task_id: str, task: str, key: str, values: entries.Values) -> entries.Entry | None:
-    """The entry for `key`, without its inline file data, if there is one and it is for this task and these values.
+def lookup_entry(
+    layout: Layout, task_id: str, task: str, key: str, values: entries.Values, with_data: bool = False
+) -> entries.Entry | None:
+    """The entry for `key`, if there is one and it is for this task and these values.
+
+    The entry comes without its inline file data unless `with_data` is set.
 
     Reads the entry once, so a caller that needs more than the header doesn't open the file twice. An entry whose
     task, key or values differ is a hash clash and counts as a miss.
@@ -37,11 +41,12 @@ def lookup_entry(layout: Layout, task_id: str, task: str, key: str, values: entr
         task: The task's full path, which the entry records.
         key: The hex of the run's cache key.
         values: The values the output locations' hashes depend on, which the entry records.
+        with_data: Read the inline file data too.
 
     Returns:
         The entry, or None when there is no entry for this key or it belongs to another task or other values.
     """
-    entry = entries.read(layout, task_id, key, with_data=False)
+    entry = entries.read(layout, task_id, key, with_data=with_data)
     if entry is None:
         return None
     header = entry.header

@@ -14,6 +14,8 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
+from zest.core.errors import UsageError
+
 WILDCARDS = "*?"
 DEFAULT_OUTPUT_DIR = "zest-out"
 SKIPPED_DIRECTORIES = (DEFAULT_OUTPUT_DIR,)  # `**` doesn't enter these or any directory whose name starts with `.`
@@ -160,6 +162,56 @@ def expand(
         for match in matches:
             found.setdefault(match, None)
     return [Path(p) for p in found]
+
+
+def files_matching(patterns: Sequence[str], base: str) -> list[str]:
+    """List the files that `@modifies` patterns match now.
+
+    A glob that matches nothing, a file name that doesn't exist yet and a link at a file name whose target
+    doesn't exist add no file and are no error: the files a task edits can be missing before it runs, and
+    writing through a dangling link creates the file.
+
+    Args:
+        patterns: The patterns, as given to `@modifies`. Relative ones start at `base`.
+        base: The directory relative patterns start at.
+
+    Returns:
+        The absolute normalised paths, each once, sorted.
+
+    Raises:
+        UsageError: A file name that exists but isn't a regular file, such as a directory, a pipe or a socket.
+    """
+    found: set[str] = set()
+    for pattern in patterns:
+        if not is_glob(pattern):
+            path = os.path.join(base, pattern)
+            if not os.path.lexists(path) or (os.path.islink(path) and not os.path.exists(path)):
+                continue
+            if not os.path.isdir(path) and not os.path.isfile(path):
+                raise UsageError(
+                    f"`@modifies` names `{pattern}`, which isn't a regular file\n"
+                    "name a regular file, or a glob that matches regular files"
+                )
+        try:
+            found.update(str(p) for p in expand([pattern], base, allow_empty=True))
+        except EvaluationError as e:
+            raise UsageError(f"`@modifies` can't list `{pattern}`: {e}\nfix the `@modifies` pattern") from e
+    return sorted(found)
+
+
+def directory_error(pattern: str, base: str) -> str | None:
+    """Check that a `@modifies` file name isn't a directory.
+
+    Args:
+        pattern: A pattern given to `@modifies`.
+        base: The directory a relative pattern starts at.
+
+    Returns:
+        A message for a file name that is an existing directory; None for a glob and for anything else.
+    """
+    if is_glob(pattern) or not os.path.isdir(os.path.join(base, pattern)):
+        return None
+    return f"`{pattern}` is a directory; `@modifies` lists files. Name its files with a glob, such as `{pattern}/**`"
 
 
 def covers(

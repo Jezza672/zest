@@ -181,3 +181,31 @@ def run_location(
     if template is None:
         return default_location(zestfile_dir, task, location_hash(assignment.items(), keyed), output_dir)
     return templated_location(zestfile_dir, render_template(template, assignment, keyed))
+
+
+def modifies_start(zestfile_dir: str, pattern: str) -> str:
+    """Find the directory a `@modifies` pattern starts from. The run's key has one component for each such directory.
+
+    That is the longest leading run of the pattern's `/`-separated parts that have no `*` or `?`. A pattern
+    without a wildcard names one file and starts from that file. Only wildcard-free parts are taken, so the
+    result doesn't depend on what is on disk.
+
+    Args:
+        zestfile_dir: The directory of the task's Zestfile, which a relative pattern starts from.
+        pattern: A pattern given to `@modifies`, using `/`.
+
+    Returns:
+        The absolute, normalised path of the directory; of the file itself when the pattern has no wildcard. A
+        pattern whose first part has a wildcard starts from the Zestfile's directory.
+
+    Examples:
+        `rtl/**/*.sv` in `/p` starts from `/p/rtl`; `VERSION` in `/p` starts from `/p/VERSION`; `*.txt` in `/p`
+        starts from `/p`.
+    """
+    parts = pattern.split("/")
+    fixed = []
+    for part in parts:
+        if any(c in part for c in "*?"):
+            break
+        fixed.append(part)
+    return os.path.normpath(os.path.join(zestfile_dir, *fixed)) if fixed else os.path.normpath(zestfile_dir)

@@ -284,6 +284,12 @@ def _write_conflict(run: RunPaths, write: Write, other: RunPaths, other_write: W
             f"`{run.label}` and `{other.label}` differ only in `Unkeyed` values, so both would use `{mine}`\n"
             "give them the same value for it, or take it out of `Unkeyed`"
         )
+    if mine == theirs and write.kind == WriteKind.MODIFIES and other_write.kind == WriteKind.MODIFIES:
+        return CheckError(
+            f"`{run.label}` and `{other.label}` both modify `{mine}`, so the result would depend on which ran first, "
+            "and each task's record of the file's states assumes it is the only one changing it\n"
+            "narrow the patterns of `@modifies` so that no file matches more than one task"
+        )
     if mine == theirs:
         return CheckError(
             f"`{run.label}` {_verb(write)} `{mine}`, and `{other.label}` {_verb(other_write)} it too\n{_ONE_WRITER}"
@@ -388,8 +394,8 @@ def static_source_conflict(
     A static source isn't ordered after anything, so the files it lists can't depend on a task.
 
     For an output directory the hint is to narrow the pattern or leave the directory out. For a created path
-    it also says how to list the files after the task. For a directory that a task modifies, leaving it out
-    would empty the source, so the hint is to narrow the pattern or list the files after the task.
+    it also says how to list the files after the task. For a file that a task modifies, leaving it out would
+    drop a file the source is meant to list, so the hint is to narrow the pattern or list the files after the task.
 
     Args:
         source: The static source.
@@ -415,9 +421,9 @@ def static_source_conflict(
         )
     if write.kind == WriteKind.MODIFIES:
         return CheckError(
-            f"{label} could list files in `{_directory(path)}`, which `{writer.label}` {verb}: its pattern "
-            f"`{pattern}` goes inside it, and a static source isn't ordered after any task\n"
-            f"narrow the pattern so it doesn't reach `{_directory(shown)}`, or write a `@source` that takes the task "
+            f"{label} could list `{path}`, which `{writer.label}` {verb}: its pattern `{pattern}` matches it, and a "
+            f"static source isn't ordered after any task\n"
+            f"narrow the pattern so it doesn't reach `{shown}`, or write a `@source` that takes the task "
             f"with `needs({writer.name})` and list the files there, after the task has changed them"
         )
     return CheckError(
