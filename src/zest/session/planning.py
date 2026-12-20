@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, NamedTuple
 
-from zest.core import decide, ir, keys
+from zest.core import ir, keys
 from zest.core.encoding import NotEncodable, paths_in
 from zest.core.expand import Graph
 from zest.state import entries, facts, hashing, manifests
@@ -20,6 +20,13 @@ from zest.state.fileindex import FileIndex
 if TYPE_CHECKING:
     from zest.frontend.codedigest import CodeInfo
     from zest.session.invocation import Invocation
+
+
+class Phase(StrEnum):
+    """The mode `entry_facts` checks output locations in."""
+
+    PLAN = "plan"
+    EXECUTE = "execute"
 
 
 class ContentKind(StrEnum):
@@ -241,12 +248,12 @@ class Planner:
         key: bytes,
         locations: list[str],
         keyed: entries.Values,
-        phase: decide.Phase = decide.Phase.EXECUTE,
+        phase: Phase = Phase.EXECUTE,
         read: Mapping[str, manifests.Manifest | None] | None = None,
     ) -> tuple[entries.Header | None, tuple[str, ...]]:
         """The entry header for `key`, when there is one for this task and these values, and the state of each
-        output location against it: by its manifest alone when `phase` is `decide.Phase.PLAN`, and by every file's
-        stat when it is `decide.Phase.EXECUTE`. A location in `read` isn't read again: the mapping holds its manifest,
+        output location against it: by its manifest alone when `phase` is `Phase.PLAN`, and by every file's
+        stat when it is `Phase.EXECUTE`. A location in `read` isn't read again: the mapping holds its manifest,
         None when it has none."""
         layout = self.inv.layout
         assert layout is not None
@@ -254,4 +261,4 @@ class Planner:
         if header is None:
             return None, ()
         name = entries.entry_id(spec.id, key.hex())
-        return header, facts.location_states(layout, locations, name, phase != decide.Phase.PLAN, read)
+        return header, facts.location_states(layout, locations, name, phase != Phase.PLAN, read)

@@ -997,7 +997,7 @@ def _run_label(name: str, own) -> str:
     return f"{name} ({' '.join(given)})" if given else name
 
 
-_REASONS = {
+_REASONS: dict[decide.Reason, str] = {
     decide.Reason.SOURCE: "evaluated on every invocation",
     decide.Reason.INTERACTIVE: "interactive",
     decide.Reason.DOWNSTREAM_OF_INTERACTIVE: "downstream of an interactive run",
@@ -1051,7 +1051,19 @@ def _pending_run(graph: Graph, runs: list) -> str | None:
 
 
 def _reason(decision: decide.Decision, graph: Graph, specs: dict[str, TaskSpec]) -> str:
-    """The text `--plan` shows for why `decision` was made."""
+    """The text `--plan` shows for why a run got its decision.
+
+    `Reason.PENDING` is worded from the pending run's task name. Every other reason is worded from `_REASONS`,
+    which leaves out `Reason.PENDING`.
+
+    Args:
+        decision: The decision to explain.
+        graph: The graph holding the runs, used to find the pending run's task.
+        specs: The task specs by id, used to find the pending task's name.
+
+    Returns:
+        The reason as one phrase.
+    """
     if decision.reason == decide.Reason.PENDING:
         name = specs[graph.runs[decision.detail[0]].task].name
         return f"its inputs depend on `{name}`, which hasn't run yet"

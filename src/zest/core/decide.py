@@ -37,13 +37,6 @@ class Reason(StrEnum):
     RESTORE = "restore"
 
 
-class Phase(StrEnum):
-    """Whether the decision is for `--plan` or for executing."""
-
-    PLAN = "plan"
-    EXECUTE = "execute"
-
-
 class LocationState(StrEnum):
     """How an output location stands against the entry for the run's key (the values `state.facts` reports).
 
@@ -87,8 +80,10 @@ class Decision(NamedTuple):
 
 
 def action_for(facts: RunFacts) -> Decision:
-    """Chooses what happens to a run before it starts: evaluate it, run it, restore it, find it up to date, or
-    leave it unknown while a run it depends on is pending.
+    """Chooses what happens to a run before it starts.
+
+    The result is one of: evaluate it, run it, restore it, find it up to date, or leave it unknown while a run
+    it depends on is pending.
 
     The rules apply in this order, and the first that matches decides:
 
@@ -99,7 +94,7 @@ def action_for(facts: RunFacts) -> Decision:
     5. An `@always` task runs.
     6. A task that isn't cached runs.
     7. A task that declares `@modifies` outputs runs.
-    8. A run with a pending run is unknown; `detail` holds the pending run's id.
+    8. A run whose cache key depends on a run that hasn't finished is unknown; `detail` holds that run's id.
     9. A run whose key is unknown or has no entry runs.
     10. A run whose output locations all hold the entry is up to date.
     11. Otherwise the run is restored.

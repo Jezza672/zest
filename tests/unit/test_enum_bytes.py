@@ -40,7 +40,21 @@ def test_decision_and_location_words_are_plain_strings():
         "RUN": "run",
         "UNKNOWN": "unknown",
     }
-    assert _members(decide.Phase) == {"PLAN": "plan", "EXECUTE": "execute"}
+    assert _members(decide.Reason) == {
+        "SOURCE": "source",
+        "INTERACTIVE": "interactive",
+        "DOWNSTREAM_OF_INTERACTIVE": "downstream-of-interactive",
+        "RERUN": "rerun",
+        "ALWAYS": "always",
+        "NOT_CACHED": "not-cached",
+        "MODIFIES": "modifies",
+        "PENDING": "pending",
+        "NO_ENTRY": "no-entry",
+        "UP_TO_DATE": "up-to-date",
+        "RESTORE": "restore",
+    }
+    assert _members(planning.Phase) == {"PLAN": "plan", "EXECUTE": "execute"}
+    assert "phase" not in decide.RunFacts._fields
     states = {"HOLDS": "holds", "BEING_WRITTEN": "being-written", "OTHER": "other", "MISSING": "missing"}
     assert _members(decide.LocationState) == states
     assert _members(facts.LocationState) == states

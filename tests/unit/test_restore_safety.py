@@ -318,8 +318,8 @@ def test_a_location_being_written_is_never_up_to_date(layout, tmp_path):
     for check_files in (False, True):
         assert facts.location_state(layout, out, NAME, check_files) == facts.LocationState.BEING_WRITTEN
     state = facts.location_state(layout, out, NAME, False)
-    outcome = decide.action_for(decide_facts([state])).action
-    assert outcome == decide.Action.RESTORE
+    action = decide.action_for(decide_facts([state])).action
+    assert action == decide.Action.RESTORE
 
 
 def decide_facts(states):
