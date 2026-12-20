@@ -555,14 +555,14 @@ class _Executor:
 
 
 class _Hooks:
-    def cached(self, run, results):
+    def cached(self, run_id, results):
         return None
 
-    def finished(self, run, envelope):
+    def finished(self, run_id, envelope):
         pass
 
-    def item(self, run, results):
-        return protocol.WorkItem("i", run, protocol.TaskRef("", ir.Locator("", "", ""), ()), "/nonexistent/log")
+    def item(self, run_id, results):
+        return protocol.WorkItem("i", run_id, protocol.TaskRef("", ir.Locator("", "", ""), ()), "/nonexistent/log")
 
     def fan_out(self, node, results):
         return {}
@@ -570,13 +570,13 @@ class _Hooks:
     def check_added(self, runs):
         return None
 
-    def check_source(self, run, envelope):
+    def check_source(self, run_id, envelope):
         return None
 
     def record(self, record):
         pass
 
-    def failed(self, run, error):
+    def failed(self, run_id, error):
         raise AssertionError(error)
 
 
@@ -598,7 +598,7 @@ def _two_sources(project):
     table = {s.table_key: s for s in specs.public.values()}
     expander = Expander(table, {}, _Ask())
     graph = expander([specs.public["t"].table_key])
-    first, second = (rid for rid, r in graph.runs.items() if table[r.task].kind == ir.Kind.SOURCE)
+    first, second = (run_id for run_id, r in graph.runs.items() if table[r.task].kind == ir.Kind.SOURCE)
     return table, expander, graph, first, second
 
 
@@ -657,7 +657,7 @@ def test_a_scheduler_given_a_second_source_that_shares_a_dependency_with_a_done_
     table = {s.table_key: s for s in specs.public.values()}
     expander = Expander(table, {}, _Ask())
     graph = expander([specs.public["t"].table_key])
-    by_name = {table[r.task].name: rid for rid, r in graph.runs.items()}
+    by_name = {table[r.task].name: run_id for run_id, r in graph.runs.items()}
     executor = _Executor()
     first = _scheduler(graph, table, expander, executor, only={by_name["cfg"], by_name["sa"]}).run()
     assert set(executor.started) == {by_name["cfg"], by_name["sa"]}

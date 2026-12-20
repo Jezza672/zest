@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from zest.core import ir
 from zest.core.encoding import Encoded, NotEncodable, encode
-from zest.core.errors import Error, UsageError
+from zest.core.errors import CallbackError, UsageError
 from zest.core.ir import TaskId
 from zest.frontend.declarations import TaskDecl
 from zest.frontend.loader import LoadedZestfile
@@ -147,8 +147,8 @@ class Callbacks:
         self.slots: dict[TaskId, dict[str, Slot]] = {}  # task key -> its parameters
         self._cache: dict = {}
 
-    def convert(self, task: TaskId, name: str, raw: str) -> Encoded | Error:
-        """The value of the parameter `name` of `task` from its command-line text, or an `Error`."""
+    def convert(self, task: TaskId, name: str, raw: str) -> Encoded | CallbackError:
+        """The value of the parameter `name` of `task` from its command-line text, or a `CallbackError`."""
         # Deferred because zest.frontend.values imports this module.
         from zest.frontend import values
 
@@ -163,7 +163,7 @@ class Callbacks:
                 self._cache,
             )
         except UsageError as e:
-            return Error(str(e))
+            return CallbackError(str(e))
         self.values.remember(enc, value)
         return enc
 
@@ -180,8 +180,8 @@ class Callbacks:
         slot = next(s for s in self.slots[task].values() if s.role == ir.Role.ARGS)
         return [values.convert_argument(slot, t, self.cwd, decl.name, self._cache) for t in texts]
 
-    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | Error:
-        """The values an `each` function gives for the parameter values `assignment`, or an `Error`."""
+    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | CallbackError:
+        """The values an `each` function gives for the parameter values `assignment`, or a `CallbackError`."""
         fn, directory = self.functions[callback]
         try:
             kwargs = {}
@@ -193,15 +193,15 @@ class Callbacks:
                 result = list(fn(**kwargs))  # ty: ignore[not-callable]
             return [self.values.encode(v) for v in result]
         except Exception as e:  # noqa: BLE001 -- the user's function may fail with anything
-            return Error(f"the function given to `each` failed: {type(e).__name__}: {e}")
+            return CallbackError(f"the function given to `each` failed: {type(e).__name__}: {e}")
 
     def result_values(
         self, pickled: bytes | None, task: str = "", producer: str = "", kind: str = "task"
-    ) -> list[Encoded] | Error:
+    ) -> list[Encoded] | CallbackError:
         """The values in the pickled result of a task or source, which `each` sweeps over, in order.
 
         A list, a tuple or a range is accepted. `task` is the task that fans out, `producer` the task or
-        source whose result it is, and `kind` says which of the two it is, for the message of an `Error`.
+        source whose result it is, and `kind` says which of the two it is, for the message of a `CallbackError`.
         """
         # Kept off the fast path (J45): pickle.
         import pickle
@@ -210,13 +210,13 @@ class Callbacks:
         try:
             result = pickle.loads(pickled) if pickled is not None else None
         except Exception as e:  # noqa: BLE001 -- unpickling can fail in many ways
-            return Error(f"{who} can't read the result of {kind} {producer}: {type(e).__name__}: {e}")
+            return CallbackError(f"{who} can't read the result of {kind} {producer}: {type(e).__name__}: {e}")
         if not isinstance(result, (list, tuple, range)):
             message = f"{who} needs a list, but {kind} {producer} returned {type(result).__name__}"
             if isinstance(result, (set, frozenset)):
                 message += ". Sort it first, so that the order is the same every time"
-            return Error(message)
+            return CallbackError(message)
         try:
             return [self.values.encode(v) for v in result]
         except NotEncodable as e:
-            return Error(f"{who} can't use a value in the result of {kind} {producer}: {e}")
+            return CallbackError(f"{who} can't use a value in the result of {kind} {producer}: {e}")

@@ -87,16 +87,16 @@ class Planner:
 
     # inputs ----------------------------------------------------------------------------------------------
 
-    def writes(self, rid: str) -> list[ir.Write]:
+    def writes(self, run_id: str) -> list[ir.Write]:
         """The places a run writes: its output directory and `@creates` paths, as absolute paths."""
-        if rid not in self._writes:
-            found = self.inv.run_paths(self.graph, [rid], False)
-            self._writes[rid] = list(found[0].writes) if found else []
-        return self._writes[rid]
+        if run_id not in self._writes:
+            found = self.inv.run_paths(self.graph, [run_id], False)
+            self._writes[run_id] = list(found[0].writes) if found else []
+        return self._writes[run_id]
 
-    def forget(self, rid: str) -> None:
+    def forget(self, run_id: str) -> None:
         """Drop the memoised content of every path that a finished run wrote, or that holds what it wrote."""
-        written = [w.path for w in self.writes(rid)]
+        written = [w.path for w in self.writes(run_id)]
         if not written:
             return
         for key in [k for k in self._content if any(_inside(w, k[0]) or _inside(k[0], w) for w in written)]:
@@ -153,13 +153,13 @@ class Planner:
 
     # keys ------------------------------------------------------------------------------------------------
 
-    def prepare(self, rid: str, results: dict) -> Prepared:
+    def prepare(self, run_id: str, results: dict) -> Prepared:
         """The component map and key of a run whose dependencies have finished, with the listings behind its
         content components and what the job checks after the run."""
         inv = self.inv
         assert inv.layout is not None and inv.callbacks is not None
         graph = self.graph
-        run = graph.runs[rid]
+        run = graph.runs[run_id]
         spec = inv.all_specs()[run.task]
         check_encodable(spec, run)
         comps: dict[str, bytes] = {
@@ -176,7 +176,7 @@ class Planner:
         if spec.outputs.local:
             # An entry holds no content for these files, so another policy needs another entry.
             comps["local"] = hashing.frame(*(str(x).encode() for x in sorted(spec.outputs.local)))
-        writes = self.writes(rid)
+        writes = self.writes(run_id)
         for w in writes:
             if w.kind == ir.WriteKind.OUT:
                 comps["location:out"] = w.path.encode()
@@ -191,7 +191,7 @@ class Planner:
                 if found:
                     groups.setdefault(name, []).extend(found)
         watch_locations = []
-        for index, edge in enumerate(graph.edges.get(rid, ())):
+        for index, edge in enumerate(graph.edges.get(run_id, ())):
             label = edge.param if edge.param is not None else f"#{index}"
             parts = []
             for i, producer in enumerate(edge.producers):

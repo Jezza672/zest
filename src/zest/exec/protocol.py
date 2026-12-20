@@ -35,16 +35,27 @@ def header_line(root: str) -> bytes:
 
 
 def check_header(line: bytes, root: str) -> None:
+    """Checks that the first line of a work stream is a Zest header for this protocol, version and project.
+
+    Args:
+        line: The first line read from the stream, including its newline.
+        root: The project root this worker or job serves.
+
+    Raises:
+        HeaderError: The line isn't a Zest header, or comes from another protocol, version or project root.
+    """
     parts = line.rstrip(b"\n").split(b"\t")
     if len(parts) != 4 or parts[0] != MARKER:
         raise HeaderError("this isn't a Zest work stream")
-    if parts[1] != str(PROTOCOL).encode() or parts[2] != __version__.encode():
+    sent_protocol = parts[1].decode(errors="replace")
+    sent_version = parts[2].decode(errors="replace")
+    sent_root = os.fsdecode(parts[3])
+    if sent_protocol != str(PROTOCOL) or sent_version != __version__:
         raise HeaderError(
-            f"protocol {parts[1].decode(errors='replace')} / Zest {parts[2].decode(errors='replace')} sent to "
-            f"protocol {PROTOCOL} / Zest {__version__}"
+            f"protocol {sent_protocol} / Zest {sent_version} sent to protocol {PROTOCOL} / Zest {__version__}"
         )
-    if os.fsdecode(parts[3]) != root:
-        raise HeaderError(f"work for {os.fsdecode(parts[3])} sent to a worker for {root}")
+    if sent_root != root:
+        raise HeaderError(f"work for {sent_root} sent to a worker for {root}")
 
 
 class Snapshot(NamedTuple):
