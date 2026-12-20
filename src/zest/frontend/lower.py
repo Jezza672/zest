@@ -7,7 +7,7 @@ from zest.core import ir
 from zest.core.encoding import Encoded, NotEncodable
 from zest.core.errors import UsageError
 from zest.frontend import declarations as decl
-from zest.frontend import types, values
+from zest.frontend import globbing, types, values
 from zest.frontend.callbacks import Callbacks
 from zest.frontend.loader import LoadedZestfile
 
@@ -239,8 +239,6 @@ def _check_source(spec: ir.TaskSpec, task: decl.TaskDecl) -> None:
         UsageError: a source with an output directory, a cache, a test or interactive run, or an executor of
             its own; or a static source whose pattern or `exclude` pattern has the wrong shape.
     """
-    from zest.frontend import globbing
-
     refused = []
     if any(p.role == ir.Role.OUT for p in spec.params):
         refused.append("an `Out` parameter")

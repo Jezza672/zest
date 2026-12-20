@@ -3,7 +3,12 @@
 `__complete` is dispatched before anything else is imported (J43).
 """
 
+import os
 import sys
+
+from zest._version import __version__
+from zest.core.errors import UsageError
+from zest.session import fastpath
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
@@ -21,6 +26,7 @@ _LATER = (
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["__complete"]:
+        # `__complete` is answered before anything else of the CLI is imported (J43).
         from zest.surfaces import completion
 
         return completion.run(argv[1:])
@@ -31,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
         code = getattr(e, "exit_code", None)
         if code is None:
             raise
+        # Imported here so that `__complete` doesn't pay for the console (J43).
         from zest.surfaces.console import Console
 
         Console().error(str(e))
@@ -40,10 +47,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(argv: list[str]) -> int:
-    import os
-
-    from zest._version import __version__
-    from zest.core.errors import UsageError
+    # Imported here so that `__complete` doesn't pay for them (J43).
     from zest.surfaces import args as argmod
     from zest.surfaces import reports
     from zest.surfaces.console import Console
@@ -67,6 +71,7 @@ def _run(argv: list[str]) -> int:
         console.text(reports.usage())
         return 0
 
+    # Imported here so that `--version` and `--help` don't import the session, the planner and the state.
     from zest.session.invocation import Invocation
 
     inv = Invocation(args, console)
@@ -85,9 +90,6 @@ def _run(argv: list[str]) -> int:
 
 def _answer(inv, args, console, reports) -> int:
     """The fast-path commands: the task list, `--help` for named tasks and `--where`."""
-    from zest.core.errors import UsageError
-    from zest.session import fastpath
-
     if args.flag("plan"):
         rows = inv.plan()
         if rows is not None:

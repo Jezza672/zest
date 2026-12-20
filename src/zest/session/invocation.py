@@ -1,21 +1,29 @@
 """One invocation: lifecycle steps 2 to 9, wiring the layers below together (wiki Architecture §1)."""
 
+import difflib
+import hashlib
 import os
+import shlex
+import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
-from zest.core.errors import UsageError
-from zest.core.ir import TaskSpec
+from zest.core import decide, ir, keys, locations
+from zest.core.check import AccessSet, Reader, RunPaths, check, check_access, format_errors, static_source_conflict
+from zest.core.encoding import NotEncodable, encode, paths_in
+from zest.core.errors import CheckError, RunFailed, UsageError, ZestError
+from zest.core.expand import Awaiting, Expander, Graph
+from zest.core.ir import TaskSpec, Write
+from zest.frontend import globbing, loader, locate, lower, types, values
+from zest.frontend.callbacks import NO_VALUE, Callbacks
+from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, TaskDecl
+from zest.frontend.loader import LoadedZestfile
+from zest.frontend.types import MISSING
+from zest.frontend.values import Origin
 
 if TYPE_CHECKING:
-    from zest.core.check import AccessSet, RunPaths
-    from zest.core.errors import CheckError
-    from zest.core.expand import Graph
-    from zest.core.ir import Write
     from zest.exec.executors.local import LocalExecutor
     from zest.exec.protocol import ResultEnvelope
-    from zest.frontend.callbacks import Callbacks
-    from zest.frontend.loader import LoadedZestfile
     from zest.session.planning import Planner, Prepared
     from zest.state.fileindex import FileIndex
     from zest.state.layout import Layout
@@ -91,8 +99,6 @@ class Invocation:
         self._static: dict[str, tuple[RunPaths, _StaticSource]] = {}  # static source runs: label, what they list
 
     def locate(self) -> None:
-        from zest.frontend import locate
-
         self.zestfile = locate.nearest_zestfile(self.cwd)
         first = None
         for path, _ in self.args.tasks:
@@ -120,11 +126,13 @@ class Invocation:
 
     def start(self) -> None:
         """Create `.zest/` and start the first worker, so its start-up overlaps loading."""
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading) and zest.state.
         from zest.exec import procs
         from zest.exec.executors.local import LocalExecutor
         from zest.state import layout, live
 
         assert self.root is not None, "locate() runs before start()"
+        # Kept off the fast path (J45): zest.state.
         from zest.state.fileindex import FileIndex
 
         self.layout = layout.ensure(self.root)
@@ -141,6 +149,7 @@ class Invocation:
         that runs nothing uses this to look up cached results; looking them up can refresh memos inside `.zest/`,
         such as the file index's stamp and code digests."""
         if self.layout is None:
+            # Kept off the fast path (J45): zest.state.
             from zest.state import layout
             from zest.state.fileindex import FileIndex
 
@@ -151,9 +160,6 @@ class Invocation:
         return True
 
     def load(self) -> None:
-        from zest.frontend import loader, locate, lower
-        from zest.frontend.callbacks import Callbacks
-
         assert self.root is not None, "locate() runs before load()"
         self.callbacks = Callbacks(self.cwd)
         paths = []
@@ -180,11 +186,11 @@ class Invocation:
         for key, spec in self._linked.items():
             self._plain_names.setdefault(key, spec.name)
             shown.setdefault(self._plain_names[key], []).append(key)
-        for name, keys in shown.items():
-            files = {self._linked[k].locator.zestfile for k in keys}
-            for key in keys:
+        for name, group in shown.items():
+            files = {self._linked[k].locator.zestfile for k in group}
+            for key in group:
                 spec = self._linked[key]
-                if len(keys) == 1:
+                if len(group) == 1:
                     new = name
                 elif len(files) > 1:
                     new = f"{_relative(spec.locator.zestfile, self.cwd)}: {name}"
@@ -200,8 +206,6 @@ class Invocation:
         return self._specs.get(self.zestfile, {}) if self.zestfile else {}
 
     def _resolve(self, path: str | None, name: str) -> TaskSpec:
-        from zest.frontend import locate
-
         zestfile = locate.zestfile_at(path, self.cwd) if path is not None else self.zestfile
         specs = self._specs.get(zestfile, {})
         if name in specs:
@@ -224,10 +228,6 @@ class Invocation:
 
         This is the declared shape of the tasks, for `--help`: it doesn't sweep values or pick the branch of a
         `choose`, so every branch is a dependency."""
-        from zest.core.encoding import NotEncodable, encode
-        from zest.frontend import types, values
-        from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, TaskDecl
-
         plan = Plan()
         index: dict = {}
         visiting: set = set()
@@ -297,8 +297,6 @@ class Invocation:
         """Convert the command-line values for every run of `plan` (wiki Architecture §1,
         *Lifecycle of an invocation*, step 5). Raises `UsageError`
         before any task runs."""
-        from zest.frontend import values
-
         return values.resolve(
             plan.requests,
             self.args.values,
@@ -334,12 +332,6 @@ class Invocation:
         or a name that no task takes, or a sweep over a source that isn't evaluated, `CheckError` for a
         structural error in the graph, and `RunFailed` when a source that a sweep needs fails.
         """
-        from zest.core import ir
-        from zest.core.check import check
-        from zest.core.errors import RunFailed
-        from zest.core.expand import Awaiting, Expander
-        from zest.frontend import values
-
         assert self.callbacks is not None, "load() runs before expand_graph()"
         wanted = self.wanted()
         specs = self.all_specs()
@@ -390,10 +382,6 @@ class Invocation:
         Raises:
             UsageError: a `@creates` path or an output template names a value the task doesn't have.
         """
-        from zest.core import ir, locations
-        from zest.core.check import Reader, RunPaths
-        from zest.core.encoding import paths_in
-
         specs = self.all_specs()
         found = []
         for rid in rids:
@@ -428,9 +416,6 @@ class Invocation:
             CheckError: two runs write the same place, one reads what another writes without being ordered, or
                 a static source covers a path a task writes.
         """
-        from zest.core.check import AccessSet, check_access, format_errors
-        from zest.core.errors import CheckError
-
         access = self._access = AccessSet(graph)
         self._written = []
         self._static = {}
@@ -449,10 +434,6 @@ class Invocation:
         A static source lists files by name, so a path a task creates is in it from the first invocation, whether
         or not the file exists yet. Records the writes it saw, for static sources that are added later.
         """
-        from zest.core import ir
-        from zest.core.check import Reader, RunPaths, static_source_conflict
-        from zest.frontend import globbing, loader
-
         assert self.callbacks is not None
         specs = self.all_specs()
         added = []
@@ -491,8 +472,6 @@ class Invocation:
         """The errors for a source function that finished and returns a path another run writes without being
         ordered against it. The returned paths are recorded as reads of the source. A static source isn't
         recorded: the check against what it could list covers the paths it lists (`_static_errors`)."""
-        from zest.core.check import Reader, RunPaths
-
         access = self._access
         if access is None or not envelope.paths:
             return []
@@ -511,8 +490,6 @@ class Invocation:
 
     def run_location(self, graph: Graph, rid: str) -> str:
         """The absolute output directory of a run, from its parameter values alone."""
-        from zest.core import ir, locations
-
         run = graph.runs[rid]
         spec = self.all_specs()[run.task]
         directory = self._loaded[spec.locator.zestfile].directory
@@ -527,8 +504,6 @@ class Invocation:
 
     def locations_of(self, graph: Graph, spec: TaskSpec) -> list[str]:
         """The output directories of the requested runs of a task."""
-        from zest.core import ir
-
         key = self.key_of(spec)
         found = []
         for r in graph.requested:
@@ -546,8 +521,6 @@ class Invocation:
         A source that fails is reported. Without `--keep-going` there is no plan and the result is None. With
         it, the plan shows the source as failed and what depends on it as not run, and `failed()` is True.
         """
-        from zest.core.errors import RunFailed
-
         try:
             _, graph, _ = self.expand_graph("all")
         except RunFailed:
@@ -558,8 +531,6 @@ class Invocation:
 
     def _sources_of(self, graph: Graph, rid: str) -> set[str] | None:
         """The run and the sources it needs, or None when it needs a task or a fan-out that isn't expanded."""
-        from zest.core import ir
-
         specs = self.all_specs()
         found = [rid]
         for known in found:
@@ -580,6 +551,7 @@ class Invocation:
         Raises:
             UsageError: the source needs a task, which hasn't run, or its result can't be swept over.
         """
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import protocol
 
         graph = expander.graph
@@ -609,7 +581,7 @@ class Invocation:
     def _run_sources(self, expander, graph: Graph, hooks: _Hooks, todo: set[str], keep_going: bool) -> None:
         """Evaluate the source runs `todo`, which need nothing but each other, one worker at a time, and keep
         the envelopes of the ones that finish, failed or not, in `_evaluated`."""
-        from zest.core.errors import CheckError
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import scheduler
 
         if not todo:
@@ -649,8 +621,7 @@ class Invocation:
         can't be fanned out over, is reported and sets `_failed`; it is kept in `_evaluated` as failed.
         Without `--keep-going` the step stops there.
         """
-        from zest.core import ir
-        from zest.core.errors import CheckError
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import protocol
         from zest.exec.protocol import ErrorInfo
 
@@ -705,6 +676,7 @@ class Invocation:
 
     def _ok(self, rid: str) -> bool:
         """Whether a run finished while sources were evaluated and succeeded."""
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import protocol
 
         found = self._evaluated.get(rid)
@@ -715,7 +687,7 @@ class Invocation:
 
         A fan-out that waits for a result is listed before the run that consumes it, with a count of "?".
         """
-        from zest.core import decide, ir
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import protocol
 
         specs = self.all_specs()
@@ -780,7 +752,7 @@ class Invocation:
         return rows
 
     def execute(self) -> int:
-        from zest.core.errors import RunFailed
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import scheduler
 
         assert self.executor is not None, "start() runs before execute()"
@@ -816,9 +788,10 @@ class Invocation:
     def _show_sources(self, graph: Graph, summary) -> None:
         """Print the result of each source the command line named: one line for each item of a list or tuple,
         else the text of the result."""
+        # Kept off the fast path (J45): pickle.
         import pickle
 
-        from zest.core import ir
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import scheduler
 
         specs = self.all_specs()
@@ -847,8 +820,6 @@ class Invocation:
     def rerun_command(self, typed: str, given: tuple[str, ...] = (), passthrough: bool = False) -> str:
         """The command that runs the task again: the task as it was typed, the -C directory if given, the
         `key=value` pairs, and the arguments after `--` when `passthrough`."""
-        import shlex
-
         directory = self.args.flag("directory")
         parts = ["zest"]
         if directory:
@@ -872,9 +843,8 @@ class Invocation:
     def pickled(self, value, encoded) -> bytes | None:
         """The pickled form of a converted value, made once per invocation for equal values (J16), or None when
         it can't be pickled."""
+        # Kept off the fast path (J45): pickle.
         import pickle
-
-        from zest.frontend.types import MISSING
 
         key = (type(value), encoded.data)
         payload = self._pickled.get(key, MISSING)
@@ -890,9 +860,8 @@ class Invocation:
     def _payload(self, resolved):
         """The converted values of a resolved run and its pass-through arguments. A value that can't be
         pickled goes as the text it came from, to be converted again where the task runs."""
+        # Kept off the fast path (J45): pickle.
         import pickle
-
-        from zest.frontend.types import MISSING
 
         values = []
         for value in resolved.values:
@@ -920,6 +889,7 @@ class Invocation:
         Raises:
             UsageError: a value fixed by a link can't be pickled.
         """
+        # Kept off the fast path (J45): pickle.
         import pickle
 
         try:
@@ -945,6 +915,7 @@ class Invocation:
         """Write the usage record and the file index, which are the invocation's last writes to `.zest/`."""
         if self.layout is None or self.id is None:
             return
+        # Kept off the fast path (J45): zest.state.
         from zest.state import usage
 
         try:
@@ -955,8 +926,6 @@ class Invocation:
             pass
 
     def _close(self) -> None:
-        import sys
-
         try:
             if self.executor is not None:
                 # a worker still busy here means we're leaving early, for example after Ctrl-C
@@ -964,17 +933,20 @@ class Invocation:
         finally:
             try:
                 if self.executor is not None:
+                    # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
                     from zest.exec import procs
 
                     procs.stop_orphans()
             finally:
                 try:
                     if self.layout is not None and self.id is not None:
+                        # shutil imports the compression modules, which the fast path doesn't need.
                         import shutil
 
                         shutil.rmtree(self.layout.run_dir(self.id), ignore_errors=True)
                 finally:
                     if self._live is not None:
+                        # Kept off the fast path (J45): zest.state.
                         from zest.state import live
 
                         live.unregister(self._live)
@@ -1013,8 +985,6 @@ _REASONS = {
 
 def _values_behind(run, template: str | None) -> tuple[tuple[str, str, str], ...]:
     """The (name, tag, text) of the values that the location `template` gives a run depends on."""
-    from zest.core import locations
-
     names = set(locations.values_behind(template, (n for n, _ in run.assignment), run.keyed))
     return tuple((n, e.tag, e.text) for n, e in run.assignment if n in names)
 
@@ -1086,6 +1056,7 @@ class _Hooks:
         if self._planner is None and self.inv.index is None:
             self.inv.open_state()
         if self._planner is None and self.inv.index is not None:
+            # Kept off the fast path (J45): planning (zest.state).
             from zest.session.planning import Planner
 
             self._planner = Planner(self.inv, self.graph, self.inv.index)
@@ -1094,6 +1065,7 @@ class _Hooks:
     def prepare(self) -> None:
         """Convert and pickle the values of every run that is known, so that anything that can be refused is
         refused before the first run starts."""
+        # Kept off the fast path (J45): planning (zest.state).
         from zest.session.planning import check_encodable
 
         for rid in self.graph.order:
@@ -1104,11 +1076,8 @@ class _Hooks:
 
     def _values(self, rid: str) -> tuple[tuple, tuple]:
         """The converted values and pass-through arguments of a run, as a work item carries them."""
+        # Kept off the fast path (J45): pickle.
         import pickle
-
-        from zest.core import ir
-        from zest.frontend.callbacks import NO_VALUE
-        from zest.frontend.values import Origin
 
         if rid in self._prepared:
             return self._prepared[rid]
@@ -1140,9 +1109,10 @@ class _Hooks:
         return self._prepared[rid]
 
     def item(self, run, results):
+        # Kept off the fast path (J45): pickle.
         import pickle
 
-        from zest.core import ir, keys
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading) and zest.state.
         from zest.exec import protocol
         from zest.state import history, layout
 
@@ -1212,8 +1182,6 @@ class _Hooks:
     def _outputs(self, rid: str) -> tuple[tuple, tuple, tuple]:
         """The output directories of a run as (name, path), its `@creates` as (template, path), and the values
         behind the hash of each location."""
-        from zest.core import ir
-
         inv = self.inv
         run = self.graph.runs[rid]
         spec = self.specs[run.task]
@@ -1237,6 +1205,7 @@ class _Hooks:
     def _warn_clashes(self, spec: TaskSpec, keyed: tuple, read: dict) -> None:
         """Warn once for each output location whose manifest, in `read` by location, was written for other values
         than this run's: two sets of values share one location's hash (wiki Architecture §6)."""
+        # Kept off the fast path (J45): zest.state.
         from zest.state import manifests
 
         inv = self.inv
@@ -1266,7 +1235,7 @@ class _Hooks:
         """Decide the run just before it would start (wiki Architecture §5). Returns the envelope of a run that is
         up to date, a function that restores the run's outputs and then returns its envelope (None when the entry
         can't be used), or None when the run has to run. `finished` prints the "restored" line."""
-        from zest.core import decide
+        # Kept off the fast path (J45): zest.state.
         from zest.state import entries, manifests, restore
 
         inv = self.inv
@@ -1351,6 +1320,7 @@ class _Hooks:
 
     def _cached_envelope(self, rid: str, entry, name: str):
         """The envelope of a run whose outputs came from the entry `name`, which is up to date or was restored."""
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import protocol
 
         return protocol.ResultEnvelope(
@@ -1368,6 +1338,7 @@ class _Hooks:
     def known_result(self, run, results):
         """The result of a cached run that needs nothing but the sources in `results`, when an entry for its key
         exists, so that a fan-out over it can be expanded before anything runs. None when it isn't known."""
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading) and zest.state.
         from zest.exec import protocol
         from zest.state import entries, facts
 
@@ -1407,8 +1378,6 @@ class _Hooks:
     @staticmethod
     def _cacheable(spec: TaskSpec) -> bool:
         """Whether a run of the task has a cache key and an entry."""
-        from zest.core import ir
-
         flags = spec.flags
         return bool(
             spec.kind != ir.Kind.SOURCE
@@ -1420,6 +1389,7 @@ class _Hooks:
     def finished(self, run, envelope) -> None:
         """A run finished, by running or by being restored: take what it learned about files, count what it
         stored, and drop the memo of content that its writes may have changed."""
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading).
         from zest.exec import protocol
 
         inv = self.inv
@@ -1444,9 +1414,6 @@ class _Hooks:
     def check_added(self, runs) -> str | None:
         """The error for runs that expansion added, checked against everything in the graph, or None. Runs
         that fail the check aren't kept in the set of writes and reads."""
-        from zest.core.check import check_access, format_errors
-        from zest.core.errors import ZestError
-
         access = self.inv._access
         if access is None:
             return None
@@ -1464,14 +1431,10 @@ class _Hooks:
     def check_source(self, run, envelope) -> str | None:
         """The error for a source that finished and lists a path another run writes without being ordered
         against it, or None."""
-        from zest.core.check import format_errors
-
         errors = self.inv._source_errors(run, envelope)
         return format_errors(errors) if errors else None
 
     def fan_out(self, node, results):
-        from zest.core import ir
-
         inv = self.inv
         assert inv.callbacks is not None
         found = {}
@@ -1487,6 +1450,7 @@ class _Hooks:
     def record(self, record) -> None:
         """Show a log record. A task's warning about `local=` patterns that match nothing is shown once, however
         many runs of the task give it."""
+        # Kept off the fast path (J45): the executor and scheduler (subprocess, threading) and zest.state.
         from zest.exec import protocol
         from zest.state import logs
 
@@ -1592,9 +1556,6 @@ class _Hooks:
         """The command that reruns a failed run: the task as typed for a requested run, else the task itself
         with its values. When a value fixed by a link can't be written on the command line, the command is the
         one for the task that links it."""
-        from zest.core import ir
-        from zest.frontend import values
-
         inv = self.inv
         run = self.graph.runs[rid]
         spec = self.specs[run.task]
@@ -1623,8 +1584,6 @@ class _Hooks:
     def _rerun_requested(self, rid: str) -> str:
         """The command that runs a requested task again: the task as it was typed, and the `key=value` pairs
         and `--` arguments that some run it needs takes."""
-        from zest.core import ir
-
         inv = self.inv
         closure = self._closure(rid)
         owners = [
@@ -1650,8 +1609,6 @@ def run_id(spec: TaskSpec, resolved) -> str:
     """The id of a run: its task and each of its parameter values, framed with the parameter's name. The
     pass-through arguments aren't part of it. A `bind` alias with the same values as its original is the same
     run."""
-    import hashlib
-
     identity = hashlib.sha256(spec.id.encode())
     for value in resolved.values:
         if value.encoded is not None:
@@ -1673,8 +1630,6 @@ def _died(status: int | None, detail: str = "") -> str:
 
 
 def _unknown_task(name: str, specs: dict[str, TaskSpec]) -> str:
-    import difflib
-
     text = f"unknown task `{name}`"
     close = difflib.get_close_matches(name, list(specs), n=1)
     if close:

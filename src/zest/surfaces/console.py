@@ -3,6 +3,7 @@
 See wiki Architecture §7, Output and cancellation."""
 
 import sys
+import time
 
 
 class Console:
@@ -14,9 +15,8 @@ class Console:
 
     def record(self, record) -> None:
         """Show one log record of a named task. Output marked quiet isn't shown."""
-        from zest.state import (
-            logs,  # loaded only when a task runs: the fast path doesn't import state
-        )
+        # Kept off the fast path (J45): zest.state.
+        from zest.state import logs
 
         if record.quiet:
             return
@@ -29,6 +29,7 @@ class Console:
 
     def show_log(self, records) -> None:
         """Show a stored log in full: output marked quiet is included."""
+        # Kept off the fast path (J45): zest.state.
         from zest.state import logs
 
         for record in records:
@@ -112,8 +113,6 @@ def _duration(seconds: float) -> str:
 
 def _ago(started: float) -> str:
     """When a run started, as `5 seconds ago`, `5 minutes ago`, `2 hours ago` or `3 days ago`."""
-    import time
-
     seconds = max(0, round(time.time() - started))
     for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
         if seconds >= size or size == 1:

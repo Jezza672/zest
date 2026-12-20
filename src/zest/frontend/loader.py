@@ -2,11 +2,12 @@
 
 import importlib
 import os
+import re
 import sys
 
 from zest.core import ir
 from zest.core.errors import UsageError
-from zest.frontend import importhook
+from zest.frontend import globbing, importhook, types
 from zest.frontend.declarations import ChooseDecl, EachDecl, Needs, ParameterDecl, TaskDecl
 
 
@@ -56,8 +57,6 @@ def output_locations(module) -> tuple[str, ...]:
     template of the tasks it owns. They come from the Zestfile's declarations alone, so they are the same
     wherever the source is evaluated. A source that no Zestfile owns (`module` is None) has none beyond the
     directories that are skipped by name."""
-    from zest.frontend import globbing, types
-
     if module is None:
         return ()
     templates = set()
@@ -119,13 +118,10 @@ def find(loaded: LoadedZestfile, name: str) -> TaskDecl | None:
 
 def _follow(found: object, part: str) -> object:
     """The object a link `part` leads to from a task or from a `needs(...)`."""
-    import re
-
     if isinstance(found, TaskDecl):
         index = re.fullmatch(r"needs\[(\d+)\]", part)
         if index is not None:
             return found.links[int(index[1])] if int(index[1]) < len(found.links) else None
-        from zest.frontend import types
 
         for parameter in types.read_parameters(found.fn):
             if parameter.name == part:
@@ -179,6 +175,7 @@ def _execute(root: str, zestfile: str, found) -> LoadedZestfile:
 
 
 def _load_failure(zestfile: str, error: Exception) -> str:
+    # traceback is imported only when a Zestfile fails to load.
     import traceback
 
     tb = error.__traceback__

@@ -5,6 +5,7 @@ defined yet, because those imports are too slow for the fast path (wiki Architec
 Parameters come from the code object, `__defaults__` and `__kwdefaults__`, and types from `__annotations__`.
 """
 
+import annotationlib
 import difflib
 import enum
 import os
@@ -418,8 +419,6 @@ def annotations_of(fn: types.FunctionType) -> dict:
     try:
         return dict(fn.__annotations__)
     except NameError:
-        import annotationlib
-
         return dict(annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF))
 
 
