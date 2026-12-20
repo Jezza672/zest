@@ -1,4 +1,4 @@
-"""Text for the task list and `--help`, from plain data."""
+"""Text for the task list and `--help`, built from the task graph."""
 
 USAGE = "usage: zest [options] [task ...] [name=value ...]"
 

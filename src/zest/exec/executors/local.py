@@ -49,7 +49,7 @@ class LocalExecutor:
         os.makedirs(run_dir, exist_ok=True)
         self._spawned += 1
         err_path = os.path.join(run_dir, f"worker-{self._spawned}.err")
-        # The worker gets pipes of its own and a file for stderr, not the invoker's stdout or stderr (R15).
+        # The worker gets pipes of its own and a file for stderr, not the invoker's stdout or stderr, so that worker output can't interleave with the invoker's.
         with open(err_path, "wb") as err:
             proc = procs.popen_in_group(
                 [self.python, "-m", "zest._worker", self.root],

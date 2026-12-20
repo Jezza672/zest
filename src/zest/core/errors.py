@@ -1,4 +1,4 @@
-"""Typed errors that carry plain data. `surfaces/cli` maps each to one exit code (J49)."""
+"""Exceptions that each stand for one exit code. `surfaces/cli` exits with that code (J49)."""
 
 from typing import NamedTuple
 

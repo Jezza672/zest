@@ -30,7 +30,7 @@ def shared_parameters(inv) -> list[tuple[str, str, str, str]]:
 
 
 class TaskHelp:
-    """What `--help` shows about one requested task, as plain data."""
+    """What `--help` shows about one requested task: its name, documentation, parameters, needs and outputs."""
 
     __slots__ = ("args", "doc", "name", "needs", "outputs", "rows")
 
