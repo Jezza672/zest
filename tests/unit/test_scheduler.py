@@ -157,14 +157,14 @@ def schedule(specs, requested, outcomes, raw=None, keep_going=False, **problems)
     hooks = Hooks(graph, table, **problems)
     sched = scheduler.Scheduler(graph, table, expander, executor, hooks, keep_going)
     summary = sched.run()
-    names = {rid: table[run.task].name for rid, run in graph.runs.items()}
+    names = {run_id: table[run.task].name for run_id, run in graph.runs.items()}
     return Result(summary, executor, hooks, graph, names)
 
 
 def statuses(r):
     out = {}
-    for rid, status in r.summary.status.items():
-        out.setdefault(r.names.get(rid) or r.graph.runs[rid].task, []).append(status)
+    for run_id, status in r.summary.status.items():
+        out.setdefault(r.names.get(run_id) or r.graph.runs[run_id].task, []).append(status)
     return out
 
 

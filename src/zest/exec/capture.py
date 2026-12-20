@@ -39,7 +39,8 @@ class Capture:
     """
 
     def __init__(self, log_path: str) -> None:
-        """
+        """Opens the log file.
+
         Args:
             log_path: The file the log records are written to.
         """

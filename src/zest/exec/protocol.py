@@ -44,12 +44,16 @@ def check_header(line: bytes, root: str) -> None:
     Raises:
         HeaderError: The line isn't a Zest header, or comes from another protocol, version or project root.
     """
-    parts = os.fsdecode(line.rstrip(b"\n")).split("\t")
-    if len(parts) != 4 or parts[0] != os.fsdecode(MARKER):
+    parts = line.rstrip(b"\n").split(b"\t")
+    if len(parts) != 4 or parts[0] != MARKER:
         raise HeaderError("this isn't a Zest work stream")
-    _, protocol, version, sent_root = parts
-    if protocol != str(PROTOCOL) or version != __version__:
-        raise HeaderError(f"protocol {protocol} / Zest {version} sent to protocol {PROTOCOL} / Zest {__version__}")
+    sent_protocol = parts[1].decode(errors="replace")
+    sent_version = parts[2].decode(errors="replace")
+    sent_root = os.fsdecode(parts[3])
+    if sent_protocol != str(PROTOCOL) or sent_version != __version__:
+        raise HeaderError(
+            f"protocol {sent_protocol} / Zest {sent_version} sent to protocol {PROTOCOL} / Zest {__version__}"
+        )
     if sent_root != root:
         raise HeaderError(f"work for {sent_root} sent to a worker for {root}")
 

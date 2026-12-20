@@ -598,7 +598,7 @@ def _two_sources(project):
     table = {s.table_key: s for s in specs.public.values()}
     expander = Expander(table, {}, _Ask())
     graph = expander([specs.public["t"].table_key])
-    first, second = (rid for rid, r in graph.runs.items() if table[r.task].kind == ir.Kind.SOURCE)
+    first, second = (run_id for run_id, r in graph.runs.items() if table[r.task].kind == ir.Kind.SOURCE)
     return table, expander, graph, first, second
 
 
@@ -657,7 +657,7 @@ def test_a_scheduler_given_a_second_source_that_shares_a_dependency_with_a_done_
     table = {s.table_key: s for s in specs.public.values()}
     expander = Expander(table, {}, _Ask())
     graph = expander([specs.public["t"].table_key])
-    by_name = {table[r.task].name: rid for rid, r in graph.runs.items()}
+    by_name = {table[r.task].name: run_id for run_id, r in graph.runs.items()}
     executor = _Executor()
     first = _scheduler(graph, table, expander, executor, only={by_name["cfg"], by_name["sa"]}).run()
     assert set(executor.started) == {by_name["cfg"], by_name["sa"]}

@@ -383,8 +383,8 @@ class Invocation:
         values.warn_conflicts(files.values(), self.console.warning)
         return expander, graph, wanted
 
-    def run_paths(self, graph: Graph, rids, reads: bool = True) -> list[RunPaths]:
-        """What each of the runs `rids` writes and, when `reads`, the `Path` values it receives, as `RunPaths`.
+    def run_paths(self, graph: Graph, run_ids, reads: bool = True) -> list[RunPaths]:
+        """What each of the runs `run_ids` writes and, when `reads`, the `Path` values it receives, as `RunPaths`.
         A source writes nothing, and is left out when it receives no `Path`.
 
         Raises:
@@ -396,8 +396,8 @@ class Invocation:
 
         specs = self.all_specs()
         found = []
-        for rid in rids:
-            run = graph.runs[rid]
+        for run_id in run_ids:
+            run = graph.runs[run_id]
             spec = specs[run.task]
             writes = []
             if spec.kind != ir.Kind.SOURCE:
@@ -406,7 +406,7 @@ class Invocation:
                 if any(p.role == ir.Role.OUT for p in spec.params):
                     template = spec.outputs.template
                     hashed = template is None or "{hash}" in template
-                    writes.append(ir.Write(self.run_location(graph, rid), ir.WriteKind.OUT, hashed))
+                    writes.append(ir.Write(self.run_location(graph, run_id), ir.WriteKind.OUT, hashed))
                 for template in spec.outputs.creates:
                     rendered = locations.render_template(template, assignment, run.keyed)
                     writes.append(ir.Write(locations.templated_location(directory, rendered), ir.WriteKind.CREATES))
@@ -416,7 +416,14 @@ class Invocation:
             keyed = tuple((n, e.data) for n, e in run.assignment if n in run.keyed)
             found.append(
                 RunPaths(
-                    rid, _label(spec.name, run.own), spec.name, run.task, tuple(writes), tuple(read), Reader.TASK, keyed
+                    run_id,
+                    _label(spec.name, run.own),
+                    spec.name,
+                    run.task,
+                    tuple(writes),
+                    tuple(read),
+                    Reader.TASK,
+                    keyed,
                 )
             )
         return found
@@ -437,14 +444,14 @@ class Invocation:
         runs = self.run_paths(graph, graph.order)
         errors = check_access(graph, runs, access)
         errors += self._static_errors(graph, graph.order, runs)
-        for rid, envelope in self._evaluated.items():
-            errors += self._source_errors(rid, envelope)
+        for run_id, envelope in self._evaluated.items():
+            errors += self._source_errors(run_id, envelope)
         if errors:
             raise CheckError(format_errors(errors))
 
-    def _static_errors(self, graph: Graph, rids, runs: list[RunPaths]) -> list[CheckError]:
-        """The errors for static sources among `rids` that cover a path some run writes, and for writes of
-        `runs` that a static source covers. `runs` are the runs `rids` give, as `run_paths` returns them.
+    def _static_errors(self, graph: Graph, run_ids, runs: list[RunPaths]) -> list[CheckError]:
+        """The errors for static sources among `run_ids` that cover a path some run writes, and for writes of
+        `runs` that a static source covers. `runs` are the runs `run_ids` give, as `run_paths` returns them.
 
         A static source lists files by name, so a path a task creates is in it from the first invocation, whether
         or not the file exists yet. Records the writes it saw, for static sources that are added later.
@@ -456,17 +463,17 @@ class Invocation:
         assert self.callbacks is not None
         specs = self.all_specs()
         added = []
-        for rid in rids:
-            run = graph.runs[rid]
+        for run_id in run_ids:
+            run = graph.runs[run_id]
             decl = self.callbacks.tasks[run.task][1]
             if decl.static is None or specs[run.task].kind != ir.Kind.SOURCE:
                 continue
             spec = specs[run.task]
             base = spec.locator.directory or os.path.dirname(spec.locator.zestfile)
-            label = RunPaths(rid, spec.name, spec.name, run.task, (), (), Reader.STATIC)
+            label = RunPaths(run_id, spec.name, spec.name, run.task, (), (), Reader.STATIC)
             skip = loader.owner_locations(decl.owner)
             covering = globbing.coverage(decl.static[0], base, decl.static[2], skip)
-            added.append((rid, label, _StaticSource(covering, base)))
+            added.append((run_id, label, _StaticSource(covering, base)))
         new = [(r, w) for r in runs for w in r.writes]
         errors = []
 
@@ -483,11 +490,11 @@ class Invocation:
         for label, source in (*self._static.values(), *((a, b) for _, a, b in added)):
             errors += conflicts(label, source, new)
         if not errors:
-            self._static.update({rid: (label, source) for rid, label, source in added})
+            self._static.update({run_id: (label, source) for run_id, label, source in added})
             self._written.extend(new)
         return errors
 
-    def _source_errors(self, rid: str, envelope: ResultEnvelope) -> list[CheckError]:
+    def _source_errors(self, run_id: str, envelope: ResultEnvelope) -> list[CheckError]:
         """The errors for a source function that finished and returns a path another run writes without being
         ordered against it. The returned paths are recorded as reads of the source. A static source isn't
         recorded: the check against what it could list covers the paths it lists (`_static_errors`)."""
@@ -496,24 +503,24 @@ class Invocation:
         access = self._access
         if access is None or not envelope.paths:
             return []
-        found = access.graph.runs[rid]
+        found = access.graph.runs[run_id]
         spec = self.all_specs()[found.task]
         assert self.callbacks is not None
         decl = self.callbacks.tasks[found.task][1]
         if decl.static is not None:
             return []
         paths = tuple(envelope.paths)
-        return access.add_reads(RunPaths(rid, spec.name, spec.name, found.task, (), paths, Reader.SOURCE))
+        return access.add_reads(RunPaths(run_id, spec.name, spec.name, found.task, (), paths, Reader.SOURCE))
 
     def failed(self) -> bool:
         """Whether a task or source has failed in this invocation."""
         return self._failed
 
-    def run_location(self, graph: Graph, rid: str) -> str:
+    def run_location(self, graph: Graph, run_id: str) -> str:
         """The absolute output directory of a run, from its parameter values alone."""
         from zest.core import ir, locations
 
-        run = graph.runs[rid]
+        run = graph.runs[run_id]
         spec = self.all_specs()[run.task]
         directory = self._loaded[spec.locator.zestfile].directory
         task = spec.full_path.rpartition(":")[2]
@@ -556,12 +563,12 @@ class Invocation:
             return None
         return self._plan_rows(graph)
 
-    def _sources_of(self, graph: Graph, rid: str) -> set[str] | None:
+    def _sources_of(self, graph: Graph, run_id: str) -> set[str] | None:
         """The run and the sources it needs, or None when it needs a task or a fan-out that isn't expanded."""
         from zest.core import ir
 
         specs = self.all_specs()
-        found = [rid]
+        found = [run_id]
         for known in found:
             if specs[graph.runs[known].task].kind != ir.Kind.SOURCE:
                 return None
@@ -634,11 +641,11 @@ class Invocation:
             hooks.checking_sources = False
         if hooks.check_failures:
             raise CheckError("\n".join(hooks.check_failures))
-        for rid, status in summary.status.items():
-            if rid in summary.results and status in (scheduler.RunStatus.DONE, scheduler.RunStatus.FAILED):
-                self._evaluated[rid] = summary.results[rid]
+        for run_id, status in summary.status.items():
+            if run_id in summary.results and status in (scheduler.RunStatus.DONE, scheduler.RunStatus.FAILED):
+                self._evaluated[run_id] = summary.results[run_id]
             if status != scheduler.RunStatus.DONE:
-                self._unusable.add(rid)
+                self._unusable.add(run_id)
 
     def _evaluate_sources(self, expander, graph: Graph, hooks: _Hooks) -> None:
         """Evaluate every source that needs no task, on local workers, and expand the
@@ -661,9 +668,9 @@ class Invocation:
         hooks.prepare()
         while True:
             todo: set[str] = set()
-            for rid in graph.order:
-                if specs[graph.runs[rid].task].kind == ir.Kind.SOURCE and rid not in self._evaluated:
-                    todo.update(self._sources_of(graph, rid) or ())
+            for run_id in graph.order:
+                if specs[graph.runs[run_id].task].kind == ir.Kind.SOURCE and run_id not in self._evaluated:
+                    todo.update(self._sources_of(graph, run_id) or ())
             todo -= self._evaluated.keys()
             todo -= self._unusable
             self._run_sources(expander, graph, hooks, todo, keep_going)
@@ -703,11 +710,11 @@ class Invocation:
                 hooks.assume({p: known[p] for _, p in node.awaiting if p in known})
             hooks.prepare()
 
-    def _ok(self, rid: str) -> bool:
+    def _ok(self, run_id: str) -> bool:
         """Whether a run finished while sources were evaluated and succeeded."""
         from zest.exec import protocol
 
-        found = self._evaluated.get(rid)
+        found = self._evaluated.get(run_id)
         return found is not None and found.status == protocol.Status.OK
 
     def _plan_rows(self, graph: Graph) -> list[tuple[str, str, str, str]]:
@@ -731,26 +738,26 @@ class Invocation:
         changed = True
         while changed:  # a run added by expansion can come after the runs that wait for it
             changed = False
-            for rid in graph.order:
-                if rid in blocked or rid in broken:
+            for run_id in graph.order:
+                if run_id in blocked or run_id in broken:
                     continue
-                for edge in graph.edges.get(rid, ()):
+                for edge in graph.edges.get(run_id, ()):
                     producers = list(edge.producers)
                     if edge.node is not None:
                         producers.extend(p for _, p in graph.deferred[edge.node].awaiting)
                     hit = next((p for p in producers if p in broken or p in blocked), None)
                     if hit is not None:
-                        blocked[rid] = label.get(hit) or blocked[hit]
+                        blocked[run_id] = label.get(hit) or blocked[hit]
                         if edge.node is not None:
-                            blocked_tasks[graph.deferred[edge.node].task] = blocked[rid]
+                            blocked_tasks[graph.deferred[edge.node].task] = blocked[run_id]
                         changed = True
                         break
-        for rid in graph.order:
-            for edge in graph.edges.get(rid, ()):
+        for run_id in graph.order:
+            for edge in graph.edges.get(run_id, ()):
                 if edge.node is not None:
                     order.setdefault(graph.deferred[edge.node].task, [])
                     waiting.add(graph.deferred[edge.node].task)
-            order.setdefault(graph.runs[rid].task, []).append(rid)
+            order.setdefault(graph.runs[run_id].task, []).append(run_id)
         rows = []
         for tid, runs in order.items():
             spec = specs[tid]
@@ -822,11 +829,11 @@ class Invocation:
         from zest.exec import scheduler
 
         specs = self.all_specs()
-        for rid in graph.requested:
-            envelope = summary.results.get(rid)
+        for run_id in graph.requested:
+            envelope = summary.results.get(run_id)
             if (
-                specs[graph.runs[rid].task].kind != ir.Kind.SOURCE
-                or summary.status.get(rid) != scheduler.RunStatus.DONE
+                specs[graph.runs[run_id].task].kind != ir.Kind.SOURCE
+                or summary.status.get(run_id) != scheduler.RunStatus.DONE
             ):
                 continue
             assert envelope is not None
@@ -1041,8 +1048,8 @@ def _relative(path: str, start: str) -> str:
 
 def _pending_run(graph: Graph, runs: list) -> str | None:
     """A run that has to finish before the runs of a task have known inputs, or None."""
-    for rid in runs:
-        for edge in graph.edges.get(rid, ()):
+    for run_id in runs:
+        for edge in graph.edges.get(run_id, ()):
             if edge.node is not None:
                 return graph.deferred[edge.node].awaiting[0][1]
             if edge.producers:
@@ -1096,13 +1103,13 @@ class _Hooks:
         refused before the first run starts."""
         from zest.session.planning import check_encodable
 
-        for rid in self.graph.order:
-            self._values(rid)
-            spec = self.specs[self.graph.runs[rid].task]
+        for run_id in self.graph.order:
+            self._values(run_id)
+            spec = self.specs[self.graph.runs[run_id].task]
             if self._cacheable(spec):
-                check_encodable(spec, self.graph.runs[rid])
+                check_encodable(spec, self.graph.runs[run_id])
 
-    def _values(self, rid: str) -> tuple[tuple, tuple]:
+    def _values(self, run_id: str) -> tuple[tuple, tuple]:
         """The converted values and pass-through arguments of a run, as a work item carries them."""
         import pickle
 
@@ -1110,12 +1117,12 @@ class _Hooks:
         from zest.frontend.callbacks import NO_VALUE
         from zest.frontend.values import Origin
 
-        if rid in self._prepared:
-            return self._prepared[rid]
+        if run_id in self._prepared:
+            return self._prepared[run_id]
         inv = self.inv
         assert inv.callbacks is not None
         table = inv.callbacks.values
-        run = self.graph.runs[rid]
+        run = self.graph.runs[run_id]
         spec = self.specs[run.task]
         found = []
         for name, enc in run.own:
@@ -1136,8 +1143,8 @@ class _Hooks:
         if inv.args.passthrough and any(s.role == ir.Role.ARGS for s in spec.params):
             texts = tuple(inv.args.passthrough)
             args = tuple(pickle.dumps(a) for a in inv.callbacks.passthrough(run.task, texts))
-        self._prepared[rid] = (tuple(found), args)
-        return self._prepared[rid]
+        self._prepared[run_id] = (tuple(found), args)
+        return self._prepared[run_id]
 
     def item(self, run_id, results):
         import pickle
@@ -1208,16 +1215,16 @@ class _Hooks:
             **extra,
         )
 
-    def _outputs(self, rid: str) -> tuple[tuple, tuple, tuple]:
+    def _outputs(self, run_id: str) -> tuple[tuple, tuple, tuple]:
         """The output directories of a run as (name, path), its `@creates` as (template, path), and the values
         behind the hash of each location."""
         from zest.core import ir
 
         inv = self.inv
-        run = self.graph.runs[rid]
+        run = self.graph.runs[run_id]
         spec = self.specs[run.task]
-        outs = tuple((s.name, inv.run_location(self.graph, rid)) for s in spec.params if s.role == ir.Role.OUT)
-        made = inv.run_paths(self.graph, [rid], False)[0].writes if spec.kind != ir.Kind.SOURCE else ()
+        outs = tuple((s.name, inv.run_location(self.graph, run_id)) for s in spec.params if s.role == ir.Role.OUT)
+        made = inv.run_paths(self.graph, [run_id], False)[0].writes if spec.kind != ir.Kind.SOURCE else ()
         creates = tuple(
             (template, w.path)
             for template, w in zip(
@@ -1347,12 +1354,12 @@ class _Hooks:
 
         return restoring
 
-    def _cached_envelope(self, rid: str, entry, name: str):
+    def _cached_envelope(self, run_id: str, entry, name: str):
         """The envelope of a run whose outputs came from the entry `name`, which is up to date or was restored."""
         from zest.exec import protocol
 
         return protocol.ResultEnvelope(
-            run=rid,
+            run=run_id,
             status=protocol.Status.OK,
             value=entry.value,
             result_digest=entry.header.result,
@@ -1531,11 +1538,11 @@ class _Hooks:
             self._indexed = len(self.graph.runs)
         return self._consumers
 
-    def _chains(self, rid: str) -> list[list[str]]:
-        """For each requested run that needs `rid` (or is it), the runs from it down to `rid`."""
+    def _chains(self, run_id: str) -> list[list[str]]:
+        """For each requested run that needs `run_id` (or is it), the runs from it down to `run_id`."""
         consumers = self._index()
-        toward: dict[str, str | None] = {rid: None}
-        todo = [rid]
+        toward: dict[str, str | None] = {run_id: None}
+        todo = [run_id]
         while todo:
             current = todo.pop(0)
             for consumer in consumers.get(current, ()):
@@ -1551,42 +1558,42 @@ class _Hooks:
                     chain.append(step)
                     step = toward[step]
                 chains.append(chain)
-        return chains or [[rid]]
+        return chains or [[run_id]]
 
     # the command that runs a failed run again -------------------------------------------------------------
 
-    def _closure(self, rid: str) -> list[str]:
+    def _closure(self, run_id: str) -> list[str]:
         """The run and everything it waits for, nearest first, each once."""
-        found = [rid]
+        found = [run_id]
         for known in found:
             for edge in self.graph.edges.get(known, ()):
                 found.extend(p for p in edge.producers if p not in found)
         return found
 
-    def _linked(self, rid: str) -> set[str]:
+    def _linked(self, run_id: str) -> set[str]:
         """The names of the parameters of a run that a link fixes or sweeps."""
         names: set[str] = set()
-        for consumer in self._index().get(rid, ()):
+        for consumer in self._index().get(run_id, ()):
             links = self.specs[self.graph.runs[consumer].task].links
             for link, edge in zip(links, self.graph.edges[consumer], strict=True):
-                if rid in edge.producers:
+                if run_id in edge.producers:
                     names |= {n for n, _ in link.fixed} | {e.param for e in link.each}
         return names
 
-    def _from_command_line(self, rid: str, linked: set[str]) -> dict[str, str]:
+    def _from_command_line(self, run_id: str, linked: set[str]) -> dict[str, str]:
         """The parameters of a run that take their value from the command line, with the text they were given."""
-        spec = self.specs[self.graph.runs[rid].task]
+        spec = self.specs[self.graph.runs[run_id].task]
         found = {}
-        for name, _ in self.graph.runs[rid].own:
+        for name, _ in self.graph.runs[run_id].own:
             slot = next((s for s in spec.params if s.name == name), None)
             if slot is None or not slot.settable or name in linked:
                 continue
-            text = self.graph.given.get((self.graph.runs[rid].task, name))
+            text = self.graph.given.get((self.graph.runs[run_id].task, name))
             if text is not None:
                 found[name] = text
         return found
 
-    def _again(self, rid: str) -> str:
+    def _again(self, run_id: str) -> str:
         """The command that reruns a failed run: the task as typed for a requested run, else the task itself
         with its values. When a value fixed by a link can't be written on the command line, the command is the
         one for the task that links it."""
@@ -1594,13 +1601,13 @@ class _Hooks:
         from zest.frontend import values
 
         inv = self.inv
-        run = self.graph.runs[rid]
+        run = self.graph.runs[run_id]
         spec = self.specs[run.task]
-        if rid in self.graph.requested:
-            return self._rerun_requested(rid)
+        if run_id in self.graph.requested:
+            return self._rerun_requested(run_id)
         if not spec.named:
-            return self._again(self._index()[rid][0])  # a source or task that can't be run by name
-        linked = self._linked(rid)
+            return self._again(self._index()[run_id][0])  # a source or task that can't be run by name
+        linked = self._linked(run_id)
         if linked:
             assert inv.callbacks is not None
             slots = inv.callbacks.slots[run.task]
@@ -1613,18 +1620,18 @@ class _Hooks:
                     and slot.role in (ir.Role.VALUE, ir.Role.INTERACTIVE)
                     and not values.reads_back_text(slot, enc, directory, spec.name, inv.cwd)
                 ):
-                    return self._again(self._index()[rid][0])
-        taken = self._from_command_line(rid, linked)
+                    return self._again(self._index()[run_id][0])
+        taken = self._from_command_line(run_id, linked)
         given = tuple(f"{name}={taken.get(name, enc.text)}" for name, enc in run.own if name in taken or name in linked)
         return inv.rerun_command(inv.typed_name(spec), given)
 
-    def _rerun_requested(self, rid: str) -> str:
+    def _rerun_requested(self, run_id: str) -> str:
         """The command that runs a requested task again: the task as it was typed, and the `key=value` pairs
         and `--` arguments that some run it needs takes."""
         from zest.core import ir
 
         inv = self.inv
-        closure = self._closure(rid)
+        closure = self._closure(run_id)
         owners = [
             (
                 self.specs[self.graph.runs[r].task],
@@ -1639,7 +1646,7 @@ class _Hooks:
 
         given = tuple(f"{key}={text}" for key, text in self.graph.raw.items() if taken(key, text))
         passthrough = any(s.role == ir.Role.ARGS for spec, _ in owners for s in spec.params)
-        run = self.graph.runs[rid]
+        run = self.graph.runs[run_id]
         typed = self.typed.get(run.task) or inv.typed_name(self.specs[run.task])
         return inv.rerun_command(typed, given, passthrough)
 

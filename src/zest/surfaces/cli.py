@@ -103,8 +103,8 @@ def _answer(inv, args, console, reports) -> int:
         raise UsageError("`--where` needs a task: `zest <task> --where`")
     if args.flag("where"):
         _, graph, _ = inv.expand_graph("sweeps")
-        for rid in graph.requested:
-            console.text(inv.run_location(graph, rid) + "\n")
+        for run_id in graph.requested:
+            console.text(inv.run_location(graph, run_id) + "\n")
         return 0
     if args.flag("help"):
         plan = inv.expand([spec for _, spec in inv.wanted()])

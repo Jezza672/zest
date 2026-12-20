@@ -96,12 +96,12 @@ def logs_of(inv) -> list[tuple[str, list]]:
     _, graph, _ = inv.expand_graph("sweeps")
     specs = inv.all_specs()
     found = []
-    for rid in graph.requested:
-        run = graph.runs[rid]
+    for run_id in graph.requested:
+        run = graph.runs[run_id]
         spec = specs[run.task]
         log_id = None
         if spec.kind != ir.Kind.SOURCE:
-            for write in inv.run_paths(graph, [rid], False)[0].writes:
+            for write in inv.run_paths(graph, [run_id], False)[0].writes:
                 manifest = manifests.read(state, write.path)
                 if manifest is not None and manifest.entry:
                     task_id, _, key = manifest.entry.partition("/")

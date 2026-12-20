@@ -146,7 +146,7 @@ class Callbacks:
         self._cache: dict = {}
 
     def convert(self, task: TaskId, name: str, raw: str) -> Encoded | CallbackError:
-        """The value of the parameter `name` of `task` from its command-line text, or an `CallbackError`."""
+        """The value of the parameter `name` of `task` from its command-line text, or a `CallbackError`."""
         from zest.frontend import values
 
         loaded, decl = self.tasks[task]
@@ -177,7 +177,7 @@ class Callbacks:
         return [values.convert_argument(slot, t, self.cwd, decl.name, self._cache) for t in texts]
 
     def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | CallbackError:
-        """The values an `each` function gives for the parameter values `assignment`, or an `CallbackError`."""
+        """The values an `each` function gives for the parameter values `assignment`, or a `CallbackError`."""
         fn, directory = self.functions[callback]
         try:
             kwargs = {}
@@ -197,7 +197,7 @@ class Callbacks:
         """The values in the pickled result of a task or source, which `each` sweeps over, in order.
 
         A list, a tuple or a range is accepted. `task` is the task that fans out, `producer` the task or
-        source whose result it is, and `kind` says which of the two it is, for the message of an `CallbackError`.
+        source whose result it is, and `kind` says which of the two it is, for the message of a `CallbackError`.
         """
         import pickle
 

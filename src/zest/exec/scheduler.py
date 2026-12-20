@@ -301,7 +301,7 @@ class Scheduler:
                     todo.append(waiter)
 
     def _not_run(self, run_id: RunId, cause: RunId) -> None:
-        """`run_id` can't run because `cause` (or what stopped `cause`) failed."""
+        """The run `run_id` can't run because `cause` (or what stopped `cause`) failed."""
         if self._status.get(run_id) != RunStatus.PENDING:
             return
         root = self._cause.get(cause, cause)
