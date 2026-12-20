@@ -38,12 +38,17 @@ FICLONE = 0x40049409
 
 
 def become_subreaper() -> bool:
-    """Make orphaned descendants of this process reparent to it, so it can find and stop them (J7)."""
+    """Make orphaned descendants of this process reparent to it, so it can find and stop them (J7).
+
+    Returns:
+        Whether the kernel accepted the request.
+    """
     libc = ctypes.CDLL(None, use_errno=True)
     return libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
 
 
 def _parents() -> dict[int, int]:
+    """Read the parent of every process from /proc, as a map from process id to parent id."""
     parents = {}
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -60,7 +65,11 @@ def _parents() -> dict[int, int]:
 
 
 def descendants(pid: int) -> list[int]:
-    """Every process below `pid`, found through the parent ids in /proc."""
+    """List every process below a process, found through the parent ids in /proc.
+
+    Args:
+        pid: The process id.
+    """
     parents = _parents()
     children: dict[int, list[int]] = {}
     for child, parent in parents.items():
@@ -74,29 +83,46 @@ def descendants(pid: int) -> list[int]:
 
 
 def stop_tree(pid: int, grace: float = 3.0, proc: subprocess.Popen | None = None) -> None:
-    """Stop `pid` and everything below it. See `_posix.stop_tree` for `proc`."""
+    """Stop a process and everything below it.
+
+    Args:
+        pid: The process to stop.
+        grace: Seconds to wait after SIGTERM before SIGKILL.
+        proc: The Popen object of `pid`, when the caller has one (see `_posix.stop_tree`).
+    """
     _stop_tree(pid, descendants, grace, proc)
 
 
 def boot_id() -> str:
+    """The identifier of this boot of the machine, which changes when it restarts."""
     with open("/proc/sys/kernel/random/boot_id") as f:
         return f.read().strip()
 
 
 def pid_namespace() -> str:
+    """The identifier of the PID namespace of this process."""
     return os.readlink("/proc/self/ns/pid")
 
 
 def process_start_time(pid: int) -> int:
-    """The process's start time in clock ticks since boot, field 22 of /proc/<pid>/stat."""
+    """The process's start time in clock ticks since boot, field 22 of /proc/<pid>/stat.
+
+    Args:
+        pid: The process id.
+    """
     with open(f"/proc/{pid}/stat", "rb") as f:
         data = f.read().decode(errors="replace")
     return int(data.rpartition(")")[2].split()[19])
 
 
 def clone_file(src: str, dst: str) -> None:
-    """Copy-on-write clone with FICLONE, or a plain copy when the filesystem can't clone: overlayfs and tmpfs
-    refuse the ioctl, and so does a clone between two filesystems.
+    """Copy a file with a copy-on-write clone (FICLONE), or a plain copy when the filesystem can't clone.
+
+    Overlayfs and tmpfs refuse the ioctl, and so does a clone between two filesystems.
+
+    Args:
+        src: The file to copy.
+        dst: The file to create.
 
     Raises:
         FileExistsError: `dst` exists.
@@ -109,8 +135,13 @@ def clone_file(src: str, dst: str) -> None:
 
 
 def open_pty() -> tuple[int, int]:
+    """Open a pseudo-terminal and return its master and slave file descriptors."""
     return pty.openpty()
 
 
 def exclude_from_backup(path: str) -> None:
-    """Nothing to do: backup tools on Linux read CACHEDIR.TAG."""
+    """Do nothing: backup tools on Linux read CACHEDIR.TAG.
+
+    Args:
+        path: The folder to exclude.
+    """

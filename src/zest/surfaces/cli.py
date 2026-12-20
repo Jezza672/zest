@@ -1,4 +1,4 @@
-"""The `zest` command. `main()` is the console script's entry point.
+"""The `zest` command: `main` is the console script's entry point.
 
 `__complete` is dispatched before anything else is imported (J43).
 """
@@ -32,6 +32,14 @@ _LATER = (
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the `zest` command.
+
+    Args:
+        argv: The command-line arguments after the program name. Defaults to `sys.argv[1:]`.
+
+    Returns:
+        The exit code: 0 on success, the `exit_code` of a Zest error, or 130 after Ctrl-C.
+    """
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["__complete"]:
         # `__complete` is answered before anything else of the CLI is imported (J43).
@@ -55,6 +63,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(argv: list[str]) -> int:
+    """Run a command line other than `__complete`.
+
+    Args:
+        argv: The command-line arguments after the program name.
+
+    Returns:
+        The exit code.
+    """
     # Imported here so that `__complete` doesn't pay for them (J43).
     from zest.surfaces import args as argmod
     from zest.surfaces import reports
@@ -100,7 +116,16 @@ def _run(argv: list[str]) -> int:
 
 
 def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
-    """The commands that stop after loading: the task list, `--help` for named tasks, `--where` and `--log`."""
+    """Answer the commands that stop after loading: the task list, `--help` for named tasks, `--where` and `--log`.
+
+    Args:
+        zestfiles: The loaded Zestfiles.
+        args: The parsed command line.
+        console: Where output goes.
+
+    Returns:
+        The exit code.
+    """
     # Imported here for the same reason as in `_run`: only the commands that reach this point need them (J43).
     from zest.session import fastpath, graphing
     from zest.surfaces import reports
@@ -110,6 +135,7 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
 
         @functools.cache
         def evaluator() -> graphing.SourceEvaluator:
+            """Start the worker that evaluates sources, on the first call."""
             # A sweep over a source needs a worker, which the fast path keeps out. This is called only then (J45).
             from zest.session.running import Runner
             from zest.session.workspace import Workspace
@@ -118,6 +144,11 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
             return Runner(zestfiles, args, console, workspace, outcome)
 
         def build(evaluate: graphing.Evaluate) -> graphing.Built:
+            """Expand the requested tasks into a graph.
+
+            Args:
+                evaluate: Which sources to evaluate while expanding.
+            """
             return graphing.expand_graph(zestfiles, args, console, outcome, evaluate, evaluator)
 
         if args.flag("log"):

@@ -46,9 +46,11 @@ class ContentKind(StrEnum):
 
 
 class Content(NamedTuple):
-    """What a `Path` stands for as an input: a file's digest, a directory's listing digest and the digest of
-    each file in it, or nothing when it doesn't exist. `watch` is what the job checks after the run: the stat
-    of a file, or the listing of a directory with each file's stat."""
+    """What a `Path` stands for as an input.
+
+    That is a file's digest, a directory's listing digest and the digest of each file in it, or nothing when it
+    doesn't exist.
+    """
 
     kind: ContentKind
     digest: bytes
@@ -71,6 +73,10 @@ class Prepared(NamedTuple):
 def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
     """Refuse a run whose keyed value has no canonical encoding, because nothing would stand for it in the key.
 
+    Args:
+        spec: The run's task.
+        run: The run.
+
     Raises:
         NotEncodable: a value that counts towards the key can't be encoded.
     """
@@ -85,6 +91,12 @@ def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
 
 
 def _inside(path: str, directory: str) -> bool:
+    """Say whether a path is a directory or is inside it.
+
+    Args:
+        path: The path to test.
+        directory: The directory.
+    """
     return path == directory or path.startswith(directory + os.sep)
 
 
@@ -222,8 +234,11 @@ class Planner:
             return UpToDate(protocol.cached_envelope(run_id, entry, name))
 
         def restoring() -> ResultEnvelope | None:
-            """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
-            the `local=` copies it needs aren't there."""
+            """Put the entry's outputs in place.
+
+            Returns None when the entry can't be used: it was evicted meanwhile or the `local=` copies it needs
+            aren't there.
+            """
             stored = entries.read(self.layout, spec.id, key, with_data=True)
             if stored is None:
                 return None
@@ -288,8 +303,9 @@ class Planner:
         )
 
     def known_result(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | None:
-        """The result of a cached run that needs nothing but the sources in `results`, so that a fan-out over it
-        can be expanded before anything runs.
+        """Find the result of a cached run that needs nothing but the sources in `results`.
+
+        A fan-out over it can then be expanded before anything runs.
 
         Args:
             run_id: The run.
@@ -316,8 +332,10 @@ class Planner:
         return protocol.cached_envelope(run_id, entry, entries.entry_id(spec.id, key))
 
     def refuse_unusable(self) -> None:
-        """Convert and pickle the values of every run that is known, and refuse a cached run whose keyed value
-        can't be encoded, so that anything that can be refused is refused before the first run starts.
+        """Convert and pickle the values of every run that is known.
+
+        Refuses a cached run whose keyed value can't be encoded, so that anything that can be refused is refused
+        before the first run starts.
 
         Raises:
             UsageError: A value fixed by a link can't be pickled.
@@ -330,8 +348,9 @@ class Planner:
                 check_encodable(spec, self.graph.runs[run_id])
 
     def outputs(self, run_id: RunId) -> Outputs:
-        """Where a run writes: its output directories, its `@creates` paths and the values behind the hash of
-        each location.
+        """Find where a run writes.
+
+        That is its output directories, its `@creates` paths and the values behind the hash of each location.
 
         Args:
             run_id: The run.
@@ -364,8 +383,9 @@ class Planner:
         return Outputs(outs, creates, keyed)
 
     def _warn_clashes(self, spec: TaskSpec, keyed: tuple, read: dict) -> None:
-        """Warn once for each output location whose manifest was written for other values than this run's: two
-        sets of values share one location's hash (wiki Architecture §6).
+        """Warn once for each output location whose manifest was written for other values than this run's.
+
+        Two sets of values then share one location's hash (wiki Architecture §6).
 
         Args:
             spec: The run's task.
@@ -473,6 +493,12 @@ class Planner:
         return found
 
     def _hash(self, path: str, skip: tuple[str, ...]) -> Content:
+        """Compute what a path stands for, without the memo.
+
+        Args:
+            path: The file or directory.
+            skip: Locations to leave out of a directory's listing.
+        """
         try:
             info = os.stat(path)
         except OSError:
@@ -490,8 +516,9 @@ class Planner:
     # keys ------------------------------------------------------------------------------------------------
 
     def prepare(self, run_id: str, results: Mapping[str, ResultEnvelope]) -> Prepared:
-        """The component map and key of a run whose dependencies have finished, with the listings behind its
-        content components and what the job checks after the run.
+        """Compute the component map and key of a run whose dependencies have finished.
+
+        Also returns the listings behind its content components and what the job checks after the run.
 
         Args:
             run_id: The run.

@@ -1,5 +1,6 @@
-"""One invocation of a command that runs tasks or plans them: the lifecycle, one step at a time (wiki
-Architecture §1, *Lifecycle of an invocation*).
+"""One invocation of a command that runs tasks or plans them, one step at a time.
+
+See wiki Architecture §1, *Lifecycle of an invocation*.
 
 Each step is a method that returns what the next step needs: the project's workspace, the loaded Zestfiles, the
 checked graph and the exit code. The work of a step is done by the module that owns it: `loading`, `graphing`,
@@ -74,8 +75,10 @@ class Invocation:
             return None if built is None else planning.plan_rows(zestfiles, built.graph, built.evaluation)
 
     def start(self, workspace: Workspace) -> LocalExecutor:
-        """Create `.zest/` and start the first worker, so that its start-up overlaps loading the Zestfiles and expanding the graph (wiki
-        Architecture §1, *Lifecycle of an invocation*).
+        """Create `.zest/` and start the first worker.
+
+        The worker's start-up then overlaps loading the Zestfiles and expanding the graph (wiki Architecture §1,
+        *Lifecycle of an invocation*).
 
         Args:
             workspace: The project's workspace.
@@ -90,8 +93,7 @@ class Invocation:
         return loading.load(self.project, self.args)
 
     def build(self, zestfiles: Zestfiles, runner: Runner) -> Built:
-        """Expand the requested tasks into a graph, evaluating the sources that need no task and checking
-        the graph (lifecycle steps 5 to 7).
+        """Expand the requested tasks into a graph, evaluating the sources that need no task, and check it.
 
         Args:
             zestfiles: The loaded Zestfiles.

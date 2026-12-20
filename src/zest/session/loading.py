@@ -1,5 +1,6 @@
-"""Lifecycle steps 2 and 3: finding the Zestfiles and loading them (wiki Architecture §1, *Lifecycle of an
-invocation*).
+"""Finds the project and its Zestfiles and loads them.
+
+See wiki Architecture §1, *Lifecycle of an invocation*.
 
 `locate_project` returns the `Project` a command works in, and `load` returns the `Zestfiles` of that project: their
 task specs, and the callbacks that convert values and call `each` functions. Nothing here touches `.zest/`, so
@@ -208,8 +209,10 @@ def load(project: Project, args: CommandLine) -> Zestfiles:
 
 
 def _separate_names(linked: dict[str, TaskSpec], cwd: str) -> dict[str, TaskSpec]:
-    """Tell apart two sources that no name reaches and that would be shown alike, such as
-    `source('config.toml')` of two Zestfiles, by the path of the Zestfile that owns them.
+    """Tell apart two sources that no name reaches and that would be shown alike.
+
+    An example is `source('config.toml')` in two Zestfiles. The path of the Zestfile that owns each tells them
+    apart.
 
     Args:
         linked: The specs that links reach without a public name, by key.
@@ -237,7 +240,12 @@ def _separate_names(linked: dict[str, TaskSpec], cwd: str) -> dict[str, TaskSpec
 
 
 def _unknown_task(name: str, specs: dict[str, TaskSpec]) -> str:
-    """The error text for a task name that its Zestfile doesn't define, with a close match when there is one."""
+    """The error text for a task name that its Zestfile doesn't define, with a close match when there is one.
+
+    Args:
+        name: The name the user gave.
+        specs: The tasks the Zestfile defines, by name.
+    """
     text = f"unknown task `{name}`"
     close = difflib.get_close_matches(name, list(specs), n=1)
     if close:

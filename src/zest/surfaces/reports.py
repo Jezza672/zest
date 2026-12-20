@@ -1,6 +1,8 @@
-"""Formats the text the user reads: the task list, a task's `--help`, the `--plan` table, and what a failed run
-reports (its chain, the command that runs it again and the tasks that didn't run). The session passes facts and
-rows of strings; this module words them."""
+"""Formats the text the user reads: the task list, a task's `--help`, the `--plan` table and failure text.
+
+A failed run reports its chain, the command that runs it again and the tasks that didn't run. The session
+passes facts and rows of strings; this module words them.
+"""
 
 from collections.abc import Sequence
 
@@ -22,11 +24,16 @@ FLAG_HELP = """\
 
 
 def usage() -> str:
+    """The text of a bare `--help`: the usage line and the flags."""
     return f"{USAGE}\n\nFlags:\n{FLAG_HELP}\n"
 
 
 def _rows(rows: list[tuple[str, str, str, str]]) -> list[str]:
-    """Aligned parameter lines: `name = shown  doc  status`."""
+    """Align parameter rows into lines: `name = shown  doc  status`.
+
+    Args:
+        rows: One (name, shown value, description, where the value came from) tuple for each parameter.
+    """
     if not rows:
         return []
     widths = [max(len(row[i]) for row in rows) for i in range(4)]
@@ -44,9 +51,15 @@ def task_list(
     rows: list[tuple],
     parameters: list[tuple[str, str, str, str]] | None = None,
 ) -> str:
-    """The task list: `rows` are (name, one-line description) or (name, description, cached). A cached task
-    carries a mark, which a legend on the heading line explains. `parameters` are the shared parameters as
-    (name, type or choices, description, default), shown in a section of their own."""
+    """Word the task list.
+
+    A cached task carries a mark, which a legend on the heading line explains.
+
+    Args:
+        rows: One (name, one-line description) or (name, description, cached) tuple for each task.
+        parameters: The shared parameters as (name, type or choices, description, default), shown in a section of
+            their own.
+    """
     if not rows:
         text = "Tasks\n  (none)\n"
     else:
@@ -71,8 +84,16 @@ def task_help(
     passthrough: list[str] | None = None,
     needs: list[tuple[str, list[str]]] | None = None,
 ) -> str:
-    """Everything about one task: its description, each parameter with its type or choices, its
-    description and where its value comes from, where its outputs go, and the pass-through arguments."""
+    """Word `--help` for one task.
+
+    Args:
+        name: The task's name.
+        doc: The task's docstring; its first line follows the name.
+        parameters: One (name, shown value, description, where the value came from) tuple for each parameter.
+        outputs: The output directories.
+        passthrough: The names of parameters that collect the arguments after `--`.
+        needs: For each dependency, its name and the names of what it depends on.
+    """
     summary, _, rest = doc.partition("\n")
     head = f"{name} \u2014 {summary}" if summary else name
     parts = [head]
@@ -90,9 +111,12 @@ def task_help(
 
 
 def plan(rows: Sequence[tuple[str, str, str, str]]) -> str:
-    """The plan: `rows` are (task, number of runs or "?", outcome, reason).
+    """Word the `--plan` table.
 
     A task with several runs, or a fan-out that waits for a result, shows its count after its name.
+
+    Args:
+        rows: One (task, number of runs or "?", outcome, reason) tuple for each task.
     """
     labels = [f"{name} \u00d7 {count}" if count != "1" else name for name, count, _, _ in rows]
     width = max((len(label) for label in labels), default=0)

@@ -1,4 +1,7 @@
-"""Classifying command-line tokens by shape. Pure: no files, no Zestfiles."""
+"""Splits the command line into flags, `key=value` pairs and task names, using the shape of each token.
+
+Nothing here reads files or Zestfiles, so a name that isn't a task is still accepted at this stage.
+"""
 
 import re
 
@@ -33,22 +36,39 @@ _KEY_VALUE = re.compile(r"^[A-Za-z_][\w.\-]*=")
 
 
 class Args:
-    """A parsed command line."""
+    """A parsed command line.
+
+    Attributes:
+        flags: The flags given, by key (see `FLAGS`): True for a flag without a value, the text for one with.
+        tasks: The tasks named, as (path or None, task name).
+        values: The `key=value` pairs, in order, with the key possibly prefixed by a task or Zestfile name.
+        passthrough: The arguments after `--`, unchanged.
+    """
 
     __slots__ = ("flags", "passthrough", "tasks", "values")
 
     def __init__(self) -> None:
+        """Make an empty command line."""
         self.flags: dict[str, str | bool] = {}
         self.tasks: list[tuple[str | None, str]] = []  # (path or None, task name)
         self.values: list[tuple[str, str]] = []  # key=value, the key possibly prefixed
         self.passthrough: list[str] = []
 
     def flag(self, key: str) -> str | bool:
+        """The value of a flag, or False when it wasn't given.
+
+        Args:
+            key: The flag's key from `FLAGS`, such as `keep_going`.
+        """
         return self.flags.get(key, False)
 
 
 def classify(token: str) -> str:
-    """'flag', 'value' (`key=value`), 'path-task' (`path:task`) or 'task'."""
+    """Say what kind of command-line token this is: 'flag', 'value' (`key=value`), 'path-task' (`path:task`) or 'task'.
+
+    Args:
+        token: One element of the command line.
+    """
     if token.startswith("-") and len(token) > 1:
         return "flag"
     if _KEY_VALUE.match(token):
@@ -59,6 +79,17 @@ def classify(token: str) -> str:
 
 
 def parse(argv: list[str]) -> Args:
+    """Parse the command line.
+
+    Args:
+        argv: The command-line arguments after the program name. Everything after `--` is passed through.
+
+    Returns:
+        The flags, values, tasks and pass-through arguments.
+
+    Raises:
+        UsageError: A flag is unknown, is given a value it doesn't take, or lacks the value it needs.
+    """
     args = Args()
     i = 0
     while i < len(argv):
