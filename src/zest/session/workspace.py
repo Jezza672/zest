@@ -1,5 +1,6 @@
-"""The project's `.zest/` as one invocation uses it: the file index, the invocation's records and the local
-executor, with the cleanup of all three (wiki Architecture §1, *Lifecycle of an invocation*, steps 2 and 9).
+"""The project's `.zest/` as one invocation uses it: the file index, the invocation's records and the local executor.
+
+Closing the workspace cleans up all three (wiki Architecture §1, *Lifecycle of an invocation*).
 
 Reading the cache needs only the layout and the file index. The executor is made on first use: making it
 creates `.zest/`, registers the invocation as live and starts the first worker. Whatever was made is cleaned up,
@@ -49,7 +50,13 @@ class Workspace:
     def __exit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        """Clean up, telling the executor to stop busy workers when the block ends with an exception."""
+        """Clean up, telling the executor to stop busy workers when the block ends with an exception.
+
+        Args:
+            exc_type: The exception's type, or None when the block ended normally.
+            exc: The exception, or None.
+            traceback: Its traceback, or None.
+        """
         self._stack.__exit__(exc_type, exc, traceback)
 
     @property
@@ -59,8 +66,13 @@ class Workspace:
 
     @cached_property
     def executor(self) -> LocalExecutor:
-        """The local executor. The first use creates `.zest/`, registers this invocation as live and starts the
-        first worker, so that its start-up overlaps whatever the invocation does next.
+        """Start the local executor on first use.
+
+        The first use creates `.zest/`, registers this invocation as live and starts the first worker, so that
+        its start-up overlaps whatever the invocation does next. The executor is closed when the workspace exits.
+
+        Returns:
+            The executor.
 
         Raises:
             StateError: `.zest/` can't be created, or its filesystem fails the probe.
@@ -75,6 +87,12 @@ class Workspace:
         self._stack.callback(procs.stop_orphans)
 
         def close_executor(exc_type: type[BaseException] | None, *_: object) -> None:
+            """Close the executor, stopping busy workers when the block ended with an exception.
+
+            Args:
+                exc_type: The exception's type, or None when the block ended normally.
+                *_: The rest of the exit arguments, which aren't used.
+            """
             # A worker still busy when the block ends with an exception means we're leaving early, for example
             # after Ctrl-C.
             executor.close(stop=exc_type is not None)

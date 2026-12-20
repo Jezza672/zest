@@ -40,7 +40,7 @@ class Outputs(NamedTuple):
 
 
 def run_id(spec: TaskSpec, resolved: values.Resolved) -> str:
-    """The id of a run: its task and each of its parameter values, framed with the parameter's name.
+    """Compute the id of a run: its task and each of its parameter values, framed with the parameter's name.
 
     The pass-through arguments aren't part of it. A `bind` alias with the same values as its original is the
     same run.
@@ -75,7 +75,7 @@ class Pickles:
         self._pickled: dict[tuple[type, bytes], bytes | None] = {}
 
     def pickled(self, value: object, encoded: Encoded) -> bytes | None:
-        """The pickled form of a converted value.
+        """Pickle a converted value.
 
         Args:
             value: The converted value.
@@ -96,7 +96,7 @@ class Pickles:
         return payload
 
     def again_entry(self, name: str, text: str | None, fixed: Mapping[str, object] | None, task: str) -> tuple:
-        """The entry of a value the worker converts again.
+        """Make the entry of a value the worker converts again.
 
         Args:
             name: The parameter's name.
@@ -122,7 +122,7 @@ class Pickles:
         return (name, None, (text, self.cwd, pickled))
 
     def payload(self, resolved: values.Resolved) -> tuple[tuple[tuple, ...], tuple[bytes, ...]]:
-        """The converted values of a resolved run and its pass-through arguments.
+        """Convert the values of a resolved run and its pass-through arguments.
 
         A value that can't be pickled goes as the text it came from, to be converted again where the task runs.
 
@@ -177,7 +177,7 @@ class WorkItems:
         self._values: dict[RunId, tuple[tuple, tuple]] = {}
 
     def values(self, run_id: RunId) -> tuple[tuple, tuple]:
-        """The converted values and pass-through arguments of a run, as a work item carries them.
+        """Convert the values and pass-through arguments of a run, as a work item carries them.
 
         Args:
             run_id: The run.
@@ -217,7 +217,7 @@ class WorkItems:
         return self._values[run_id]
 
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], outputs: Outputs) -> WorkItem:
-        """The work item for a run whose dependencies have finished.
+        """Build the work item for a run whose dependencies have finished.
 
         The item carries no cache fields. The planner adds them for a run that has an entry.
 

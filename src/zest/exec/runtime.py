@@ -33,6 +33,11 @@ class Runtime:
     """Runs work items one at a time, keeping the Zestfiles it has loaded by their source digest."""
 
     def __init__(self, root: str) -> None:
+        """Prepare a runtime for the project at `root`.
+
+        Args:
+            root: The project root.
+        """
         self.root = root
         self.layout = state_layout.Layout(root)
         self.index = FileIndex(self.layout)
@@ -46,6 +51,19 @@ class Runtime:
             pass
 
     def _locate(self, item: WorkItem) -> tuple[loader.LoadedZestfile, TaskDecl]:
+        """Find the Zestfile and declaration of the task a work item runs.
+
+        A Zestfile that hasn't been loaded yet is loaded from its stored source.
+
+        Args:
+            item: The work item.
+
+        Returns:
+            The loaded Zestfile and the task's declaration.
+
+        Raises:
+            LookupError: The item wasn't sent with the task's Zestfile, or the Zestfile has no such task.
+        """
         locator = item.task.locator
         loaded = None
         for snap in item.task.snapshots:
@@ -64,9 +82,31 @@ class Runtime:
         return loaded, decl
 
     def _task_decl(self, item: WorkItem) -> TaskDecl:
+        """Find the declaration of the task a work item runs.
+
+        Args:
+            item: The work item.
+
+        Returns:
+            The declaration.
+
+        Raises:
+            LookupError: The task can't be found (see `_locate`).
+        """
         return self._locate(item)[1]
 
     def _task(self, item: WorkItem) -> Callable[..., object]:
+        """Find the function of the task a work item runs.
+
+        Args:
+            item: The work item.
+
+        Returns:
+            The task's function.
+
+        Raises:
+            LookupError: The task can't be found (see `_locate`).
+        """
         return self._task_decl(item).fn
 
     def _call(self, item: WorkItem, scratch: dict[str, str]) -> object:
@@ -76,6 +116,16 @@ class Runtime:
         ("many", fields, ((point, result), ...)) for a fan-out, whose mapping is made here so that its
         keys are the named tuples of `frontend.points`. A result is None when the dependency returned
         nothing that was kept, and is otherwise pickled.
+
+        Args:
+            item: The work item.
+            scratch: The `Scratch` directory of each `Scratch` parameter, by parameter name.
+
+        Returns:
+            What the task returned.
+
+        Raises:
+            Exception: Whatever the task raises.
         """
         loaded, decl = self._locate(item)
         given = {}
@@ -103,17 +153,29 @@ class Runtime:
         return types.call_task(decl.fn, given, tuple(pickle.loads(a) for a in item.args))
 
     def _locations(self, item: WorkItem) -> tuple[list[str], list[str]]:
-        """The output directories and the `@creates` paths of an item, each once."""
+        """Find the output locations of a work item.
+
+        Args:
+            item: The work item.
+
+        Returns:
+            The paths of its output directories and of its `@creates` paths, each path once.
+        """
         outs = list(dict.fromkeys(path for _, path in item.outs))
         creates = list(dict.fromkeys(path for _, path in item.creates))
         return outs, creates
 
     def _begin(self, item: WorkItem) -> dict[str, _Before]:
-        """Replace the manifests of the item's output locations with "being written", and empty each
-        output directory. What the old manifest doesn't account for goes to `.zest/rescued/`, with a warning.
+        """Replace the manifests of the item's output locations with "being written", and empty each output directory.
 
-        Returns what each `@creates` location held before the task, by path, and its manifest, to tell what the
-        task wrote.
+        What the old manifest doesn't account for goes to `.zest/rescued/`, with a warning.
+
+        Args:
+            item: The work item.
+
+        Returns:
+            What each `@creates` location held before the task, by path, with its manifest. `_end` uses it to tell what
+            the task wrote.
         """
         outs, creates = self._locations(item)
         values = dict(item.keyed)
@@ -128,7 +190,14 @@ class Runtime:
         return before
 
     def _missing_creates(self, item: WorkItem) -> ErrorInfo | None:
-        """The error for the first `@creates` path that doesn't exist after the task, or None."""
+        """Find the first `@creates` path that doesn't exist after the task.
+
+        Args:
+            item: The work item.
+
+        Returns:
+            The error for that path; None when every `@creates` path exists.
+        """
         for template, path in item.creates:
             if not os.path.lexists(path):
                 return ErrorInfo(
@@ -143,12 +212,22 @@ class Runtime:
     def _end(
         self, item: WorkItem, before: dict[str, _Before], failed: bool, entry: str | None, outputs: _Outputs | None
     ) -> None:
-        """Replace the manifests of the item's output locations with ones that list what is there and
-        name `entry`, the entry the run stored, if any.
+        """Replace the manifests of the item's output locations with ones that list what is there.
+
+        The manifests name `entry`, the entry the run stored, if any.
 
         When the task failed, a `@creates` location lists only what is new or different since the run started, and what
         the old manifest accounts for, because the task may not have written anything there and the other files
-        that were there aren't Zest's."""
+        that were there aren't Zest's.
+
+        Args:
+            item: The work item.
+            before: What `_begin` returned.
+            failed: Whether the run failed.
+            entry: The name of the entry the run stored; None when it stored none.
+            outputs: What the run wrote, whose digests save hashing the files again; None when the run didn't get as far
+                as hashing its outputs.
+        """
         outs, creates = self._locations(item)
         values = dict(item.keyed)
         known = {
@@ -181,7 +260,14 @@ class Runtime:
             )
 
     def _scratch(self, item: WorkItem) -> dict[str, str]:
-        """A fresh, empty directory for each `Scratch` parameter, in `scratch-dir` or the temp directory."""
+        """Make a fresh, empty directory for each `Scratch` parameter, in `scratch-dir` or the temp directory.
+
+        Args:
+            item: The work item.
+
+        Returns:
+            The directory of each `Scratch` parameter, by parameter name.
+        """
         found: dict[str, str] = {}
         parent = item.scratch_dir
         if parent is not None:
@@ -191,10 +277,18 @@ class Runtime:
         return found
 
     def _hash_outputs(self, item: WorkItem, decl: TaskDecl | None) -> _Outputs:
-        """The digest of everything the run wrote, and what an entry needs to hold it.
+        """Hash everything the run wrote, and collect what an entry needs to hold it.
 
         Each output file is hashed through the file index, and a task with a fingerprint function has it called
-        once for each file, which records the fingerprint digest next to the raw one.
+        once for each file, which records the fingerprint digest next to the raw one. A warning is emitted for `local=`
+        patterns that match no file.
+
+        Args:
+            item: The work item.
+            decl: The task's declaration, which holds its fingerprint function.
+
+        Returns:
+            The digest of the outputs, the files of each location and the file-index records made.
         """
         outs, creates = self._locations(item)
         fingerprint = getattr(decl, "fingerprint", None) if item.fingerprint else None
@@ -245,9 +339,18 @@ class Runtime:
         return _Outputs(keys.combine(h), tuple(locations), self.index.export(paths))
 
     def _changed(self, item: WorkItem) -> list[str]:
-        """What the run read that changed while it ran (J23): input files whose stat differs from when they were
-        hashed, directories that list other files, and the output locations of its direct dependencies whose
-        manifest or files changed. What the run writes itself is left out."""
+        """Find what the run read that changed while it ran (J23).
+
+        That is input files whose stat differs from when they were hashed, directories that list other files, and the
+        output locations of its direct dependencies whose manifest or files changed. What the run writes itself is left
+        out.
+
+        Args:
+            item: The work item, which holds what to watch.
+
+        Returns:
+            The paths that changed.
+        """
         skip = set(item.skip)
         found: list[str] = []
         for path, then in item.watch_files:
@@ -273,6 +376,16 @@ class Runtime:
         return found
 
     def run(self, item: WorkItem) -> ResultEnvelope:
+        """Run one work item and return what it reported.
+
+        Whatever the task does, including failing, is in the returned envelope.
+
+        Args:
+            item: The work item to run.
+
+        Returns:
+            The result envelope of the run.
+        """
         started = time.time()
         t0 = time.perf_counter()
         saved_env = dict(os.environ)
@@ -383,6 +496,25 @@ class Runtime:
         started: float,
         duration: float,
     ) -> entries.Stored:
+        """Store the run's entry in the cache.
+
+        Args:
+            item: The work item.
+            digest: The run's result digest.
+            value: The pickled return value.
+            found: The paths in the return value.
+            outputs: What the run wrote.
+            log: The id of the stored log; None when there is none.
+            started: When the run started, as seconds since the epoch.
+            duration: How long the run took, in seconds.
+
+        Returns:
+            Whether this call published the entry, and the entry's size.
+
+        Raises:
+            SourceChanged: An output file changed after it was hashed.
+            OSError: The entry can't be written.
+        """
         new = entries.NewEntry(
             item.task.full_path,
             ir.task_id(item.task.full_path),
@@ -403,7 +535,16 @@ class Runtime:
     def _record(
         self, item: WorkItem, ok: bool, started: float, duration: float, log: str | None, entry: str | None
     ) -> None:
-        """The run record that history keeps for the run's parameter assignment."""
+        """Write the run record that history keeps for the run's parameter assignment.
+
+        Args:
+            item: The work item.
+            ok: Whether the run succeeded.
+            started: When the run started, as seconds since the epoch.
+            duration: How long the run took, in seconds.
+            log: The id of the stored log; None when there is none.
+            entry: The name of the stored entry; None when none was stored.
+        """
         try:
             history.write(
                 self.layout,
@@ -428,8 +569,11 @@ class Runtime:
 
 
 class _Outputs(NamedTuple):
-    """What a run wrote: the digest of its output files, where to read them for an entry, and the file-index
-    records made while hashing them."""
+    """What a run wrote.
+
+    It holds the digest of its output files, where to read them for an entry, and the file-index records made while
+    hashing them.
+    """
 
     digest: bytes
     locations: tuple[entries.OutLocation, ...]
@@ -437,6 +581,17 @@ class _Outputs(NamedTuple):
 
 
 def _fingerprint_bytes(value: object) -> bytes:
+    """Turn the value a fingerprint function returned into bytes.
+
+    Args:
+        value: What the fingerprint function returned.
+
+    Returns:
+        The value itself when it is bytes, or its UTF-8 encoding when it is a string.
+
+    Raises:
+        TypeError: The value is neither bytes nor a string.
+    """
     if isinstance(value, bytes):
         return value
     if isinstance(value, str):
@@ -445,8 +600,19 @@ def _fingerprint_bytes(value: object) -> bytes:
 
 
 def _value_digest(result: object, base: str, pickled: bytes | None, item: WorkItem) -> bytes:
-    """The digest of a return value by the canonical walk (J21). A value nested too deeply for the walk is
-    known by the digest of its pickle, with a warning."""
+    """Compute the digest of a return value by the canonical walk (J21).
+
+    A value nested too deeply for the walk is known by the digest of its pickle, with a warning.
+
+    Args:
+        result: The task's return value.
+        base: The directory the task ran in, which relative paths in the value are taken from.
+        pickled: The pickled value, used when the walk is too deep; None when there is none.
+        item: The work item, which names the task in the warning.
+
+    Returns:
+        The digest.
+    """
     try:
         return walk.walk(result, base).digest
     except RecursionError:
@@ -458,14 +624,31 @@ def _value_digest(result: object, base: str, pickled: bytes | None, item: WorkIt
 
 
 def _inside(path: str, paths: Collection[str]) -> bool:
-    """Whether `path` is one of `paths` or below one."""
+    """Say whether a path is one of some paths or below one.
+
+    Args:
+        path: The path to test.
+        paths: The paths to compare it with.
+
+    Returns:
+        True when `path` equals one of `paths` or is below one.
+    """
     return any(path == p or path.startswith(p + os.sep) for p in paths)
 
 
 def _unmatched_local(
     patterns: Sequence[str], locations: Sequence[entries.OutLocation], outs: Sequence[str]
 ) -> list[str]:
-    """The `local=` patterns that match no file in the `Out` directories `outs` among `locations`."""
+    """Find the `local=` patterns that match no file in the `Out` directories.
+
+    Args:
+        patterns: The `@cached(local=...)` patterns of the run.
+        locations: The files that each output location holds after the run.
+        outs: The paths of the `Out` directories among `locations`.
+
+    Returns:
+        The patterns that match none of the files in those directories.
+    """
     if not patterns:
         return []
     rels = [
@@ -475,6 +658,15 @@ def _unmatched_local(
 
 
 def _unmatched_local_warning(task: str, patterns: list[str]) -> str:
+    """Word the warning for `local=` patterns that match no file.
+
+    Args:
+        task: The task's name.
+        patterns: The patterns that match nothing.
+
+    Returns:
+        The warning, which starts with the task's name followed by `UNMATCHED_LOCAL`.
+    """
     shown = ", ".join(f"`{p}`" for p in patterns)
     return (
         f"`{task}{UNMATCHED_LOCAL}{'s' if len(patterns) > 1 else ''} {shown} that match"
@@ -484,6 +676,15 @@ def _unmatched_local_warning(task: str, patterns: list[str]) -> str:
 
 
 def _changed_warning(task: str, changed: list[str]) -> str:
+    """Word the warning for inputs that changed while the run read them.
+
+    Args:
+        task: The task's name.
+        changed: The paths that changed.
+
+    Returns:
+        The warning. It names up to three paths and says how many more there were.
+    """
     shown = ", ".join(f"`{p}`" for p in changed[:3])
     if len(changed) > 3:
         shown += f" and {len(changed) - 3} more"
@@ -494,6 +695,15 @@ def _changed_warning(task: str, changed: list[str]) -> str:
 
 
 def _wrote_warning(task: str, path: str) -> str:
+    """Word the warning for an output that changed while the run's entry was being stored.
+
+    Args:
+        task: The task's name.
+        path: The path that changed.
+
+    Returns:
+        The warning.
+    """
     return (
         f"`{task}` wrote `{path}`, which changed while it ran, so its result isn't stored. "
         "Run it again once nothing else is writing its outputs"
@@ -501,7 +711,15 @@ def _wrote_warning(task: str, path: str) -> str:
 
 
 def _late(item: WorkItem, text: str) -> str:
-    """Add a warning to the run's live log after capture has ended, and return it."""
+    """Add a warning to the run's live log after capture has ended.
+
+    Args:
+        item: The work item, which names the log.
+        text: The warning.
+
+    Returns:
+        `text`, so a caller can add it to the envelope.
+    """
     writer = logs.LogWriter(item.log)
     try:
         writer.write(logs.LogKind.WARNING, text.encode())
@@ -511,7 +729,15 @@ def _late(item: WorkItem, text: str) -> str:
 
 
 def _store_log(layout: state_layout.Layout, item: WorkItem) -> str | None:
-    """Keep the finished log of the run, once, under an id that the entry and the history record share."""
+    """Keep the finished log of the run, once, under an id that the entry and the history record share.
+
+    Args:
+        layout: The project's `.zest/`.
+        item: The work item, which names the live log, the invocation and the run.
+
+    Returns:
+        The id the log is stored under; None when the log couldn't be stored.
+    """
     log_id = f"{item.invocation}-{item.run}"
     try:
         return log_id if logs.store(layout, item.log, log_id) else None
@@ -520,12 +746,33 @@ def _store_log(layout: state_layout.Layout, item: WorkItem) -> str | None:
 
 
 def dump_result(result: object, base: str, found: list[str] | None = None) -> bytes:
-    """The pickled form of a task's or source's return value. A relative `Path` in it is made absolute and
-    normalised against `base`, the directory the code ran in, so that it names the same file wherever it is
-    read. A `PurePath` is left as it is. Each `Path` in the value is appended to `found`, as an absolute path."""
+    """Pickle a task's or source's return value.
+
+    A relative `Path` in it is made absolute and normalised against `base`, the directory the code ran in, so
+    that it names the same file wherever it is read. A `PurePath` is left as it is.
+
+    Args:
+        result: The return value.
+        base: The directory the code ran in.
+        found: A list that each `Path` in the value is appended to, as an absolute path.
+
+    Returns:
+        The pickled value.
+
+    Raises:
+        Exception: The value can't be pickled. This is whatever `pickle` raises for it.
+    """
 
     class Pickler(pickle.Pickler):
         def reducer_override(self, obj: Any) -> Any:  # noqa: ANN401 -- the signature of `pickle.Pickler`
+            """Pickle a relative `Path` as an absolute one, and note every `Path`.
+
+            Args:
+                obj: The object being pickled.
+
+            Returns:
+                A reduction for a relative `Path`; `NotImplemented` for everything else, which `pickle` handles.
+            """
             if isinstance(obj, Path):
                 absolute = os.path.normpath(os.path.join(base, obj))
                 if found is not None:
@@ -540,14 +787,38 @@ def dump_result(result: object, base: str, found: list[str] | None = None) -> by
 
 
 def _unpickle(data: bytes | None) -> object:
+    """Unpickle a result that a dependency passed on.
+
+    Args:
+        data: The pickled value, or None when the dependency kept none.
+
+    Returns:
+        The value, or None when `data` is None.
+    """
     return None if data is None else pickle.loads(data)
 
 
 def _traceback(error: BaseException) -> str:
     # Zest's own frames (the runtime calling the task, or a task called as a function) aren't the task's
+    """Format an exception's traceback without Zest's own frames.
+
+    The frames of the runtime that called the task, and of a task called as a function, aren't the task's own, so they
+    are left out, in the chained exceptions too.
+
+    Args:
+        error: The exception the task raised.
+
+    Returns:
+        The formatted traceback, without a trailing newline.
+    """
     package = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 
     def trim(exception: traceback.TracebackException) -> None:
+        """Remove Zest's frames from an exception and the exceptions chained to it.
+
+        Args:
+            exception: The exception to trim in place.
+        """
         kept = [f for f in exception.stack if not os.path.abspath(f.filename).startswith(package)]
         if kept:
             exception.stack = traceback.StackSummary.from_list(kept)
@@ -561,6 +832,12 @@ def _traceback(error: BaseException) -> str:
 
 
 def _restore(env: dict, cwd: str) -> None:
+    """Put the environment and the working directory back as they were before the task.
+
+    Args:
+        env: The environment variables from before the task.
+        cwd: The working directory from before the task. A directory that can't be entered is ignored.
+    """
     if dict(os.environ) != env:
         os.environ.clear()
         os.environ.update(env)

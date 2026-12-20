@@ -11,13 +11,25 @@ __all__ = ["PlatformError", "adapter", "unsupported"]
 
 
 class PlatformError(RuntimeError):
-    """The platform, or an operation on it, isn't supported."""
+    """Raised when the platform, or an operation on it, isn't supported.
+
+    Attributes:
+        exit_code: What `zest` exits with when the error reaches the top.
+    """
 
     exit_code = 2
 
 
 def unsupported(platform: str, operation: str) -> PlatformError:
-    """The error for `operation` on `platform`, which has no implementation of it."""
+    """Make the error for an operation that a platform has no implementation of.
+
+    Args:
+        platform: The platform's name, as shown to the user.
+        operation: What the operation does, as a phrase such as "cloning a file".
+
+    Returns:
+        The error, saying the operation isn't supported on the platform.
+    """
     return PlatformError(f"{operation} isn't supported on {platform}")
 
 

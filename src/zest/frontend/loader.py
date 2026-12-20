@@ -14,9 +14,12 @@ from zest.frontend.importhook import ZestfileSource
 
 
 class LoadedZestfile:
-    """One executed Zestfile: its module, its digest, the tasks it owns in definition order and its shared
-    parameters by name. `bound` holds every task or source it owns that is bound to a name at its top level,
-    names that start with `_` included."""
+    """One executed Zestfile and what it declares.
+
+    It holds the module, the digest of its source, the tasks it owns in definition order and its shared parameters by
+    name. `bound` holds every task or source it owns that is bound to a name at its top level, names that start with
+    `_` included.
+    """
 
     __slots__ = ("bound", "digest", "directory", "module", "module_name", "parameters", "path", "source", "tasks")
 
@@ -30,6 +33,17 @@ class LoadedZestfile:
         parameters: dict[str, ParameterDecl] | None = None,
         bound_names: dict[str, TaskDecl] | None = None,
     ) -> None:
+        """Gather one Zestfile's module and what it declares.
+
+        Args:
+            path: The Zestfile's path.
+            module: The executed module.
+            digest: The digest of the Zestfile's source.
+            source: The Zestfile's bytes.
+            tasks: The tasks the Zestfile owns, by name, in definition order.
+            parameters: The shared parameters, by name.
+            bound_names: Every task or source it owns that is bound to a name, by that name.
+        """
         self.bound: dict[str, TaskDecl] = bound_names or {}
         self.path = path
         self.directory = os.path.dirname(path)
@@ -42,7 +56,14 @@ class LoadedZestfile:
 
 
 def collect(module: ModuleType) -> dict[str, TaskDecl]:
-    """The tasks of a module: public names bound to task objects it owns."""
+    """Find the tasks of a module.
+
+    Args:
+        module: A Zestfile's executed module.
+
+    Returns:
+        The public names bound to task objects the module owns, in definition order.
+    """
     tasks = {}
     for name, value in list(vars(module).items()):
         if name.startswith("_"):
@@ -53,8 +74,16 @@ def collect(module: ModuleType) -> dict[str, TaskDecl]:
 
 
 def bound(module: ModuleType) -> dict[str, TaskDecl]:
-    """The tasks and sources a module's Zestfile owns that are bound to a name at its top level, with names
-    that start with `_` included."""
+    """Find the tasks and sources a module's Zestfile owns that are bound to a name at its top level.
+
+    Names that start with `_` are included.
+
+    Args:
+        module: A Zestfile's executed module.
+
+    Returns:
+        The declarations by name.
+    """
     found: dict[str, TaskDecl] = {}
     for name, value in list(vars(module).items()):
         if isinstance(value, TaskDecl) and value.owner == module.__name__ and not name.startswith("__"):
@@ -63,11 +92,19 @@ def bound(module: ModuleType) -> dict[str, TaskDecl]:
 
 
 def output_locations(module: ModuleType | None) -> tuple[str, ...]:
-    """The directories `**` in a static source doesn't enter, as `globbing.output_locations` gives them, for
-    the source of the Zestfile `module`: the output directory next to it and the directory of each `Out`
-    template of the tasks it owns. They come from the Zestfile's declarations alone, so they are the same
-    wherever the source is evaluated. A source that no Zestfile owns (`module` is None) has none beyond the
-    directories that are skipped by name."""
+    """Find the directories that `**` in a static source doesn't enter, for the source of a Zestfile.
+
+    These are the output directory next to the Zestfile and the directory of each `Out` template of the tasks it
+    owns, as `globbing.output_locations` gives them. They come from the Zestfile's declarations alone, so they are
+    the same wherever the source is evaluated.
+
+    Args:
+        module: The Zestfile's module; None for a source that no Zestfile owns, which has no directories beyond
+            the ones that are skipped by name.
+
+    Returns:
+        The directories, as absolute paths.
+    """
     if module is None:
         return ()
     templates = set()
@@ -82,8 +119,15 @@ def output_locations(module: ModuleType | None) -> tuple[str, ...]:
 
 
 def owner_locations(owner: str | None) -> tuple[str, ...]:
-    """`output_locations` for the Zestfile module named `owner`, which is None for a source no Zestfile owns.
-    Used by the invoker and by workers, so both skip the same directories.
+    """Find the directories that `**` in a static source doesn't enter, given the module that owns the source.
+
+    The invoker and the workers both use it, so they skip the same directories (see `output_locations`).
+
+    Args:
+        owner: The name of the Zestfile module that owns the source; None for a source no Zestfile owns.
+
+    Returns:
+        The directories, as absolute paths.
 
     Raises:
         RuntimeError: `owner` names a module that isn't loaded.
@@ -97,14 +141,22 @@ def owner_locations(owner: str | None) -> tuple[str, ...]:
 
 
 def find(loaded: LoadedZestfile, name: str) -> TaskDecl | None:
-    """The task or source a locator's name stands for in a loaded Zestfile, or None.
+    """Find the task or source that a locator's name stands for in a loaded Zestfile.
 
-    A name starts with the root: a name the Zestfile binds at its top level (`synth`), or `module:name` for an
-    object an imported module binds at its top level. Components follow, each after a `.`, that go along
-    links to a task or source that has no name: `needs[N]` for the N-th decorator `needs` of a task, the name
-    of a parameter whose default is `needs(...)` or `each(...)`, then the label of a `choose` branch or the
-    name of a parameter that the link sweeps with `each`. So `regress.runs.seed` is what `seed=each(...)`
-    gives the link `runs=needs(...)` of `regress`.
+    A name starts with the root. That is a name the Zestfile binds at its top level (`synth`), or `module:name` for
+    an object an imported module binds at its top level.
+
+    Components follow, each after a `.`, that go along links to a task or source that has no name. They are
+    `needs[N]` for the N-th decorator `needs` of a task, or the name of a parameter whose default is `needs(...)` or
+    `each(...)`. Then comes the label of a `choose` branch, or the name of a parameter that the link sweeps with
+    `each`. So `regress.runs.seed` is what `seed=each(...)` gives the link `runs=needs(...)` of `regress`.
+
+    Args:
+        loaded: The Zestfile the locator belongs to.
+        name: The locator's name.
+
+    Returns:
+        The declaration; None when nothing the name describes exists.
     """
     if ":" in name:
         module_name, _, rest = name.partition(":")
@@ -129,7 +181,15 @@ def find(loaded: LoadedZestfile, name: str) -> TaskDecl | None:
 
 
 def _follow(found: object, part: str) -> object:
-    """The object a link `part` leads to from a task or from a `needs(...)`."""
+    """Follow one component of a locator's name from a task or from a `needs(...)`.
+
+    Args:
+        found: The task or `needs` link reached so far.
+        part: The next component of the name.
+
+    Returns:
+        The object the component leads to; None when there is none.
+    """
     if isinstance(found, TaskDecl):
         index = re.fullmatch(r"needs\[(\d+)\]", part)
         if index is not None:
@@ -149,7 +209,14 @@ def _follow(found: object, part: str) -> object:
 
 
 def collect_parameters(module: ModuleType) -> dict[str, ParameterDecl]:
-    """The `@parameter` definitions a module owns, by the name of their function."""
+    """Find the `@parameter` definitions of a module.
+
+    Args:
+        module: A Zestfile's executed module.
+
+    Returns:
+        The definitions the module owns, by the name of their function.
+    """
     found = {}
     for value in list(vars(module).values()):
         if isinstance(value, ParameterDecl) and value.owner == module.__name__ and value.name not in found:
@@ -158,7 +225,18 @@ def collect_parameters(module: ModuleType) -> dict[str, ParameterDecl]:
 
 
 def load(root: str, zestfile: str) -> LoadedZestfile:
-    """Execute the Zestfile at `zestfile` for the project at `root`."""
+    """Execute the Zestfile at a path for a project.
+
+    Args:
+        root: The project root.
+        zestfile: The Zestfile's path.
+
+    Returns:
+        The loaded Zestfile.
+
+    Raises:
+        UsageError: The Zestfile can't be loaded.
+    """
     importhook.install(root)
     zestfile = os.path.abspath(zestfile)
     found = importhook.register(zestfile)
@@ -166,7 +244,20 @@ def load(root: str, zestfile: str) -> LoadedZestfile:
 
 
 def load_snapshot(root: str, zestfile: str, digest: str, source: bytes) -> LoadedZestfile:
-    """Execute the recorded source of a Zestfile instead of what is on disk now (J5)."""
+    """Execute the recorded source of a Zestfile instead of what is on disk now (J5).
+
+    Args:
+        root: The project root.
+        zestfile: The Zestfile's path.
+        digest: The digest the recorded source must have.
+        source: The recorded source.
+
+    Returns:
+        The loaded Zestfile.
+
+    Raises:
+        UsageError: The source doesn't match the digest, or the Zestfile can't be loaded.
+    """
     importhook.install(root)
     found = importhook.register(os.path.abspath(zestfile), source)
     if found.digest != digest:
@@ -175,6 +266,19 @@ def load_snapshot(root: str, zestfile: str, digest: str, source: bytes) -> Loade
 
 
 def _execute(root: str, zestfile: str, found: ZestfileSource) -> LoadedZestfile:
+    """Import a registered Zestfile and collect what it declares.
+
+    Args:
+        root: The project root.
+        zestfile: The Zestfile's absolute path.
+        found: The source registered for the Zestfile.
+
+    Returns:
+        The loaded Zestfile.
+
+    Raises:
+        UsageError: Importing the Zestfile raised an exception.
+    """
     try:
         module = importhook.import_zestfile(zestfile)
     except UsageError:
@@ -188,6 +292,15 @@ def _execute(root: str, zestfile: str, found: ZestfileSource) -> LoadedZestfile:
 
 def _load_failure(zestfile: str, error: Exception) -> str:
     # traceback takes about 16 ms to import, and only a Zestfile that fails to load needs it.
+    """Word the error for a Zestfile that raised an exception when it was imported.
+
+    Args:
+        zestfile: The Zestfile's path.
+        error: The exception.
+
+    Returns:
+        The message, with the traceback from the Zestfile's own frames.
+    """
     import traceback
 
     tb = error.__traceback__

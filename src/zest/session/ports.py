@@ -27,15 +27,17 @@ _STOPS_AT_LOADING = ("help", "list", "version", "where", "plan", "log")
 
 
 class CommandLine(Protocol):
-    """The parsed command line an invocation reads: the tasks and `key=value` pairs it names, what follows
-    `--`, and its flags."""
+    """The parsed command line an invocation reads.
+
+    It has the tasks and `key=value` pairs it names, what follows `--`, and its flags.
+    """
 
     tasks: list[tuple[str | None, str]]
     values: list[tuple[str, str]]
     passthrough: list[str]
 
     def flag(self, key: str) -> str | bool:
-        """The value of a flag.
+        """Look up the value of a flag.
 
         Args:
             key: The flag's key in the flag table.
@@ -82,33 +84,61 @@ class Terminal(Protocol):
     """What an invocation tells the user: warnings, run output, restored runs, failures and plain text."""
 
     def warning(self, text: str) -> None:
-        """Show a warning."""
+        """Show a warning.
+
+        Args:
+            text: The warning.
+        """
         ...
 
     def record(self, record: LogRecord) -> None:
-        """Show one log record of a task."""
+        """Show one log record of a task.
+
+        Args:
+            record: The record.
+        """
         ...
 
     def run_failed(self, failure: FailedRun) -> None:
-        """Show a failed run, the requested tasks that couldn't run because of it, and the command that runs it
-        again."""
+        """Show a failed run.
+
+        The report has the requested tasks that couldn't run because of it, and the command that runs it again.
+
+        Args:
+            failure: The failed run and what it blocked.
+        """
         ...
 
     def run_restored(self, task: str, own: Sequence[tuple[str, Encoded]], started: float, saved: float) -> None:
-        """Show a run that was restored or was already up to date, with when it ran and the time it saved."""
+        """Show a run that was restored or was already up to date, with when it ran and the time it saved.
+
+        Args:
+            task: The task's name.
+            own: The values the run receives.
+            started: When the original run started, as seconds since the epoch.
+            saved: The seconds the restore saved.
+        """
         ...
 
     def not_run(self, chain: str) -> None:
-        """Show a requested task that couldn't run because something it needs failed."""
+        """Show a requested task that couldn't run because something it needs failed.
+
+        Args:
+            chain: The task, the tasks below it and the failed run, worded as a chain.
+        """
         ...
 
     def text(self, text: str) -> None:
-        """Write text to the standard output."""
+        """Write text to the standard output.
+
+        Args:
+            text: What to write, with its line ends.
+        """
         ...
 
 
 def will_execute(args: CommandLine) -> bool:
-    """Whether the command will run tasks.
+    """Say whether the command will run tasks.
 
     Args:
         args: The parsed command line.
@@ -120,7 +150,7 @@ def will_execute(args: CommandLine) -> bool:
 
 
 def rerun_for(args: CommandLine, spec: TaskSpec) -> bool:
-    """Whether `--rerun` applies to the runs of a task.
+    """Say whether `--rerun` applies to the runs of a task.
 
     Args:
         args: The parsed command line.

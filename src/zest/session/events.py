@@ -1,5 +1,6 @@
-"""What happens when the scheduler reports on runs: log records, finished runs and failures (wiki Architecture
-§1, *Inside the session*).
+"""Receives what the scheduler reports about runs: log records, finished runs and failures.
+
+See wiki Architecture §1, *Inside the session*.
 
 `RunEvents` passes what it learns to the terminal as facts: the console words them (wiki Architecture §7,
 *Output and cancellation*). A finished run also updates the file index, the usage record and the planner's memo
@@ -70,8 +71,13 @@ class RunEvents:
 
     @contextmanager
     def collecting_check_failures(self) -> Generator[None]:
-        """Keep the access check's failures of sources in `check_failures` instead of reporting them, for
-        sources that are evaluated before any task runs and whose failure is raised as a check error."""
+        """Keep the access check's failures of sources in `check_failures` instead of reporting them.
+
+        This is for sources that are evaluated before any task runs and whose failure is raised as a check error.
+
+        Yields:
+            Nothing. The failures that arise inside the `with` block are collected.
+        """
         self._collecting = True
         try:
             yield
@@ -79,8 +85,9 @@ class RunEvents:
             self._collecting = False
 
     def assume(self, results: Mapping[RunId, ResultEnvelope]) -> None:
-        """Remember the results a fan-out was expanded from, so that a run that ends with another result is
-        noticed.
+        """Remember the results a fan-out was expanded from.
+
+        A run that later ends with another result is noticed.
 
         Args:
             results: The envelope of each run the fan-out was expanded from.
@@ -88,8 +95,10 @@ class RunEvents:
         self._assumed.update({run_id: env.result_digest for run_id, env in results.items()})
 
     def record(self, record: LogRecord) -> None:
-        """Show a log record. A task's warning about `local=` patterns that match nothing is shown once, however
-        many runs of the task give it.
+        """Show a log record.
+
+        A task's warning about `local=` patterns that match nothing is shown once, however many runs of the task
+        give it.
 
         Args:
             record: The record.
@@ -103,8 +112,10 @@ class RunEvents:
         self.console.record(record)
 
     def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
-        """A run finished, by running or by being restored: take what it learned about files, count what it
-        stored, and drop the memo of content that its writes may have changed.
+        """Take in a run that finished, by running or by being restored.
+
+        Takes what the run learned about files, counts what it stored, and drops the memo of content that its
+        writes may have changed.
 
         Args:
             run_id: The run.
@@ -133,8 +144,10 @@ class RunEvents:
             )
 
     def failed(self, run_id: RunId, error: ErrorInfo) -> None:
-        """Report a failed run: the chain from the first requested task that needs it and the rerun command,
-        and the other requested tasks that couldn't run.
+        """Report a failed run.
+
+        The report has the chain from the first requested task that needs it, the rerun command, and the other
+        requested tasks that couldn't run.
 
         Args:
             run_id: The run.
@@ -158,15 +171,18 @@ class RunEvents:
         )
 
     def _names(self, chain: list[RunId]) -> tuple[str, ...]:
-        """The names of the tasks of a chain, leaving out its last run, which is the failed one.
+        """Name the tasks of a chain, leaving out its last run, which is the failed one.
 
         Args:
             chain: Run ids from a requested run down to the failed run.
+
+        Returns:
+            The task names, from the requested run down.
         """
         return tuple(self.zestfiles.specs[self.graph.runs[r].task].name for r in chain[:-1])
 
     def _rerun(self, typed: str, given: tuple[str, ...], passthrough: bool = False) -> Rerun:
-        """The facts of a command that runs a task again.
+        """Make the facts of a command that runs a task again.
 
         Args:
             typed: The task as it is named on the command line.
@@ -185,11 +201,14 @@ class RunEvents:
         )
 
     def _from_command_line(self, run_id: RunId, linked: set[str]) -> dict[str, str]:
-        """The parameters of a run that take their value from the command line, with the text they were given.
+        """Find the parameters of a run that take their value from the command line.
 
         Args:
             run_id: The run.
             linked: The parameters whose value a link fixes, which the command line doesn't give.
+
+        Returns:
+            The text each of those parameters was given on the command line, by parameter name.
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
@@ -204,12 +223,16 @@ class RunEvents:
         return found
 
     def _again(self, run_id: RunId) -> Rerun:
-        """The command that reruns a failed run: the task as typed for a requested run, else the task itself
-        with its values. When a value fixed by a link can't be written on the command line, the command is the
-        one for the task that links it.
+        """Build the command that reruns a failed run.
+
+        It is the task as typed for a requested run, else the task itself with its values. When a value fixed by
+        a link can't be written on the command line, it is the command for the task that links it.
 
         Args:
             run_id: The failed run.
+
+        Returns:
+            The parts of the command.
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
@@ -236,11 +259,16 @@ class RunEvents:
         return self._rerun(self.zestfiles.typed_name(spec), given)
 
     def _rerun_requested(self, run_id: RunId) -> Rerun:
-        """The command that runs a requested task again: the task as it was typed, and the `key=value` pairs
-        and `--` arguments that some run it needs takes.
+        """Build the command that runs a requested task again.
+
+        It has the task as it was typed, and the `key=value` pairs and `--` arguments that some run it needs
+        takes.
 
         Args:
             run_id: The requested run.
+
+        Returns:
+            The parts of the command.
         """
         specs = self.zestfiles.specs
         owners = [
@@ -249,6 +277,16 @@ class RunEvents:
         ]
 
         def taken(key: str, text: str) -> bool:
+            """Say whether a command-line value reaches a parameter of one of the runs' tasks.
+
+            Args:
+                key: The name on the command line, possibly prefixed by a task name.
+                text: The value.
+
+            Returns:
+                True when a task of one of the runs has a parameter by that name with that text, and the prefix, if any,
+                names the task.
+            """
             owner, dot, name = key.rpartition(".")
             return any(found.get(name) == text and (not dot or spec.name == owner) for spec, found in owners)
 

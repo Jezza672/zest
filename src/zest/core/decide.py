@@ -59,13 +59,17 @@ class RunFacts(NamedTuple):
     force: bool = False
     downstream_of_interactive: bool = False
     pending: str | None = None
-    """The id of a run that hasn't finished and that the run's cache key depends on; None when every input is known."""
+    """The id of an unfinished run that the cache key depends on; None when every input is known."""
     key: bytes | None = None
     """The cache key; None when it hasn't been computed."""
     entry: object | None = None
-    """Something other than None when an entry for the key exists, was read and belongs to this task and these values."""
+    """Something other than None when an entry for the key exists and belongs to this task and these values."""
     locations: tuple[str, ...] = ()
-    """The `LocationState` value of each output location against that entry, read from the location's manifest alone when planning and checked file by file when executing; a location that is being written never holds it."""
+    """The `LocationState` value of each output location against that entry.
+
+    When planning, it is read from the location's manifest alone. When executing, the files are checked one by
+    one. A location that is being written never holds the entry.
+    """
     modifies: object | None = None
     """Something other than None for a run that declares `@modifies` outputs."""
 
@@ -80,7 +84,7 @@ class Decision(NamedTuple):
 
 
 def action_for(facts: RunFacts) -> Decision:
-    """Chooses what happens to a run before it starts.
+    """Choose what happens to a run before it starts.
 
     The result is one of: evaluate it, run it, restore it, find it up to date, or leave it unknown while a run
     it depends on is pending.

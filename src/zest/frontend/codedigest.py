@@ -25,35 +25,47 @@ FORMAT = 2
 
 
 class Node(NamedTuple):
-    """A function or class: the digest of its body (for a class, of the whole class), of the whole
-    definition, the names the whole definition refers to, the lines of f-strings it passes to `sh` and the
-    names its body refers to."""
+    """The digests and references of one function or class."""
 
     body: bytes
+    """The digest of its body; for a class, of the whole class."""
     full: bytes
+    """The digest of the whole definition."""
     refs: tuple[str, ...]
+    """The names the whole definition refers to."""
     fstrings: tuple[int, ...]
+    """The lines of the f-strings with values that it passes to `sh`."""
     body_refs: tuple[str, ...] = ()
+    """The names its body refers to."""
 
 
 class Analysis(NamedTuple):
-    """The pass over one file: the first line of each function and class defined at the top level, by name,
-    and the `Node` of every function and class by the first line of its definition (a decorator's line, when
-    it has decorators)."""
+    """The result of reading one file: where each top-level function and class starts, and every node by line."""
 
     top: dict[str, int]
+    """The first line of the definition of each function and class defined at the top level, by name."""
     nodes: dict[int, Node]
+    """The `Node` of every function and class, by the first line of its definition.
+
+    The first line is a decorator's line when the definition has decorators.
+    """
 
 
 class CodeInfo(NamedTuple):
-    """The code digest of a task, and where its closure passes an f-string with values to `sh`, as
-    (file, line) pairs."""
+    """The code digest of a task and the places where it passes f-strings with values to `sh`."""
 
     digest: bytes
+    """The digest of the task's code and of everything in the same file that it refers to."""
     fstrings: tuple[tuple[str, int], ...]
+    """The (file, line) of each f-string with values passed to `sh`, found in the task's closure."""
 
 
 def _strip_docstrings(tree: ast.AST) -> None:
+    """Remove the docstrings from a syntax tree, so that editing one doesn't change a digest.
+
+    Args:
+        tree: The tree, which is changed in place.
+    """
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             body = node.body
@@ -64,6 +76,14 @@ def _strip_docstrings(tree: ast.AST) -> None:
 
 
 def _digest(*nodes: ast.AST) -> bytes:
+    """Hash syntax-tree nodes, ignoring their positions.
+
+    Args:
+        *nodes: The nodes.
+
+    Returns:
+        The SHA-256 digest of the nodes' dumps.
+    """
     h = hashlib.sha256()
     for node in nodes:
         h.update(ast.dump(node, include_attributes=False).encode())
@@ -72,14 +92,38 @@ def _digest(*nodes: ast.AST) -> bytes:
 
 
 def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> int:
+    """Find the first line of a definition, counting its decorators.
+
+    Args:
+        node: The function or class definition.
+
+    Returns:
+        The smallest line number among the definition and its decorators.
+    """
     return min([node.lineno, *(d.lineno for d in node.decorator_list)])
 
 
 def _names(*nodes: ast.AST) -> tuple[str, ...]:
+    """Collect the names that nodes refer to.
+
+    Args:
+        *nodes: The nodes to search, subtrees included.
+
+    Returns:
+        The distinct names, sorted.
+    """
     return tuple(sorted({n.id for node in nodes for n in ast.walk(node) if isinstance(n, ast.Name)}))
 
 
 def _fstrings(node: ast.AST) -> tuple[int, ...]:
+    """Find the f-strings with values that a node passes directly to `sh`.
+
+    Args:
+        node: The node to search, subtrees included.
+
+    Returns:
+        The line of each such f-string, sorted.
+    """
     found = set()
     for call in ast.walk(node):
         if not isinstance(call, ast.Call):
@@ -96,10 +140,16 @@ def _fstrings(node: ast.AST) -> tuple[int, ...]:
 
 
 def analyse(source: bytes | str) -> Analysis:
-    """The pass over a file's source.
+    """Read the digests and references of every function and class in a file.
+
+    Args:
+        source: The file's source.
+
+    Returns:
+        The top-level names and the node of each definition.
 
     Raises:
-        SyntaxError: the source doesn't parse.
+        SyntaxError: The source doesn't parse.
     """
     tree = ast.parse(source)
     _strip_docstrings(tree)
@@ -121,6 +171,14 @@ def analyse(source: bytes | str) -> Analysis:
 
 
 def _dump(analysis: Analysis) -> bytes:
+    """Serialise an analysis for the memo.
+
+    Args:
+        analysis: The analysis.
+
+    Returns:
+        JSON bytes that `_load` reads.
+    """
     raw = {
         "format": FORMAT,
         "top": analysis.top,
@@ -133,6 +191,15 @@ def _dump(analysis: Analysis) -> bytes:
 
 
 def _load(data: bytes) -> Analysis | None:
+    """Read an analysis from the memo.
+
+    Args:
+        data: The bytes `_dump` wrote.
+
+    Returns:
+        The analysis; None when the data isn't valid JSON, has another format version, or isn't shaped like an
+        analysis.
+    """
     try:
         raw = json.loads(data)
         if raw["format"] != FORMAT:
@@ -147,7 +214,20 @@ def _load(data: bytes) -> Analysis | None:
 
 
 def analysis_of(layout: Layout | None, source: bytes) -> Analysis:
-    """The pass over `source`, from the memo in `.zest/code/digests/` when it holds one for this source."""
+    """Find the analysis of a source, from the memo in `.zest/code/digests/` when it holds one for this source.
+
+    The analysis is memoised after it is made. A memo that can't be read or written is ignored.
+
+    Args:
+        layout: The project's `.zest/`; None to skip the memo.
+        source: The file's source.
+
+    Returns:
+        The analysis.
+
+    Raises:
+        SyntaxError: The source doesn't parse.
+    """
     name = hashlib.sha256(source).hexdigest()
     path = os.path.join(layout.code, "digests", f"{name}.json") if layout is not None else None
     if path is not None:
@@ -172,8 +252,18 @@ _distributions: dict[str, list[str]] | None = None
 
 
 def _distribution_tag(module: str, source: bytes) -> bytes:
-    """What identifies the plugin a task comes from: the name and version of the distribution that installed
-    its module, or the digest of the module's file when it isn't installed."""
+    """Identify the plugin a task comes from.
+
+    That is the name and version of the distribution that installed its module, or the digest of the module's file
+    when it isn't installed.
+
+    Args:
+        module: The task's module name.
+        source: The module's source, used when no distribution installed it.
+
+    Returns:
+        The tag, which goes into the code digest.
+    """
     global _distributions
     # importlib.metadata takes about 30 ms to import, and only a task that calls a plugin needs it.
     from importlib import metadata
@@ -193,8 +283,16 @@ _HAS_DOCSTRING = 0x4000000  # `co_flags` bit: the first constant is the docstrin
 
 
 def _code_bytes(code: types.CodeType) -> bytes:
-    """The bytes that stand for a code object when its source can't be read: its instructions, names and
-    constants, nested code objects included, without the docstring."""
+    """Build the bytes that stand for a code object when its source can't be read.
+
+    They are its instructions, names and constants, nested code objects included, without the docstring.
+
+    Args:
+        code: The code object.
+
+    Returns:
+        The bytes.
+    """
     consts = code.co_consts[1:] if code.co_flags & _HAS_DOCSTRING else code.co_consts
     parts = [code.co_code, repr(code.co_names).encode(), repr(code.co_varnames).encode()]
     parts.extend(_const_bytes(c) for c in consts)
@@ -202,6 +300,15 @@ def _code_bytes(code: types.CodeType) -> bytes:
 
 
 def _const_bytes(const: object) -> bytes:
+    """Build the bytes that stand for a constant of a code object.
+
+    Args:
+        const: The constant: a code object, a tuple, a frozenset or a plain value.
+
+    Returns:
+        The bytes. A code object, tuple or frozenset is represented by its contents, and any other constant by its
+        type and `repr`.
+    """
     if isinstance(const, types.CodeType):
         return b"code(" + _code_bytes(const) + b")"
     if isinstance(const, tuple):
@@ -219,12 +326,22 @@ def task_code(
     extra: Sequence[str] = (),
     plugin: bool = False,
 ) -> CodeInfo:
-    """The code digest of the task function `fn`, and the f-strings its closure passes to `sh`.
+    """Compute the code digest of a task function.
 
     `zestfile` and `zestfile_source` say which file holds the source the Zestfile ran, which is read from
     there instead of from the disk. `extra` names functions of the same file that the task refers to besides
-    through its body, such as its `@parameter` functions and its fingerprint function. `plugin` is True for a
-    task that no Zestfile owns: its digest then covers the distribution it comes from too.
+    through its body, such as its `@parameter` functions and its fingerprint function.
+
+    Args:
+        layout: The project's `.zest/`, for the memo of the analysis; None to go without it.
+        fn: The task function.
+        zestfile: The path of the Zestfile that owns the task.
+        zestfile_source: The source of `zestfile` as it ran.
+        extra: Names of functions in the same file that the digest should cover.
+        plugin: True for a task that no Zestfile owns: its digest then covers the distribution it comes from too.
+
+    Returns:
+        The digest, and the f-strings with values that the task and what it refers to pass to `sh`.
     """
     code = fn.__code__
     path = code.co_filename

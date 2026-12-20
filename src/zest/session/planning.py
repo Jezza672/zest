@@ -46,30 +46,54 @@ class ContentKind(StrEnum):
 
 
 class Content(NamedTuple):
-    """What a `Path` stands for as an input: a file's digest, a directory's listing digest and the digest of
-    each file in it, or nothing when it doesn't exist. `watch` is what the job checks after the run: the stat
-    of a file, or the listing of a directory with each file's stat."""
+    """What a `Path` stands for as an input.
+
+    That is a file's digest, a directory's listing digest and the digest of each file in it, or nothing when it
+    doesn't exist.
+    """
 
     kind: ContentKind
+    """Whether the path is missing, a file or a directory."""
     digest: bytes
+    """The file's content digest, the digest of the directory's listing, or empty when the path is missing."""
     files: tuple[tuple[str, bytes], ...]
+    """The relative name and content digest of each file in a directory; empty for a file or a missing path."""
     watch: tuple | None
+    """What the job checks after the run to see whether the path changed meanwhile.
+
+    For a file or a missing path, the path and its stat (None when it is missing). For a directory, the path
+    and the listing with each file's stat.
+    """
 
 
 class Prepared(NamedTuple):
     """A run's cache key and everything that was learned while computing it."""
 
     components: dict[str, bytes]
+    """The bytes of each component of the key, by component name."""
     key: bytes
+    """The cache key, computed from `components`."""
     listings: dict[str, bytes]
+    """The JSON listing behind each content component, by the digest of the component in hex."""
     watch_files: tuple
+    """The `(path, stat)` of each input file, which the job checks after the run."""
     watch_dirs: tuple
+    """The `(path, listing)` of each input directory, which the job checks after the run."""
     watch_locations: tuple
+    """The `(location, manifest identity)` of each output location of a dependency.
+
+    The job checks them after the run.
+    """
     skip: tuple[str, ...]
+    """The locations left out of the listing of an input directory."""
 
 
 def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
     """Refuse a run whose keyed value has no canonical encoding, because nothing would stand for it in the key.
+
+    Args:
+        spec: The run's task.
+        run: The run.
 
     Raises:
         NotEncodable: a value that counts towards the key can't be encoded.
@@ -85,6 +109,15 @@ def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
 
 
 def _inside(path: str, directory: str) -> bool:
+    """Say whether a path is a directory or is inside it.
+
+    Args:
+        path: The path to test.
+        directory: The directory.
+
+    Returns:
+        True when `path` is `directory` or is below it.
+    """
     return path == directory or path.startswith(directory + os.sep)
 
 
@@ -97,10 +130,11 @@ class PlanRow(NamedTuple):
     outcome: str
     """What a run does: a `decide.Action` value, "failed" or "not run"."""
     reason: str
+    """Why the run does that, in words."""
 
 
 def cacheable(spec: TaskSpec) -> bool:
-    """Whether a run of the task has a cache key and an entry.
+    """Say whether a run of the task has a cache key and an entry.
 
     Args:
         spec: The task.
@@ -222,8 +256,15 @@ class Planner:
             return UpToDate(protocol.cached_envelope(run_id, entry, name))
 
         def restoring() -> ResultEnvelope | None:
-            """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
-            the `local=` copies it needs aren't there."""
+            """Put the entry's outputs in place.
+
+            Returns:
+                The envelope to use as the run's result; None when the entry can't be used, because it was evicted
+                meanwhile or the `local=` copies it needs aren't there.
+
+            Raises:
+                UsageError: Restoring would replace or remove a file Zest has no copy of, or a file can't be written.
+            """
             stored = entries.read(self.layout, spec.id, key, with_data=True)
             if stored is None:
                 return None
@@ -257,7 +298,7 @@ class Planner:
         return Restore(restoring)
 
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> WorkItem:
-        """The work item for a run that `plan` said has to run.
+        """Build the work item for a run that `plan` said has to run.
 
         Args:
             run_id: The run.
@@ -288,8 +329,9 @@ class Planner:
         )
 
     def known_result(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | None:
-        """The result of a cached run that needs nothing but the sources in `results`, so that a fan-out over it
-        can be expanded before anything runs.
+        """Find the result of a cached run that needs nothing but the sources in `results`.
+
+        A fan-out over it can then be expanded before anything runs.
 
         Args:
             run_id: The run.
@@ -316,8 +358,10 @@ class Planner:
         return protocol.cached_envelope(run_id, entry, entries.entry_id(spec.id, key))
 
     def refuse_unusable(self) -> None:
-        """Convert and pickle the values of every run that is known, and refuse a cached run whose keyed value
-        can't be encoded, so that anything that can be refused is refused before the first run starts.
+        """Convert and pickle the values of every run that is known.
+
+        Refuses a cached run whose keyed value can't be encoded, so that anything that can be refused is refused
+        before the first run starts.
 
         Raises:
             UsageError: A value fixed by a link can't be pickled.
@@ -330,8 +374,9 @@ class Planner:
                 check_encodable(spec, self.graph.runs[run_id])
 
     def outputs(self, run_id: RunId) -> Outputs:
-        """Where a run writes: its output directories, its `@creates` paths and the values behind the hash of
-        each location.
+        """Find where a run writes.
+
+        That is its output directories, its `@creates` paths and the values behind the hash of each location.
 
         Args:
             run_id: The run.
@@ -364,8 +409,9 @@ class Planner:
         return Outputs(outs, creates, keyed)
 
     def _warn_clashes(self, spec: TaskSpec, keyed: tuple, read: dict) -> None:
-        """Warn once for each output location whose manifest was written for other values than this run's: two
-        sets of values share one location's hash (wiki Architecture §6).
+        """Warn once for each output location whose manifest was written for other values than this run's.
+
+        Two sets of values then share one location's hash (wiki Architecture §6).
 
         Args:
             spec: The run's task.
@@ -401,7 +447,7 @@ class Planner:
     # inputs ----------------------------------------------------------------------------------------------
 
     def writes(self, run_id: str) -> list[ir.Write]:
-        """The places a run writes, remembered for the next call.
+        """Find the places a run writes, remembering them for the next call.
 
         Args:
             run_id: The run.
@@ -427,7 +473,7 @@ class Planner:
             del self._content[key]
 
     def code_info(self, spec: ir.TaskSpec) -> codedigest.CodeInfo:
-        """The code digest of a task and the f-strings its code passes to `sh`, remembered for the next call.
+        """Find the code digest of a task and the f-strings its code passes to `sh`, remembering it for the next call.
 
         Args:
             spec: The task.
@@ -455,7 +501,7 @@ class Planner:
         return self._code[key]
 
     def content(self, path: str, skip: tuple[str, ...]) -> Content:
-        """What a `Path` that a run was given stands for as an input, remembered for the next call.
+        """Find what a `Path` that a run was given stands for as an input, remembering it for the next call.
 
         Args:
             path: The file or directory.
@@ -473,6 +519,15 @@ class Planner:
         return found
 
     def _hash(self, path: str, skip: tuple[str, ...]) -> Content:
+        """Compute what a path stands for, without the memo.
+
+        Args:
+            path: The file or directory.
+            skip: Locations to leave out of a directory's listing.
+
+        Returns:
+            The content, with the stats to watch for changes after the run.
+        """
         try:
             info = os.stat(path)
         except OSError:
@@ -490,8 +545,9 @@ class Planner:
     # keys ------------------------------------------------------------------------------------------------
 
     def prepare(self, run_id: str, results: Mapping[str, ResultEnvelope]) -> Prepared:
-        """The component map and key of a run whose dependencies have finished, with the listings behind its
-        content components and what the job checks after the run.
+        """Compute the component map and key of a run whose dependencies have finished.
+
+        Also returns the listings behind its content components and what the job checks after the run.
 
         Args:
             run_id: The run.
@@ -588,12 +644,14 @@ class Planner:
         phase: Phase = Phase.EXECUTE,
         read: Mapping[str, manifests.Manifest | None] | None = None,
     ) -> tuple[entries.Header | None, tuple[str, ...]]:
-        """Looks up the cache entry for a run and checks its output locations against it.
+        """Look up the cache entry for a run's key, and say whether its output locations hold that entry.
+
+        The decision function needs both to tell "up to date" from "restore" (wiki Architecture §5).
 
         Args:
             spec: The task.
             key: The run's cache key.
-            locations: The run's output locations.
+            locations: The run's output locations, as absolute paths.
             keyed: The run's keyed parameter values.
             phase: `Phase.PLAN` checks a location by its manifest alone; `Phase.EXECUTE` checks every
                 file's stat.
@@ -613,7 +671,7 @@ class Planner:
 
 
 def _values_behind(run: Run, template: str | None) -> tuple[tuple[str, str, str], ...]:
-    """The (name, tag, text) of the values that the location `template` gives a run depends on.
+    """Find the (name, tag, text) of the values that the location `template` gives a run depends on.
 
     Args:
         run: The run.
@@ -627,7 +685,7 @@ def _values_behind(run: Run, template: str | None) -> tuple[tuple[str, str, str]
 
 
 def _blocked_message(task: str, paths: list[str], start: str) -> str:
-    """The error for a restore that would replace or remove files Zest has no copy of.
+    """Word the error for a restore that would replace or remove files Zest has no copy of.
 
     Args:
         task: The name of the task whose run is restored.
@@ -662,7 +720,7 @@ _REASONS: dict[decide.Reason, str] = {
 
 
 def _reason(decision: decide.Decision, graph: Graph, specs: Mapping[str, TaskSpec]) -> str:
-    """The text `--plan` shows for why a run got its decision.
+    """Word the text `--plan` shows for why a run got its decision.
 
     `Reason.PENDING` is worded from the pending run's task name. Every other reason is worded from `_REASONS`,
     which leaves out `Reason.PENDING`.
@@ -682,7 +740,7 @@ def _reason(decision: decide.Decision, graph: Graph, specs: Mapping[str, TaskSpe
 
 
 def plan_rows(zestfiles: Zestfiles, graph: Graph, evaluation: Evaluation) -> list[PlanRow]:
-    """What a run would do, for each task in the graph, in the order its first run is needed.
+    """Work out what a run would do, for each task in the graph, in the order its first run is needed.
 
     A fan-out that waits for a result is listed before the run that consumes it, with a count of "?". Sources
     that failed while the graph was built are listed as failed, and what depends on them as not run.

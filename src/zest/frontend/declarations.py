@@ -1,6 +1,7 @@
-"""Inert declaration objects: what Zestfiles create with decorators and calls.
+"""Declaration objects that Zestfiles create with decorators and calls: tasks, sources, dependencies, parameters.
 
-They only record what they were given; nothing is analysed while a Zestfile loads.
+Each object records what it was given and nothing else. Nothing is analysed while a Zestfile loads, so
+importing a Zestfile stays cheap. The loader and the planner read the records later (wiki Architecture §2).
 """
 
 import os
@@ -16,18 +17,50 @@ _NO_FLAGS = ir.Flag(0)
 
 
 class TaskFailed(Exception):
-    """Raise to fail a task with a message and no traceback."""
+    """Fails the task that raises it, with a message and no traceback.
+
+    Any other exception also fails a task, but Zest prints its traceback. Raise `TaskFailed` for a failure the
+    user caused or can fix, such as a missed target.
+
+    Args:
+        message: The text Zest prints as the reason the task failed.
+
+    Examples:
+        ```python
+        def check_timing(netlist=needs(synth)):
+            if _worst_slack(netlist.parent / "timing.rpt") < 0:
+                raise TaskFailed("timing target not met")
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#tasks.
+    """
 
 
 class TaskDecl:
     """A task: a function defined in a Zestfile, with the flags its decorators gave it.
 
-    `fixed` holds the values `bind` gave to an alias, and `base` is the task an alias was made from.
-    `module` is the module whose top-level code created it, which is where a worker finds it again when it
-    has no owner. `links` holds what the decorator form of `needs` recorded, outermost first. `kind` says whether it is a
-    task or a source, `local` holds the paths a `@cached(local=...)` keeps out of the shared cache, `version`
-    is the `@cached(version=...)` number and `fingerprint` the function `@cached(fingerprint=...)` names.
-    `modifies` holds the patterns of `@modifies`.
+    Every public function in a Zestfile becomes one without a decorator, and each decorator in this module
+    returns one. Calling it calls the function.
+
+    Attributes:
+        fn: The function the Zestfile defined.
+        kind: Whether this is a task or a source.
+        local: The patterns of `@cached(local=...)`, whose files stay out of the shared cache.
+        version: The value of `@cached(version=...)`, or None.
+        fingerprint: The function `@cached(fingerprint=...)` names, or None.
+        creates: The path templates of `@creates`.
+        modifies: The patterns of `@modifies`.
+        name: The function's name.
+        flags: The flags the decorators set.
+        fixed: The parameter values that `bind` gave to an alias.
+        base: The task an alias was made from, or None.
+        links: What the decorator form of `needs` recorded, outermost first.
+        owner: The module name of the Zestfile that created it, or None (wiki Architecture §2).
+        module: The module whose top-level code created it. A worker finds the task there again when it has no
+            owner.
+        static: For a static source, its patterns, `allow_empty` and `exclude`; None otherwise.
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#tasks.
     """
 
     def __init__(
@@ -38,6 +71,15 @@ class TaskDecl:
         base: TaskDecl | None = None,
         kind: ir.Kind = ir.Kind.TASK,
     ) -> None:
+        """Wrap a function as a task.
+
+        Args:
+            fn: The function the Zestfile defined.
+            flags: The flags the task starts with.
+            fixed: Parameter values fixed by `bind`; None for none.
+            base: The task an alias was made from; None for a task that isn't an alias.
+            kind: Whether the object is a task or a source.
+        """
         self.fn = fn
         self.kind = kind
         self.local: tuple = ()
@@ -60,13 +102,39 @@ class TaskDecl:
         self.__qualname__ = fn.__qualname__
 
     def __call__(self, *args: object, **kwargs: object) -> Any:  # noqa: ANN401 -- what the task returns
+        """Call the function directly, outside the graph, with the given arguments.
+
+        Args:
+            *args: Positional arguments for the function.
+            **kwargs: Keyword arguments for the function.
+
+        Returns:
+            What the function returns.
+        """
         return self.fn(*args, **kwargs)
 
     def __repr__(self) -> str:
+        """The task's name in angle brackets."""
         return f"<task {self.name}>"
 
     def bind(self, **values: object) -> TaskDecl:
-        """A new task that is this one with some parameter values fixed. Its runs are runs of this task."""
+        """Make an alias: a task that is this one with some parameter values fixed.
+
+        The alias is listed like any other task, and its runs are runs of this task.
+
+        Args:
+            **values: The parameters to fix, by name. They add to values fixed by an earlier `bind`.
+
+        Returns:
+            The alias. This task isn't changed.
+
+        Examples:
+            ```python
+            small_synth = synth.bind(width=8)
+            ```
+
+        See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#aliases.
+        """
         alias = TaskDecl(
             self.fn,
             self.flags,
@@ -85,6 +153,18 @@ class TaskDecl:
 
 
 def _task_of(obj: object, what: str) -> TaskDecl:
+    """Turn what a decorator was applied to into a task.
+
+    Args:
+        obj: A task, or a plain function that becomes one.
+        what: The decorator's name, for the error message.
+
+    Returns:
+        `obj` when it is already a task, otherwise a new task for the function.
+
+    Raises:
+        TypeError: `obj` is neither a task nor a function.
+    """
     if isinstance(obj, TaskDecl):
         return obj
     if isinstance(obj, types.FunctionType):
@@ -93,116 +173,373 @@ def _task_of(obj: object, what: str) -> TaskDecl:
 
 
 def _implicit(obj: object) -> object:
-    """What the loader wraps around every public top-level function (J9): the function becomes a task."""
+    """Make a task of a public top-level function.
+
+    The loader wraps every public top-level object of a Zestfile in this call (J9).
+
+    Args:
+        obj: A value a Zestfile bound at its top level.
+
+    Returns:
+        A task when `obj` is a function; any other value, unchanged.
+    """
     if isinstance(obj, types.FunctionType):
         return TaskDecl(obj)
     return obj
 
 
 def hidden(fn: object) -> TaskDecl:
-    """Mark a task as hidden: it can be run by name but isn't in the task list."""
+    """Hide a task: it can be run by name but isn't in the task list.
+
+    `zest --list --all` shows hidden tasks too. Sources are always hidden.
+
+    Args:
+        fn: The task function to hide.
+
+    Returns:
+        The task, so decorators stack.
+
+    Raises:
+        TypeError: `fn` isn't a task function.
+
+    Examples:
+        ```python
+        @hidden
+        def regenerate_golden():
+            ...
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#hiding-tasks.
+    """
     task = _task_of(fn, "hidden")
     task.flags |= ir.Flag.HIDDEN
     return task
 
 
 class _Marker:
-    """The type of a parameter marker. Parameters annotated with one get their value from Zest."""
+    """The type of a parameter marker such as `Out`. A parameter annotated with one gets its value from Zest.
+
+    Attributes:
+        name: The marker's name as a Zestfile writes it.
+    """
 
     __slots__ = ("name",)
 
     def __init__(self, name: str) -> None:
+        """Make a marker.
+
+        Args:
+            name: The marker's name as a Zestfile writes it.
+        """
         self.name = name
 
     def __repr__(self) -> str:
+        """The marker's name."""
         return self.name
 
     def __getitem__(self, inner: object) -> Marked:
+        """Apply the marker to a type, as `Unkeyed[int]`.
+
+        Args:
+            inner: The type the marker applies to.
+
+        Returns:
+            The type with the marker.
+        """
         return Marked(self, inner)
 
 
 class Marked:
-    """A marker applied to a type, such as `Unkeyed[int]`."""
+    """A marker applied to a type, such as `Unkeyed[int]`.
+
+    Attributes:
+        marker: The marker.
+        inner: The type the marker was applied to.
+    """
 
     __slots__ = ("inner", "marker")
 
     def __init__(self, marker: _Marker, inner: object) -> None:
+        """Pair a marker with a type.
+
+        Args:
+            marker: The marker.
+            inner: The type the marker applies to.
+        """
         self.marker = marker
         self.inner = inner
 
     def __repr__(self) -> str:
+        """The marker applied to the type, as it is written in a Zestfile."""
         return f"{self.marker!r}[{self.inner!r}]"
 
 
-# Annotations that name a parameter's role (§2). They are plain markers that a Zestfile can import and
-# use in a signature; they carry only a name.
+# Annotations that name a parameter's role (wiki Architecture §2). A Zestfile imports them and uses them in a
+# signature; each carries only a name.
 Out = _Marker("Out")
+"""Annotation for a parameter that receives the task's output directory.
+
+Zest gives the task `zest-out/<task>/<hash>/` next to the Zestfile, empties it before the task runs, and caches
+and restores everything written in it as a unit. A template as the default chooses another directory, relative
+to the Zestfile and able to use the task's parameters: `out: Out = ".build/sim/seed_{seed}/{hash}/"`, where
+`{hash}` stands for the parameter values the template doesn't name. A task that takes `Out` is cached.
+
+Two runs in one invocation that would use the same directory are an error. A parameter with `Out` can't be given
+on the command line.
+
+Examples:
+    ```python
+    def generate(*, out: Out) -> Path:
+        path = out / "name.txt"
+        path.write_text("John")
+        return path
+    ```
+
+See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#output-directories.
+"""
 Scratch = _Marker("Scratch")
+"""Annotation for a parameter that receives a fresh, empty temporary directory.
+
+For tools that leave scratch files in their working directory. A `Scratch` directory isn't cached. It is
+in the temp directory of the machine that runs the task, and is deleted when the task succeeds and kept when it
+fails. The `scratch-dir` setting moves it. A `Scratch` parameter can't be given a value on the command line.
+
+Examples:
+    ```python
+    def run(*, tmp: Scratch):
+        sh("some-tool", cwd=tmp)
+    ```
+
+See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#output-directories.
+"""
 Unkeyed = _Marker("Unkeyed")
+"""Annotation for a parameter whose value doesn't affect the task's results.
+
+Changing an `Unkeyed` value doesn't rerun a cached task and doesn't change the output directory. Zest can't
+check that the outputs really don't depend on the value; that is a promise the Zestfile makes.
+
+Two runs in one invocation that differ only in `Unkeyed` values share an output directory, which is an error.
+
+Examples:
+    ```python
+    def synth(top: str, jobs: Unkeyed[int] = 8, *, out: Out):
+        ...
+    ```
+
+See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#parameters-that-dont-affect-results.
+"""
 Interactive = _Marker("Interactive")
+"""Annotation for a bool parameter that turns on an interactive run of the task.
+
+When the parameter is true (`gui=true` in the example), the run has the terminal to itself, isn't cached or
+restored, and tasks downstream of it run without storing results. Without it the task is cached as usual. Use
+`Interactive` instead of `bool`, because a plain `bool` would restore the first session's result instead of
+opening the UI again.
+
+Examples:
+    ```python
+    def synth(top: str, gui: Interactive = False, srcs=needs(design_files), *, out: Out) -> Path:
+        mode = "--gui" if gui else "--batch"
+        sh(t"synth-tool {mode} --top {top} {srcs}", cwd=out)
+        return out / "netlist.v"
+    ```
+
+See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#interactive-tasks.
+"""
 
 
 class Needs:
-    """A dependency on a task, with the parameter values the link fixes. As a parameter's default it names the
-    task whose result the parameter receives; as a decorator it only orders the two."""
+    """A dependency on a task, with the parameter values the link fixes.
+
+    As a parameter's default it names the task whose result the parameter receives. As a decorator it only
+    orders the two tasks.
+
+    Attributes:
+        target: The task, source or `choose(...)` that the link depends on.
+        fixed: The parameter values this link fixes or sweeps, by name.
+        owner: The module name of the Zestfile that wrote the link, or None.
+    """
 
     __slots__ = ("fixed", "owner", "target")
 
     def __init__(self, target: object, **fixed: object) -> None:
+        """Record a dependency.
+
+        Args:
+            target: The task, source or `choose(...)` to depend on.
+            **fixed: Parameters of the target that this link fixes, or sweeps with `each(...)`.
+        """
         self.target = target
         self.fixed = fixed
         self.owner = ownership.current_owner()
 
     def __call__(self, fn: object) -> TaskDecl:
+        """Use the dependency as a decorator.
+
+        Args:
+            fn: The task function that depends on the target.
+
+        Returns:
+            The task, with the link added in front of the links already recorded.
+
+        Raises:
+            TypeError: `fn` isn't a task function.
+        """
         task = _task_of(fn, "needs")
         task.links.insert(0, self)
         return task
 
     def __repr__(self) -> str:
+        """The dependency as a call of `needs`."""
         return f"needs({self.target!r})"
 
 
 def needs(target: object, **fixed: object) -> Needs:
-    """Declare a dependency on `target`: a task, a source or `choose(...)`. Keyword arguments fix some of its
-    parameters for this link, or sweep them with `each(...)`."""
+    """Declare a dependency on another task, a source or a `choose(...)`.
+
+    As the default of a parameter, the parameter receives the dependency's return value. As a decorator, the
+    dependency runs first and its value isn't used. Parameters of the target that aren't fixed here are passed
+    through from the invocation.
+
+    Args:
+        target: The task, source or `choose(...)` to depend on.
+        **fixed: Parameters of the target to fix for this link, or to sweep with `each(...)`.
+
+    Returns:
+        The dependency.
+
+    Raises:
+        UsageError: `target` isn't a task, a source or `choose(...)`, or `fixed` names a parameter that the target
+            doesn't have. Zest reports this when it loads the Zestfile.
+
+    Examples:
+        ```python
+        def greet(name_file=needs(generate)):
+            print(f"hello, {name_file.read_text()}!")
+
+        def compare(small=needs(synth, width=8), large=needs(synth, width=64)):
+            ...
+
+        @needs(generate_headers)
+        def build():
+            ...
+        ```
+
+        A decorator on something that isn't a task function fails with `TypeError: @needs applies to a task
+        function, not <type>`.
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#dependencies.
+    """
     return Needs(target, **fixed)
 
 
 class EachDecl:
-    """The values a parameter sweeps: an iterable, a function of parameters, or a task or source whose
-    result is iterable."""
+    """The values a parameter sweeps.
+
+    They are an iterable, a function of parameters, or a task or source with an iterable result.
+
+    Attributes:
+        arg: What the Zestfile passed to `each`.
+    """
 
     __slots__ = ("_values", "arg")
 
     def __init__(self, arg: Any) -> None:  # noqa: ANN401 -- an iterable, function or task from a Zestfile
+        """Record what to sweep over.
+
+        Args:
+            arg: An iterable, a function of parameters, or a task or source whose result is iterable.
+        """
         self.arg = arg
         self._values: list | None = None
 
     def values(self) -> list:
-        """The values of an iterable, taken once so that a generator isn't consumed twice."""
+        """Read the values of an iterable `arg` once, so that a generator isn't consumed twice."""
         if self._values is None:
             self._values = list(self.arg)
         return self._values
 
 
 def each(arg: Any) -> EachDecl:  # noqa: ANN401 -- an iterable, function or task from a Zestfile
-    """Sweep a parameter over `arg`."""
+    """Run a dependency once for each value, or sweep a task's own parameter over the values.
+
+    Each point is a separate run, cached on its own and run in parallel with the others. A parameter that
+    depends on `needs(..., seed=each(...))` receives a mapping from the swept values to the results; its keys
+    are named tuples of the swept parameters. Several `each` values give every combination.
+
+    Args:
+        arg: A list or other iterable, a source or task whose result is iterable, or a function of parameters
+            such as `lambda n: range(n)`, where `n` becomes a parameter of the task.
+
+    Returns:
+        The sweep, for use as a parameter's default or as a keyword argument of `needs`.
+
+    Examples:
+        ```python
+        def regress(runs=needs(sim, seed=each(range(100)))):
+            failed = [key.seed for key, result in runs.items() if not result.passed]
+            ...
+
+        def sim(seed: int = each(range(100)), *, out: Out) -> SimResult:
+            ...
+        ```
+
+        A source's result can be swept only when it is a list, a tuple or a range; a `str`, `bytes` or set is an
+        error.
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#fanning-out.
+    """
     return EachDecl(arg)
 
 
 class ChooseDecl:
-    """A dependency picked by the value of a parameter: `choose("target", fpga=fpga_flow, asic=asic_flow)`."""
+    """A dependency picked by the value of a parameter: `choose("target", fpga=fpga_flow, asic=asic_flow)`.
+
+    Attributes:
+        param: The parameter whose value picks the branch.
+        default: The parameter's default, or None when it is required.
+        branches: The dependency of each value, by value.
+    """
 
     __slots__ = ("branches", "default", "param")
 
     def __init__(self, param: str, default: str | None = None, **branches: object) -> None:
+        """Record the branches.
+
+        Args:
+            param: The parameter whose value picks the branch.
+            default: The value the parameter has when none is given; None makes the parameter required.
+            **branches: The dependency to use for each value of `param`.
+        """
         self.param = param
         self.default = default
         self.branches = branches
 
 
 def choose(param: str, default: str | None = None, **branches: object) -> ChooseDecl:
-    """Choose a dependency from the value of the parameter `param`; `default` is that parameter's default."""
+    """Choose which dependency to use from the value of a parameter.
+
+    `param` becomes a parameter of the task with one choice for each branch, and `--help` shows every branch.
+
+    Args:
+        param: The name of the parameter whose value picks the branch.
+        default: The value `param` has when the command line gives none. Without it the parameter is required.
+        **branches: The dependency for each value of `param`, such as `fpga=fpga_flow`.
+
+    Returns:
+        The choice, for use as the target of `needs`.
+
+    Raises:
+        UsageError: The choice has no branches. Zest reports this when it loads the Zestfile.
+
+    Examples:
+        ```python
+        def flow(impl=needs(choose("target", fpga=fpga_flow, asic=asic_flow, default="fpga"))):
+            ...
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#choosing-a-dependency-from-a-parameter.
+    """
     return ChooseDecl(param, default, **branches)
 
 
@@ -212,11 +549,20 @@ def static_paths(
     exclude: Sequence[str | os.PathLike[str]] = (),
     owner: str | None = None,
 ) -> list[Path]:
-    """The files that the arguments of a static source name, as absolute paths (see `frontend.globbing`).
+    """List the files that the arguments of a static source name, as absolute paths (see `frontend.globbing`).
 
     Relative patterns start at the working directory, which is the directory of the Zestfile that owns the
-    source, or the project root for a source no Zestfile owns. `owner` is the module name of that Zestfile:
-    `**` doesn't go into the output locations its declarations give (`frontend.loader.output_locations`).
+    source, or the project root for a source no Zestfile owns.
+
+    Args:
+        patterns: File names and globs, in the order their files are listed.
+        allow_empty: Accept a glob that matches nothing.
+        exclude: Names and globs whose files are left out.
+        owner: The module name of the Zestfile that owns the source. `**` doesn't go into the output locations
+            its declarations give (`frontend.loader.owner_locations`). None for a source no Zestfile owns.
+
+    Returns:
+        The files, in the order of `patterns`.
 
     Raises:
         TaskFailed: a name that isn't a file, or a glob that matches nothing and isn't allowed to.
@@ -237,7 +583,27 @@ def _static_source(
     exclude: tuple[str | os.PathLike[str], ...],
     owner: str | None,
 ) -> types.FunctionType:
+    """Make the function that evaluates a static source, named after its patterns.
+
+    Args:
+        patterns: The source's file names and globs.
+        allow_empty: Accept a glob that matches nothing.
+        exclude: Names and globs whose files are left out.
+        owner: The module name of the Zestfile that owns the source, or None.
+
+    Returns:
+        A function without parameters that returns the files, as `static_paths` does.
+    """
+
     def static_source() -> list[Path]:
+        """Find the files of the static source.
+
+        Returns:
+            The files, as `static_paths` lists them.
+
+        Raises:
+            TaskFailed: A name isn't a file, or a glob matches nothing and isn't allowed to.
+        """
         return static_paths(patterns, allow_empty, exclude, owner)
 
     shown = ", ".join(repr(os.fspath(p)) for p in patterns)
@@ -246,8 +612,19 @@ def _static_source(
 
 
 def _exclusions(exclude: object) -> tuple[str | os.PathLike[str], ...]:
-    """The `exclude` argument of a static source as a tuple, or a `TypeError` when it isn't a list or tuple of
-    names and globs. A set or a dict is refused because it has no order."""
+    """Read the `exclude` argument of a static source.
+
+    A set or a dict is refused because it has no order.
+
+    Args:
+        exclude: What the Zestfile passed as `exclude`.
+
+    Returns:
+        The names and globs as a tuple; empty when `exclude` is None.
+
+    Raises:
+        TypeError: `exclude` isn't a list or tuple of names and globs.
+    """
     if exclude is None:
         return ()
     found = tuple(exclude) if isinstance(exclude, (list, tuple)) else None
@@ -261,17 +638,44 @@ def source(
     allow_empty: bool = False,
     exclude: Sequence[str | os.PathLike[str]] | None = None,
 ) -> TaskDecl:
-    """Declare a source: evaluated on every invocation and hidden.
+    """Declare a source: an input that is evaluated on every invocation, isn't cached, and is hidden.
 
-    `@source` on a function makes a dynamic source. `source("a.toml", "dir/*.yaml")` makes a static source,
-    whose result is the list of absolute `Path`s that its file names and globs match. A glob that matches
-    nothing is an error, unless `allow_empty=True`. `exclude` lists names and globs, with the same rules as
-    the arguments, whose files the source leaves out; `exclude=["vendor/**"]` leaves out everything below
-    `vendor`.
+    Tasks that depend on a source rerun only when its result changes. `@source` on a function makes a dynamic
+    source, whose result is the function's return value. `source("a.toml", "dir/*.yaml")` makes a static source,
+    whose result is the list of absolute `Path`s that its file names and globs match.
+
+    In a static source, a `str` with `*` or `?` is a glob and any other `str` is a file name, and a `Path` is
+    always a file name. Relative patterns start at the directory of the Zestfile that owns the source. A name
+    that doesn't exist, a directory, and a glob that matches no file are errors when the source is evaluated,
+    unless `allow_empty=True` allows the glob to match nothing. A source has no `Out`, `@creates`, `@modifies`,
+    `@cached`, `@test` or interactive run.
+
+    Args:
+        *args: A function (`@source`), or the file names and globs of a static source.
+        allow_empty: Accept a glob that matches nothing. Static sources only.
+        exclude: A list of names and globs, with the same rules as `args`, whose files the source leaves out;
+            `exclude=["vendor/**"]` leaves out everything below `vendor`. Static sources only.
+
+    Returns:
+        The source, which tasks use with `needs`.
 
     Raises:
-        TypeError: `allow_empty` or `exclude` on a dynamic source, or an argument that isn't a function, a name
-            or a glob, or an `exclude` that isn't a list of names and globs.
+        TypeError: `allow_empty` or `exclude` on a dynamic source, an argument that isn't a function, a name or
+            a glob, or an `exclude` that isn't a list of names and globs.
+
+    Examples:
+        ```python
+        # A static source: files and globs, relative to this Zestfile.
+        configs = source("config.toml", "configs/*.yaml")
+        rtl = source("**/*.sv", exclude=["vendor/**", "rtl/old_*.sv"])
+
+        # A dynamic source: a function, evaluated on every invocation.
+        @source
+        def tool_version() -> str:
+            return sh("synth-tool --version", quiet=True).out
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#sources.
     """
     if len(args) == 1 and isinstance(args[0], (TaskDecl, types.FunctionType)):
         if allow_empty:
@@ -291,13 +695,46 @@ def source(
 
 
 def creates(*paths: str) -> Callable[[object], TaskDecl]:
-    """Declare the paths a task writes at fixed places, relative to its Zestfile, as `@creates("gen/{block}.h")`.
-    A path can use the task's parameters. Several paths, and several uses of the decorator, add up."""
+    """Declare the paths a task writes at fixed places in the source tree, relative to its Zestfile.
+
+    Use it for the few outputs that have to live at a fixed place, such as generated files that other tools look
+    for. A path can use the task's parameters. Several paths, and several uses of the decorator, add up. A task
+    with `@creates` is cached.
+
+    Args:
+        *paths: The paths, as strings. Each can contain `{parameter}` fields.
+
+    Returns:
+        A decorator that adds the paths to a task function.
+
+    Raises:
+        TypeError: A path isn't a string, or the decorator is applied to something that isn't a task function.
+
+    Examples:
+        ```python
+        @creates("src/generated/{block}_regs.svh")
+        def regs(block: str, spec: Path = Path("spec/regs.yaml")):
+            ...
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#creates.
+    """
     for path in paths:
         if not isinstance(path, str):
             raise TypeError(f"@creates takes paths as strings, not {type(path).__name__}")
 
     def apply(fn: object) -> TaskDecl:
+        """Add the paths to a task.
+
+        Args:
+            fn: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `fn` isn't a task function.
+        """
         task = _task_of(fn, "creates")
         task.creates = (*task.creates, *paths)
         return task
@@ -306,12 +743,47 @@ def creates(*paths: str) -> Callable[[object], TaskDecl]:
 
 
 def modifies(*patterns: str) -> Callable[[object], TaskDecl]:
-    """Declare the files a task edits in place, as `@modifies("rtl/**/*.sv")`, relative to its Zestfile."""
+    """Declare the files a task edits in place, relative to its Zestfile.
+
+    Zest records the content of the matching files before and after each run, and restores the recorded
+    state instead of running the task again when the files match one it has seen. A change is therefore
+    applied at most once per file state. A task that has to apply every time, such as bumping a version
+    number, should be `@always`.
+
+    Args:
+        *patterns: Globs of the files the task edits, as strings.
+
+    Returns:
+        A decorator that adds the patterns to a task function.
+
+    Raises:
+        TypeError: A pattern isn't a string, or the decorator is applied to something that isn't a task function.
+
+    Examples:
+        ```python
+        @modifies("rtl/**/*.sv")
+        def fmt():
+            sh("formatter --in-place rtl")
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#modifies.
+    """
     for pattern in patterns:
         if not isinstance(pattern, str):
             raise TypeError(f"@modifies takes patterns as strings, not {type(pattern).__name__}")
 
     def apply(fn: object) -> TaskDecl:
+        """Add the patterns to a task.
+
+        Args:
+            fn: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `fn` isn't a task function.
+        """
         task = _task_of(fn, "modifies")
         task.modifies = (*task.modifies, *patterns)
         return task
@@ -320,14 +792,59 @@ def modifies(*patterns: str) -> Callable[[object], TaskDecl]:
 
 
 def always(fn: object) -> TaskDecl:
-    """Mark a task as never cached, even if it produces files."""
+    """Mark a task as not cached, even if it produces files.
+
+    Use it for utility tasks and tasks that fetch something. An `@always` task only reruns itself: the tasks
+    that depend on it rerun only if its result changes.
+
+    Args:
+        fn: The task function.
+
+    Returns:
+        The task, so decorators stack.
+
+    Raises:
+        TypeError: `fn` isn't a task function.
+
+    Examples:
+        ```python
+        @always
+        def fetch_models(*, out: Out):
+            sh("fetch-tool models", cwd=out)
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#which-tasks-are-cached.
+    """
     task = _task_of(fn, "always")
     task.flags |= ir.Flag.ALWAYS
     return task
 
 
 def test(fn: object) -> TaskDecl:
-    """Mark a task as a test. A test is cached: it is skipped while its inputs haven't changed."""
+    """Mark a task as a test.
+
+    A test is cached: it is skipped while its inputs haven't changed and it last passed. The pytest plugin
+    reports each test as it finishes, and a test that sweeps one of its own parameters appears once per point.
+
+    Args:
+        fn: The task function.
+
+    Returns:
+        The task, so decorators stack.
+
+    Raises:
+        TypeError: `fn` isn't a task function.
+
+    Examples:
+        ```python
+        @test
+        def sim_passes(seed: int = each(range(100)), result=needs(sim)):
+            if not result.passed:
+                raise TaskFailed(result.summary)
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#tests.
+    """
     task = _task_of(fn, "test")
     task.flags |= ir.Flag.TEST | ir.Flag.CACHED
     return task
@@ -340,11 +857,54 @@ def cached(
     version: object = None,
     fingerprint: Callable[..., object] | None = None,
 ) -> TaskDecl | Callable[[object], TaskDecl]:
-    """Mark a task as cached, as `@cached`, `@cached(local=...)`, `@cached(version=2)` or
-    `@cached(fingerprint=fn)`. A different `version` makes the task rerun; `fingerprint` is a function from an
-    output file to the bytes that stand for it when results are compared."""
+    """Mark a task as cached: it is skipped when its inputs haven't changed since it last succeeded.
+
+    A task that takes `Out` or uses `@creates` or `@modifies` is cached without this decorator. Use it for a
+    task that produces nothing but is worth skipping, such as a lint or a long check. Write it bare (`@cached`)
+    or with arguments (`@cached(version=2)`).
+
+    Args:
+        fn: The task function, when the decorator is written without arguments.
+        local: Patterns of files below the task's `Out` directory that stay in the output directory and aren't
+            copied into the cache. A cache hit then needs those files to be intact, or the task reruns. A
+            restore that would remove one stops with an error unless `--force` is given.
+        version: A number or other value that is part of the task's inputs. Changing it makes the task rerun.
+        fingerprint: A function from an output file to the bytes that stand for it when results are compared,
+            such as one that strips a timestamp. The files themselves are stored and restored unchanged.
+
+    Returns:
+        The task, or a decorator when `fn` is None.
+
+    Raises:
+        TypeError: The decorator is applied to something that isn't a task function.
+
+    Examples:
+        ```python
+        @cached(version=2)
+        def lint(files=needs(source("rtl/**/*.sv"))):
+            sh(t"linter {files}")
+
+        @cached(fingerprint=_strip_timestamps)
+        @creates("src/generated/{block}_regs.svh")
+        def regs(block: str, spec: Path = Path("spec/regs.yaml")):
+            ...
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#which-tasks-are-cached.
+    """
 
     def apply(f: object) -> TaskDecl:
+        """Mark a task as cached with the decorator's arguments.
+
+        Args:
+            f: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `f` isn't a task function.
+        """
         task = _task_of(f, "cached")
         task.flags |= ir.Flag.CACHED
         task.local = tuple(local)
@@ -356,9 +916,23 @@ def cached(
 
 
 class ParameterDecl:
-    """A shared parameter: a function that turns a command-line value into the value tasks receive."""
+    """A shared parameter: a function that turns a command-line value into the value tasks receive.
+
+    Attributes:
+        fn: The function the Zestfile defined.
+        name: The function's name, which is the name of the parameter.
+        choices: A function that lists the accepted values, or None.
+        definition: Filled in by `frontend.values` when the signature is first read; None before.
+        owner: The module name of the Zestfile that defined it, or None.
+    """
 
     def __init__(self, fn: types.FunctionType, choices: Callable[[], Iterable[object]] | None = None) -> None:
+        """Wrap a function as a shared parameter.
+
+        Args:
+            fn: The function the Zestfile defined.
+            choices: A function that lists the accepted values, or None.
+        """
         self.fn = fn
         self.name = fn.__name__
         self.choices = choices
@@ -367,16 +941,62 @@ class ParameterDecl:
         self.__doc__ = fn.__doc__
 
     def __call__(self, *args: object, **kwargs: object) -> object:
+        """Call the function directly with the given arguments.
+
+        Args:
+            *args: Positional arguments for the function.
+            **kwargs: Keyword arguments for the function.
+
+        Returns:
+            What the function returns.
+        """
         return self.fn(*args, **kwargs)
 
     def __repr__(self) -> str:
+        """The parameter's name in angle brackets."""
         return f"<parameter {self.name}>"
 
 
 def parameter(
     fn: types.FunctionType | None = None, *, choices: Callable[[], Iterable[object]] | None = None
 ) -> ParameterDecl | Callable[[types.FunctionType], ParameterDecl]:
-    """Define a shared parameter. `choices` is a function that lists the values the parameter accepts."""
+    """Define a parameter once for every task of the Zestfile that has a parameter of that name.
+
+    The function takes one argument, which Zest reads from the command line using that argument's type
+    hint and default. What the function returns is the value tasks receive. The function's docstring is shown
+    by `zest` and `--help`. An exception the function raises is reported as a usage error with its message.
+
+    Args:
+        fn: The function, when the decorator is written without arguments.
+        choices: A function that lists the accepted values, for choices that can't be a `Literal` because they
+            depend on the project's contents. Tab completion, "did you mean" errors and listings use them. It
+            runs whenever the choices are shown, so keep it cheap.
+
+    Returns:
+        The parameter, or a decorator when `fn` is None.
+
+    Raises:
+        UsageError: The function doesn't take exactly one argument. Zest reports this when it first needs the
+            parameter.
+
+    Examples:
+        ```python
+        @parameter
+        def board(name: Literal["small", "large"] = "small") -> Board:
+            '''Target board.'''
+            board = BOARDS[name]
+            if not board.is_available():
+                raise ValueError(f"{name} isn't available on this machine")
+            return board
+
+        @parameter(choices=lambda: _list_top_modules())
+        def top(name: str = "soc") -> str:
+            '''Top-level module.'''
+            return name
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#shared-parameters-parameter.
+    """
     if fn is not None:
         return ParameterDecl(fn, choices)
     return lambda f: ParameterDecl(f, choices)

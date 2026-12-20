@@ -11,8 +11,18 @@ from zest.session.loading import Zestfiles
 
 
 def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str, bool]]:
-    """(name, one-line description, cached) for each task, in the order the Zestfile defines them. A task is
-    marked cached from its declarations: it produces files or is `@cached` or `@test`, and isn't `@always` or `@interactive`."""
+    """List the tasks for the task list: name, one-line description and whether it is cached.
+
+    The tasks come in the order the Zestfile defines them. A task is marked cached from its declarations: it
+    produces files or is `@cached` or `@test`, and isn't `@always` or `@interactive`.
+
+    Args:
+        specs: The specs of the Zestfile's tasks.
+        show_all: Include hidden tasks.
+
+    Returns:
+        One `(name, description, cached)` tuple for each task.
+    """
     return [
         (
             name,
@@ -27,13 +37,30 @@ def task_list(specs: dict[str, TaskSpec], show_all: bool) -> list[tuple[str, str
 
 
 def shared_parameters(zestfiles: Zestfiles) -> list[tuple[str, str, str, str]]:
-    """The `@parameter`s of the nearest Zestfile as (name, type or choices, description, default)."""
+    """List the `@parameter`s of the nearest Zestfile.
+
+    Args:
+        zestfiles: The loaded Zestfiles.
+
+    Returns:
+        One `(name, type or choices, description, default)` tuple for each parameter; empty when there is no
+        Zestfile.
+    """
     loaded = zestfiles.nearest_loaded()
     return [tuple(row) for row in values.shared_rows(loaded)] if loaded is not None else []
 
 
 class TaskHelp:
-    """What `--help` shows about one requested task: its name, documentation, parameters, needs and outputs."""
+    """What `--help` shows about one requested task: its name, documentation, parameters, needs and outputs.
+
+    Attributes:
+        name: The task's name.
+        doc: The task's docstring.
+        rows: (name, type or choices, description, status and origin) for each parameter.
+        outputs: The output directories.
+        args: The names of the `*args` parameters.
+        needs: (dependency, what it depends on in turn) for each dependency, nearest first.
+    """
 
     __slots__ = ("args", "doc", "name", "needs", "outputs", "rows")
 
@@ -46,6 +73,16 @@ class TaskHelp:
         args: list[str],
         needs: list[tuple[str, list[str]]],
     ) -> None:
+        """Hold what `--help` shows.
+
+        Args:
+            name: The task's name.
+            doc: The task's docstring.
+            rows: (name, type or choices, description, status and origin) for each parameter.
+            outputs: The output directories.
+            args: The names of the `*args` parameters.
+            needs: (dependency, what it depends on in turn) for each dependency, nearest first.
+        """
         self.name = name
         self.doc = doc
         self.rows = rows  # (name, type or choices, description, status and origin) per parameter
@@ -55,9 +92,20 @@ class TaskHelp:
 
 
 def task_help(plan: Plan, resolved: list[values.Resolved], index: int, locations: list[str]) -> TaskHelp:
-    """The parameters of a task and of everything it depends on, each with the task it comes from and
+    """Collect what `--help` shows for a task.
+
+    That is the parameters of the task and of everything it depends on, each with the task it comes from and
     where its value comes from, the pass-through arguments, the dependency chain and where outputs go.
-    `locations` are the output directories of the task's runs, which are known when no value is missing."""
+
+    Args:
+        plan: The declared shape of the requested tasks.
+        resolved: The resolved runs of `plan`.
+        index: The request in `plan` to describe.
+        locations: The output directories of the task's runs, which are known when no value is missing.
+
+    Returns:
+        The help for the task.
+    """
     root = resolved[index]
     spec = root.request.spec
     merged: dict[str, tuple[values.Row, list[str]]] = {}

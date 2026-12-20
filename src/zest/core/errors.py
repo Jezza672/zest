@@ -1,23 +1,29 @@
-"""The exceptions that set zest's exit code, which `surfaces/cli` exits with (J49), and `CallbackError`, which a callback
-returns when it can't give a value."""
+"""The exceptions that set zest's exit code, which `surfaces/cli` exits with (J49).
+
+Also `CallbackError`, which a callback returns when it can't give a value.
+"""
 
 from typing import NamedTuple
 
 
 class ZestError(Exception):
-    """Base class. `exit_code` is what `zest` exits with when the error reaches the top."""
+    """Base class of the errors that end `zest` with a message.
+
+    Attributes:
+        exit_code: What `zest` exits with when the error reaches the top.
+    """
 
     exit_code = 1
 
 
 class UsageError(ZestError):
-    """The command line, a Zestfile or the environment is wrong; nothing ran."""
+    """The command line, a Zestfile or the environment is wrong, and nothing ran."""
 
     exit_code = 2
 
 
 class CheckError(ZestError):
-    """A check before anything runs failed (output conflicts, resources, required executors)."""
+    """A check made before anything runs failed: output conflicts, resources or required executors."""
 
     exit_code = 2
 

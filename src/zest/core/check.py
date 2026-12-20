@@ -1,5 +1,8 @@
-"""Checks before anything runs (wiki Architecture §4): structural errors, runs that write the same place, and runs
-that read what another run writes without being ordered after it."""
+"""Checks made before anything runs (wiki Architecture §4).
+
+They find structural errors, runs that write the same place, and runs that read what another run writes
+without being ordered after it.
+"""
 
 import os
 from collections.abc import Iterable, Mapping, Sequence
@@ -15,7 +18,7 @@ ERRORS_SHOWN = 5  # check errors listed together
 
 
 class Reader(IntEnum):
-    """What reads the paths of a `RunPaths`."""
+    """What reads the paths of a `RunPaths`: a task, a function source or a static source."""
 
     TASK = 0
     SOURCE = 1  # a source that is a function
@@ -26,6 +29,7 @@ class RunPaths(NamedTuple):
     """What a run writes and reads, for checking it against other runs."""
 
     run: RunId
+    """The id of the run these paths belong to."""
     label: str
     """Names the run in messages: its name and values."""
     name: str
@@ -33,18 +37,30 @@ class RunPaths(NamedTuple):
     task: TaskId
     """The task's key."""
     writes: tuple[Write, ...] = ()
+    """The paths the run writes."""
     reads: tuple[str, ...] = ()
-    """Absolute paths."""
+    """The absolute paths the run reads."""
     kind: Reader = Reader.TASK
+    """What reads the paths."""
     values: tuple[tuple[str, bytes], ...] = ()
-    """The keyed values behind the run's parameters; they tell a hash clash from two runs that differ only in `Unkeyed` values."""
+    """The keyed values behind the run's parameters.
+
+    They tell a hash clash from two runs that differ only in `Unkeyed` values.
+    """
 
 
 def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
-    """The structural errors of the tasks in `graph`.
+    """Find the structural errors of the tasks in a graph.
 
     A link may only fix or sweep a parameter that its target takes as a value. The error names the task that
-    declares the link, the parameter and the target. Returns an empty list when the graph is sound.
+    declares the link, the parameter and the target.
+
+    Args:
+        graph: The graph to check.
+        specs: The spec of every task in the graph.
+
+    Returns:
+        One error for each bad link; empty when the graph is sound.
     """
     errors: list[CheckError] = []
     for tid in dict.fromkeys(run.task for run in graph.runs.values()):
@@ -64,12 +80,31 @@ def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
 
 
 def ordered(graph: Graph, a: RunId, b: RunId) -> bool:
-    """Whether the graph has a path between `a` and `b`, in either direction: one waits, directly or not, for
-    the other. A fan-out that hasn't expanded counts through the runs whose results it waits for."""
+    """Say whether one of two runs waits, directly or not, for the other.
+
+    A fan-out that hasn't expanded counts through the runs whose results it waits for.
+
+    Args:
+        graph: The graph the runs are in.
+        a: One run.
+        b: The other run.
+
+    Returns:
+        True when `a` waits for `b` or `b` waits for `a`.
+    """
     return b in _waits_for(graph, a) or a in _waits_for(graph, b)
 
 
 def _waits_for(graph: Graph, start: RunId) -> set[RunId]:
+    """Find every run that a run waits for, directly or not.
+
+    Args:
+        graph: The graph the run is in.
+        start: The run.
+
+    Returns:
+        The ids of all the runs `start` waits for, not including `start`.
+    """
     found: set[RunId] = set()
     todo = [start]
     while todo:
@@ -93,6 +128,11 @@ class AccessSet:
     """
 
     def __init__(self, graph: Graph) -> None:
+        """Start with an empty set.
+
+        Args:
+            graph: The graph that decides which runs are ordered.
+        """
         self.graph = graph
         self._writes: PathTrie[tuple[RunPaths, Write]] = PathTrie()
         self._reads: PathTrie[RunPaths] = PathTrie()
@@ -100,15 +140,26 @@ class AccessSet:
         self._held: dict[RunId, list[tuple[PathTrie[Any], str, Any]]] = {}  # per run: (trie, path, owner) it put in
 
     def forget(self, runs: Iterable[RunId]) -> None:
-        """Take everything the runs `runs` added out of the set, as when the runs aren't going to be scheduled."""
+        """Take everything some runs added out of the set, as when the runs aren't going to be scheduled.
+
+        Args:
+            runs: The runs to forget.
+        """
         self._seen.clear()
         for run_id in runs:
             for trie, path, owner in self._held.pop(run_id, ()):
                 trie.remove(path, owner)
 
     def add_writes(self, run: RunPaths) -> list[CheckError]:
-        """Record what `run` writes. Returns the conflicts with writes already recorded, and with reads
-        already recorded that the graph doesn't order."""
+        """Record what a run writes.
+
+        Args:
+            run: The run and its paths.
+
+        Returns:
+            The conflicts with writes already recorded, and with reads already recorded that the graph doesn't
+            order.
+        """
         errors: list[CheckError] = []
         self._seen.clear()
         for write in run.writes:
@@ -125,8 +176,15 @@ class AccessSet:
         return errors
 
     def add_reads(self, run: RunPaths) -> list[CheckError]:
-        """Record what `run` reads. Returns an error for each write by another run that is inside, around or
-        the same as a path it reads, and that the graph doesn't order before or after `run`."""
+        """Record what a run reads.
+
+        Args:
+            run: The run and its paths.
+
+        Returns:
+            An error for each write by another run that is inside, around or the same as a path `run` reads, and
+            that the graph doesn't order before or after `run`.
+        """
         errors: list[CheckError] = []
         key = tuple(run.reads)
         found = self._seen.get(key)
@@ -146,8 +204,17 @@ class AccessSet:
 
 
 def check_access(graph: Graph, runs: Sequence[RunPaths], access: AccessSet | None = None) -> list[CheckError]:
-    """The errors among `runs`: writes that collide, then reads of what another run writes. The runs are
-    added to `access` when it is given, so that later runs are checked against them."""
+    """Find the errors among some runs: writes that collide, then reads of what another run writes.
+
+    Args:
+        graph: The graph the runs are in.
+        runs: The runs and their paths.
+        access: The set to add the runs to, so that later runs are checked against them. Without it, a new set
+            is used and dropped.
+
+    Returns:
+        The errors, with all write conflicts before the read conflicts.
+    """
     access = AccessSet(graph) if access is None else access
     errors: list[CheckError] = []
     for run in runs:
@@ -158,8 +225,16 @@ def check_access(graph: Graph, runs: Sequence[RunPaths], access: AccessSet | Non
 
 
 def format_errors(errors: Sequence[CheckError]) -> str:
-    """The messages of `errors` one after another, each once. At most `ERRORS_SHOWN` are listed, followed by
-    how many more there are."""
+    """Join error messages into the text shown to the user, each message once.
+
+    At most `ERRORS_SHOWN` are listed, followed by how many more there are.
+
+    Args:
+        errors: The errors to show.
+
+    Returns:
+        The messages, one per line; empty when there are no errors.
+    """
     messages = list(dict.fromkeys(e.args[0] for e in errors))
     shown = messages[:ERRORS_SHOWN]
     if len(messages) > ERRORS_SHOWN:
@@ -168,6 +243,14 @@ def format_errors(errors: Sequence[CheckError]) -> str:
 
 
 def _verb(write: Write) -> str:
+    """Choose the verb a message uses for a write.
+
+    Args:
+        write: The write.
+
+    Returns:
+        "creates", "modifies" or "writes", by the kind of the write.
+    """
     return {WriteKind.CREATES: "creates", WriteKind.MODIFIES: "modifies"}.get(write.kind, "writes")
 
 
@@ -178,6 +261,19 @@ _ONE_WRITER = (
 
 
 def _write_conflict(run: RunPaths, write: Write, other: RunPaths, other_write: Write, path: str) -> CheckError:
+    """Build the error for two runs that write the same path, or one inside the other.
+
+    Args:
+        run: The run being added.
+        write: The write of `run` that overlaps.
+        other: The run that is already in the set.
+        other_write: The write of `other` that overlaps.
+        path: The path of `other_write`.
+
+    Returns:
+        The error, with a hint for how to fix it. A hash clash and a pair of runs that differ only in `Unkeyed` values
+        get their own wording.
+    """
     mine, theirs = write.path, path
     if mine == theirs and run.task == other.task and write.hashed and other_write.hashed and run.values != other.values:
         return CheckError(
@@ -202,17 +298,39 @@ def _write_conflict(run: RunPaths, write: Write, other: RunPaths, other_write: W
 
 
 def _directory(path: str) -> str:
+    """Add a trailing `/` to a path that doesn't have one.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The path with a single trailing `/`.
+    """
     return path.rstrip("/") + "/"
 
 
 def _shown(write: Write) -> str:
-    """A written path as a message names it: an output directory ends in `/`."""
+    """Spell a written path the way a message names it.
+
+    Args:
+        write: The write.
+
+    Returns:
+        The path, with a trailing `/` when it is an output directory.
+    """
     return _directory(write.path) if write.kind == WriteKind.OUT else write.path
 
 
 def _relative(path: str, base: str) -> str:
-    """`path` relative to `base` with `/` separators, as an `exclude` pattern that starts at `base` names it.
-    A path on another drive is returned as it is."""
+    """Shorten a path to the form an `exclude` pattern that starts at a base uses.
+
+    Args:
+        path: The path to shorten.
+        base: The directory the patterns start from.
+
+    Returns:
+        The path relative to `base`, with `/` separators. A path on another drive is returned as it is.
+    """
     try:
         return os.path.relpath(path, base).replace(os.sep, "/")
     except ValueError:
@@ -220,12 +338,30 @@ def _relative(path: str, base: str) -> str:
 
 
 def _contains(outer: str, inner: str) -> bool:
+    """Say whether a path is inside a directory.
+
+    Args:
+        outer: The directory.
+        inner: The path to test.
+
+    Returns:
+        True when `inner` starts with `outer` followed by `/`.
+    """
     return inner.startswith(outer.rstrip("/") + "/")
 
 
 def _read_conflict(reader: RunPaths, path: str, writer: RunPaths, write: Write) -> CheckError:
-    """The error for a run, or a source function that finished, that reads or returns `path` where the run
-    `writer` writes `write` and nothing orders them."""
+    """Build the error for a run, or a source function that finished, that reads or returns a written path.
+
+    Args:
+        reader: The run that reads.
+        path: The path it reads.
+        writer: The run that writes, with nothing ordering it against `reader`.
+        write: The write of `writer` that overlaps `path`.
+
+    Returns:
+        The error, with a hint for how to order the two runs or narrow what the reader reads.
+    """
     verb = _verb(write)
     label = f"`{reader.label}`"
     made = f"`{writer.label}` {verb}"
@@ -249,13 +385,24 @@ def _read_conflict(reader: RunPaths, path: str, writer: RunPaths, write: Write) 
 def static_source_conflict(
     source: RunPaths, path: str, writer: RunPaths, write: Write, pattern: str, base: str
 ) -> CheckError:
-    """The error for a static source `source` whose pattern `pattern` covers `path`, which the run `writer`
-    writes as `write`. A static source isn't ordered after anything, so the files it lists can't depend on a
-    task. `base` is the directory the source's patterns start from, which paths in the hint are relative to.
+    """Build the error for a static source whose pattern covers a path that a run writes.
+
+    A static source isn't ordered after anything, so the files it lists can't depend on a task.
 
     For an output directory the hint is to narrow the pattern or leave the directory out. For a created path
     it also says how to list the files after the task. For a directory that a task modifies, leaving it out
     would empty the source, so the hint is to narrow the pattern or list the files after the task.
+
+    Args:
+        source: The static source.
+        path: The path its pattern covers.
+        writer: The run that writes the path.
+        write: The write of `writer` that covers `path`.
+        pattern: The source's pattern that reaches `path`.
+        base: The directory the source's patterns start from, which paths in the hint are relative to.
+
+    Returns:
+        The error, with the hint that fits the kind of write.
     """
     label = f"`{source.label}`"
     shown = _relative(path, base)

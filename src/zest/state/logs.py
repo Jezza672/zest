@@ -35,12 +35,18 @@ HEADER = struct.Struct(">cdI")
 
 
 class LogRecord(NamedTuple):
+    """One record of a log."""
+
     kind: bytes
+    """The record's `LogKind` tag."""
     time: float
+    """When the record was written, as seconds since the epoch."""
     data: bytes
+    """What was written."""
 
     @property
     def quiet(self) -> bool:
+        """Whether the record is output that isn't for display."""
         return self.kind in (LogKind.QUIET_STDOUT, LogKind.QUIET_STDERR)
 
 
@@ -48,11 +54,22 @@ class LogWriter:
     """Appends records to a log file. A record is written under a lock, so records don't interleave."""
 
     def __init__(self, path: str) -> None:
+        """Open a log file for appending, creating it when it doesn't exist.
+
+        Args:
+            path: The log file.
+        """
         self.path = path
         self._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         self._lock = threading.Lock()
 
     def write(self, kind: LogKind, data: bytes) -> None:
+        """Append one record. Empty data writes nothing.
+
+        Args:
+            kind: The record's kind.
+            data: What to record.
+        """
         if not data:
             return
         record = HEADER.pack(kind, time.time(), len(data)) + data
@@ -62,6 +79,7 @@ class LogWriter:
                 view = view[os.write(self._fd, view) :]
 
     def close(self) -> None:
+        """Close the file. Closing twice is harmless."""
         with self._lock:
             if self._fd >= 0:
                 os.close(self._fd)
@@ -69,9 +87,15 @@ class LogWriter:
 
 
 def parse(buffer: bytes) -> tuple[list[LogRecord], int]:
-    """The complete records at the start of `buffer`, and how many bytes they took.
+    """Split a buffer into records.
 
     A record that has only partly arrived is left for the next call.
+
+    Args:
+        buffer: The bytes of a log, or the start of one.
+
+    Returns:
+        The complete records at the start of `buffer`, and how many bytes they took.
     """
     records = []
     pos = 0
@@ -87,20 +111,46 @@ def parse(buffer: bytes) -> tuple[list[LogRecord], int]:
 
 
 def read_all(path: str) -> list[LogRecord]:
+    """Read every complete record of a live log.
+
+    Args:
+        path: The log file.
+
+    Returns:
+        The records, in order. A record that is only partly written at the end of the file is left out.
+
+    Raises:
+        OSError: The file can't be read.
+    """
     with open(path, "rb") as f:
         return parse(f.read())[0]
 
 
 def stored_path(layout: Layout, log_id: str) -> str:
-    """Where the finished log `log_id` is kept."""
+    """Find where a finished log is kept.
+
+    Args:
+        layout: The project's `.zest/`.
+        log_id: The log's id.
+
+    Returns:
+        The path under `logs/`.
+    """
     return layout.sub("logs", log_id)
 
 
 def store(layout: Layout, live_path: str, log_id: str) -> bool:
-    """Compress the live log at `live_path` into `.zest/logs/<log_id>`.
+    """Compress a live log into `.zest/logs/<log_id>`.
 
-    An empty log is stored too, because a run that printed nothing has a log. Returns False, and stores
-    nothing, when the live log is missing.
+    An empty log is stored too, because a run that printed nothing has a log.
+
+    Args:
+        layout: The project's `.zest/`.
+        live_path: The live log file.
+        log_id: The id to store it under.
+
+    Returns:
+        False, with nothing stored, when the live log is missing; True otherwise.
     """
     try:
         with open(live_path, "rb") as f:
@@ -113,7 +163,15 @@ def store(layout: Layout, live_path: str, log_id: str) -> bool:
 
 
 def read_stored(layout: Layout, log_id: str) -> list[LogRecord] | None:
-    """The records of the finished log `log_id`, or None when it isn't stored."""
+    """Read a finished log.
+
+    Args:
+        layout: The project's `.zest/`.
+        log_id: The log's id.
+
+    Returns:
+        The records; None when the log isn't stored or can't be decompressed.
+    """
     try:
         with open(stored_path(layout, log_id), "rb") as f:
             data = zstd.decompress(f.read())

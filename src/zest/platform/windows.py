@@ -7,7 +7,22 @@ from zest.platform import unsupported
 
 
 def _stub(operation: str) -> Callable[..., Never]:
+    """Make a function that stands in for an operation Windows doesn't support.
+
+    Args:
+        operation: What the operation does, as a phrase such as "cloning a file".
+
+    Returns:
+        A function that accepts any arguments and raises `PlatformError`.
+    """
+
     def fail(*args: object, **kwargs: object) -> Never:
+        """Raise `PlatformError` for the operation.
+
+        Args:
+            *args: Ignored.
+            **kwargs: Ignored.
+        """
         raise unsupported("Windows", operation)
 
     fail.__name__ = operation.replace(" ", "_")

@@ -29,31 +29,57 @@ class Outcome(StrEnum):
 
 
 class RunRecord(NamedTuple):
-    """A run as it is remembered. `components` is the key component map (name to hex), None for a run that
-    has no key. `entry` names the cache entry the run stored, None when it stored none. `values` are the
-    (name, text) pairs of the run's keyed values."""
+    """A run as it is remembered."""
 
     task: str
+    """The task's name."""
     task_id: str
+    """The task's id."""
     assignment: str
+    """The digest of the run's keyed parameter assignment, which names the history file."""
     values: tuple[tuple[str, str], ...]
+    """The (name, text) pairs of the run's keyed values."""
     outcome: Outcome
+    """How the run ended."""
     started: float
+    """When the run started, as seconds since the epoch."""
     duration: float
+    """How long the run took, in seconds."""
     key: str | None
+    """The run's cache key in hex; None for a run that has no key."""
     components: dict[str, str] | None
+    """The key component map, name to hex; None for a run that has no key."""
     log: str | None
+    """The id of the run's stored log."""
     entry: str | None
+    """The cache entry the run stored; None when it stored none."""
     listings: tuple[str, ...]
+    """The digests of the listings the record refers to."""
     snapshots: tuple[str, ...]
+    """The digests of the Zestfile snapshots the run ran from."""
 
 
 def record_path(layout: Layout, task_id: str, assignment: str) -> str:
+    """Find the history file for a parameter assignment.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        assignment: The assignment's digest.
+
+    Returns:
+        The path under `history/`.
+    """
     return layout.sub("history", task_id, assignment)
 
 
 def write(layout: Layout, record: RunRecord) -> None:
-    """Replace the history of the record's parameter assignment with `record`."""
+    """Replace the history of the record's parameter assignment with the record.
+
+    Args:
+        layout: The project's `.zest/`.
+        record: The run's record.
+    """
     path = record_path(layout, record.task_id, record.assignment)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     raw = {"format": FORMAT, **record._asdict()}
@@ -61,7 +87,16 @@ def write(layout: Layout, record: RunRecord) -> None:
 
 
 def read(layout: Layout, task_id: str, assignment: str) -> RunRecord | None:
-    """The latest record of a parameter assignment, or None when there is none or it can't be read."""
+    """Read the latest record of a parameter assignment.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        assignment: The assignment's digest.
+
+    Returns:
+        The record; None when there is none or it can't be read.
+    """
     try:
         with open(record_path(layout, task_id, assignment), "rb") as f:
             raw = json.load(f)
@@ -77,12 +112,28 @@ def read(layout: Layout, task_id: str, assignment: str) -> RunRecord | None:
 
 
 def listing_path(layout: Layout, digest: str) -> str:
+    """Find the stored listing with a digest.
+
+    Args:
+        layout: The project's `.zest/`.
+        digest: The listing's digest.
+
+    Returns:
+        The path under `state/listings/`.
+    """
     return layout.sub("state", "listings", digest)
 
 
 def store_listing(layout: Layout, digest: str, data: bytes) -> None:
-    """Keep the listing `digest`, once. One that is already stored is touched, so that the tidy-up sees it was
-    used just now."""
+    """Keep a listing, once.
+
+    One that is already stored is touched, so that the tidy-up sees it was used just now.
+
+    Args:
+        layout: The project's `.zest/`.
+        digest: The listing's digest.
+        data: The listing's bytes.
+    """
     path = listing_path(layout, digest)
     if os.path.exists(path):
         try:
@@ -96,6 +147,15 @@ def store_listing(layout: Layout, digest: str, data: bytes) -> None:
 
 
 def read_listing(layout: Layout, digest: str) -> bytes | None:
+    """Read a stored listing.
+
+    Args:
+        layout: The project's `.zest/`.
+        digest: The listing's digest.
+
+    Returns:
+        The listing's bytes; None when it isn't stored.
+    """
     try:
         with open(listing_path(layout, digest), "rb") as f:
             return f.read()

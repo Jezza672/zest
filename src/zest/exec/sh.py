@@ -1,4 +1,7 @@
-"""`sh`: run a shell command, forward its output and capture it (Zestfiles.md, Helpers)."""
+"""The `sh` helper: runs a shell command from a task, forwards its output to the terminal and captures it.
+
+`zest.sh` loads this module on first use, so a Zestfile's top level doesn't import `subprocess` or `threading`.
+"""
 
 import errno
 import os
@@ -14,40 +17,98 @@ from zest.state import logs
 
 
 class ShError(Exception):
-    """A command exited with a non-zero code and `check` was on."""
+    """Raised by `sh` when a command exits with a non-zero code and `check` is on.
+
+    The task that doesn't catch it fails. `result` holds the captured output and the exit code.
+
+    Attributes:
+        result: What the command printed and its exit code.
+    """
 
     def __init__(self, message: str, result: ShResult) -> None:
+        """Record the failure.
+
+        Args:
+            message: The text of the error, which names the exit code and the command.
+            result: What the command printed and its exit code.
+        """
         super().__init__(message)
         self.result = result
 
 
 class ShResult:
+    """What a command run by `sh` printed and its exit code.
+
+    Attributes:
+        out: Captured standard output.
+        err: Captured standard error.
+        code: The exit code.
+
+    Examples:
+        ```python
+        result = sh("echo hello")
+        result.out    # captured stdout
+        result.err    # captured stderr
+        result.code   # exit code
+        ```
+    """
+
     __slots__ = ("code", "err", "out")
 
     def __init__(self, out: str, err: str, code: int) -> None:
+        """Hold the captured output and exit code of a command.
+
+        Args:
+            out: Captured standard output.
+            err: Captured standard error.
+            code: The exit code.
+        """
         self.out = out
         self.err = err
         self.code = code
 
     def __repr__(self) -> str:
+        """The exit code and both captured streams."""
         return f"ShResult(code={self.code}, out={self.out!r}, err={self.err!r})"
 
 
 def _quote_items(value: Iterable[object]) -> str:
+    """Quote each item for the shell and join them with spaces.
+
+    Args:
+        value: The items of a list or other iterable put into a t-string.
+
+    Returns:
+        The quoted items, separated by spaces.
+    """
     return " ".join(shlex.quote(_text(item)) for item in value)
 
 
 def _text(value: object) -> str:
+    """Turn a value put into a command into text.
+
+    Args:
+        value: The value from the t-string.
+
+    Returns:
+        A file name decoded from `bytes`, otherwise `str(value)`.
+    """
     if isinstance(value, bytes):
         return os.fsdecode(value)
     return str(value)
 
 
 def render(template: Template) -> tuple[str, list[str]]:
-    """The command text for a t-string, with each value quoted, and the warnings about it.
+    """Build the command text for a t-string, with each value quoted for the shell.
 
     A list or other iterable becomes separate arguments. A value that already has quotes around it in
     the template gets a warning, because the quoting is then usually wrong.
+
+    Args:
+        template: The t-string a task passed to `sh`.
+
+    Returns:
+        The command text, and the warnings about the template, in the order the values appear.
     """
     parts: list[str] = []
     warnings: list[str] = []
@@ -78,6 +139,12 @@ def render(template: Template) -> tuple[str, list[str]]:
 
 
 def _forward(fd: int, data: bytes) -> None:
+    """Write command output to the terminal, after Python's own buffered output so the order is kept.
+
+    Args:
+        fd: The file descriptor: 1 for standard output, 2 for standard error.
+        data: The bytes to write.
+    """
     sys.stdout.flush()
     sys.stderr.flush()
     view = memoryview(data)
@@ -94,7 +161,47 @@ def sh(
     env: Mapping[str, object] | None = None,
     shell: str | None = None,
 ) -> ShResult:
-    """Run `command` (a string or a t-string) in a shell and return its `ShResult`."""
+    """Run a shell command from a task, forward its output to the terminal and capture it.
+
+    The output goes to the terminal unless `quiet` is on, and is also captured in the task's log. A
+    non-zero exit code raises `ShError`, so the task fails, unless `check` is off.
+
+    Use a t-string to put values into a command. `sh` quotes each value for you and expands a list, or any
+    other iterable, into separate arguments. Don't put quotes around a value yourself: Zest warns about that, and
+    about an f-string with values in it, because both usually mean the quoting is wrong. A plain string is fine
+    for a command with no values in it.
+
+    Args:
+        command: The command, as a string or a t-string.
+        quiet: Capture the output in the task's log without forwarding it to the terminal.
+        check: Raise `ShError` when the exit code isn't zero. Turn it off to handle the exit code yourself.
+        cwd: The working directory for the command. Without it, the directory of the Zestfile that defines the
+            task.
+        env: Variables to add to the environment the command inherits. A value of None removes a variable.
+        shell: The shell to run the command with. Without it, the system default.
+
+    Returns:
+        The captured output and the exit code.
+
+    Raises:
+        TypeError: `command` is neither a string nor a t-string.
+        ShError: The command exited with a non-zero code and `check` is on.
+        OSError: `cwd` doesn't exist, or `shell` can't be run. A command that doesn't exist exits with code 127
+            and raises `ShError`.
+
+    Examples:
+        ```python
+        result = sh("echo hello")
+        print(result.out, result.code)
+
+        srcs = [Path("rtl/a b.sv"), Path("rtl/c.sv")]
+        sh(t"lint-tool --top {top} {srcs}")    # runs: lint-tool --top soc 'rtl/a b.sv' rtl/c.sv
+
+        sh("synth-tool --version", quiet=True, env={"TOOL_HOME": "/opt/tool", "DEBUG": None})
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#sh.
+    """
     if isinstance(command, Template):
         text, warnings = render(command)
         for warning in warnings:
@@ -116,6 +223,18 @@ def sh(
     cwd_arg = os.fspath(cwd) if cwd is not None else None
 
     def spawn(argv: str | list[str], use_shell: bool) -> subprocess.Popen:
+        """Start the command with its output piped back.
+
+        Args:
+            argv: The command text, or the program and its arguments.
+            use_shell: Run `argv` through the system shell.
+
+        Returns:
+            The started process.
+
+        Raises:
+            OSError: The program or shell can't be started.
+        """
         return subprocess.Popen(
             argv, shell=use_shell, cwd=cwd_arg, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )

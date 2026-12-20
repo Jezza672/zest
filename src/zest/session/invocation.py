@@ -1,5 +1,6 @@
-"""One invocation of a command that runs tasks or plans them: the lifecycle, one step at a time (wiki
-Architecture §1, *Lifecycle of an invocation*).
+"""One invocation of a command that runs tasks or plans them, one step at a time.
+
+See wiki Architecture §1, *Lifecycle of an invocation*.
 
 Each step is a method that returns what the next step needs: the project's workspace, the loaded Zestfiles, the
 checked graph and the exit code. The work of a step is done by the module that owns it: `loading`, `graphing`,
@@ -41,7 +42,10 @@ class Invocation:
         """Whether a task or source has failed, which decides the exit code."""
 
     def run(self) -> int:
-        """Run the tasks the command line names (lifecycle steps 3 to 9).
+        """Run the tasks the command line names.
+
+        It loads the Zestfiles, builds and checks the graph, executes it and finishes (wiki Architecture §1,
+        *Lifecycle of an invocation*).
 
         Returns:
             0 when everything succeeded, `RunFailed.exit_code` when a task or source failed.
@@ -58,7 +62,7 @@ class Invocation:
             return RunFailed.exit_code if built is None else runner.execute(built)
 
     def plan(self) -> list[PlanRow] | None:
-        """What a run would do, for `--plan` (lifecycle step 8).
+        """Work out what a run would do, for `--plan` (wiki Architecture §1, *Lifecycle of an invocation*).
 
         Sources are evaluated while the graph is built, so that the number of runs is known. A source that
         fails is reported. Without `--keep-going` there is no plan. With it, the plan shows the source as failed
@@ -74,8 +78,10 @@ class Invocation:
             return None if built is None else planning.plan_rows(zestfiles, built.graph, built.evaluation)
 
     def start(self, workspace: Workspace) -> LocalExecutor:
-        """Create `.zest/` and start the first worker, so that its start-up overlaps loading the Zestfiles and expanding the graph (wiki
-        Architecture §1, *Lifecycle of an invocation*).
+        """Create `.zest/` and start the first worker.
+
+        The worker's start-up then overlaps loading the Zestfiles and expanding the graph (wiki Architecture §1,
+        *Lifecycle of an invocation*).
 
         Args:
             workspace: The project's workspace.
@@ -86,12 +92,18 @@ class Invocation:
         return workspace.executor
 
     def load(self) -> Zestfiles:
-        """Execute the Zestfiles the command needs and collect their declarations (lifecycle step 3)."""
+        """Execute the Zestfiles the command needs and collect their declarations.
+
+        Returns:
+            The loaded Zestfiles.
+
+        Raises:
+            UsageError: A Zestfile can't be loaded or lowered, or a `path:task` names no Zestfile.
+        """
         return loading.load(self.project, self.args)
 
     def build(self, zestfiles: Zestfiles, runner: Runner) -> Built:
-        """Expand the requested tasks into a graph, evaluating the sources that need no task and checking
-        the graph (lifecycle steps 5 to 7).
+        """Expand the requested tasks into a graph, evaluating the sources that need no task, and check it.
 
         Args:
             zestfiles: The loaded Zestfiles.
