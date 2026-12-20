@@ -91,8 +91,8 @@ def __getattr__(name: str) -> object:
         globals()["sh"] = value
         return value
     if name == "include":
-        # Loaded on first use: zest.frontend.loader is the Zestfile loader, which commands that read no Zestfile
-        # and the workers' own start-up don't need.
+        # Loaded on first use: zest.frontend.loader imports tomllib, datetime, importlib.machinery and the Zestfile
+        # import hook, which a Zestfile that doesn't call `include` doesn't need.
         value = importlib.import_module("zest.frontend.loader").include
         globals()["include"] = value
         return value

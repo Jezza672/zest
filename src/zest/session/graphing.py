@@ -331,7 +331,7 @@ def resolve(
         args.values,
         args.passthrough,
         zestfiles.project.cwd,
-        preset=args.value("preset") or "",
+        preset=values.chosen_preset(args.value("preset") or "", zestfiles.files.values()),
         allow_missing=allow_missing,
         warn=console.warning,
     )
@@ -712,7 +712,7 @@ class Growth(FanOut):
             spec = specs[run.task]
             base = spec.locator.directory or os.path.dirname(spec.locator.zestfile)
             source_label = RunPaths(run_id, spec.name, spec.name, run.task, (), (), Reader.STATIC)
-            skip = loader.owner_locations(decl.owner)
+            skip = loader.owner_locations(decl.owner, self.zestfiles.settings.output_dir())
             covering = globbing.coverage(decl.static[0], base, decl.static[2], skip)
             added.append((run_id, source_label, _StaticSource(covering, base)))
         new = [(r, w) for r in runs for w in r.writes]

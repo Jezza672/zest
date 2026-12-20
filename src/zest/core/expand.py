@@ -107,13 +107,16 @@ class _Flowing(NamedTuple):
     """The value the task resolved."""
     slot: ir.ParamSlot
     """The task's parameter."""
+    definition_default: bool
+    """Whether the value is the default of a `@parameter` of the task's Zestfile."""
 
 
 def _same_parameter(consumer: ir.ParamSlot, dependency: ir.ParamSlot) -> bool:
-    """Say whether a value of one task's parameter can be the value of a dependency's parameter of the same name.
+    """Say whether a value of one task's parameter is the value of a dependency's parameter of the same name.
 
-    Two parameters that different `@parameter` definitions or type hints give meaning to aren't the same
-    parameter. Each Zestfile converts a command-line value for its own tasks, and its defaults apply to its own tasks.
+    Parameters of one type are the same parameter, and so are parameters that no `@parameter` defines. A
+    `@parameter` and a parameter of another type aren't the same, because the `@parameter` gives its value another
+    meaning.
 
     Args:
         consumer: The parameter of the task that passes its value down.
@@ -123,6 +126,26 @@ def _same_parameter(consumer: ir.ParamSlot, dependency: ir.ParamSlot) -> bool:
         True when they have the same type, or neither is a `@parameter`.
     """
     return consumer.type_ref == dependency.type_ref or not (consumer.shared or dependency.shared)
+
+
+def _passed_down(flowing: _Flowing, dependency: ir.ParamSlot) -> str | Encoded | None:
+    """Decide what a dependency's parameter receives from the value of the same name that its dependant passes down.
+
+    The default of a `@parameter` belongs to the Zestfile that defines it, so it doesn't reach a dependency that
+    another definition or type gives meaning to. Every other value, such as one from `bind`, a sweep or a link, is
+    the user's, and the dependency's own definition reads it.
+
+    Args:
+        flowing: The dependant's value and its parameter.
+        dependency: The parameter of the dependency.
+
+    Returns:
+        The value itself when both are the same parameter; its text, for the dependency to convert, when they are
+        different parameters; None when the value is a definition's default that doesn't pass.
+    """
+    if _same_parameter(flowing.slot, dependency):
+        return flowing.value
+    return None if flowing.definition_default else flowing.value.text
 
 
 class _Pending(NamedTuple):
@@ -288,19 +311,7 @@ class Expander:
         Returns:
             The spec of each task, by task id.
         """
-        seen: dict[TaskId, ir.TaskSpec] = {}
-        todo = list(requested)
-        while todo:
-            tid = todo.pop()
-            if tid in seen:
-                continue
-            spec = self.specs[tid]
-            seen[tid] = spec
-            for link in spec.links:
-                todo.extend(link.targets())
-                for each in link.each:
-                    todo.extend(each.targets())
-        return seen
+        return reachable(self.specs, requested)
 
     def _linked(self, reachable: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, set[str]]:
         """Find the names that every link reaching a task fixes, for each task.
@@ -460,8 +471,8 @@ class Expander:
                     vals[name] = self._convert(tid, spec, name, prefixed)
                     if slot.sweep is not None:
                         sweeps.append((slot, [vals[name]]))
-                elif name in flow and _same_parameter(flow[name].slot, slot):
-                    vals[name] = flow[name].value
+                elif name in flow and (passed := _passed_down(flow[name], slot)) is not None:
+                    vals[name] = passed if isinstance(passed, Encoded) else self._convert(tid, spec, name, passed)
                 elif plain is not None:
                     vals[name] = self._convert(tid, spec, name, plain)
                     if slot.sweep is not None:
@@ -658,6 +669,31 @@ class Expander:
         return _Resolved(param, tuple(producers), swept, tuple(points), fixed)
 
 
+def reachable(specs: Mapping[TaskId, ir.TaskSpec], requested: Sequence[TaskId]) -> dict[TaskId, ir.TaskSpec]:
+    """Find every task that some tasks depend on, directly or not, including themselves.
+
+    Args:
+        specs: Every loaded task spec, by key.
+        requested: The tasks to start from.
+
+    Returns:
+        The spec of each task, by key.
+    """
+    seen: dict[TaskId, ir.TaskSpec] = {}
+    todo = list(requested)
+    while todo:
+        tid = todo.pop()
+        if tid in seen:
+            continue
+        spec = specs[tid]
+        seen[tid] = spec
+        for link in spec.links:
+            todo.extend(link.targets())
+            for each in link.each:
+                todo.extend(each.targets())
+    return seen
+
+
 def _flowing(spec: ir.TaskSpec, vals: Mapping[str, Encoded]) -> dict[str, _Flowing]:
     """Collect the values a task passes down to its dependencies.
 
@@ -668,7 +704,11 @@ def _flowing(spec: ir.TaskSpec, vals: Mapping[str, Encoded]) -> dict[str, _Flowi
     Returns:
         Each value with the parameter it belongs to.
     """
-    return {s.name: _Flowing(vals[s.name], s) for s in spec.params if s.name in vals}
+    return {
+        s.name: _Flowing(vals[s.name], s, bool(s.shared) and not s.fixed and vals[s.name] == s.default)
+        for s in spec.params
+        if s.name in vals
+    }
 
 
 def _why_not(slot: ir.ParamSlot, task: str, linked: bool) -> str:

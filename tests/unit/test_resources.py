@@ -22,6 +22,7 @@ from zest.exec.resources import Budget
 from zest.frontend import declarations as decl
 from zest.frontend import importhook, loader, lower
 from zest.frontend.callbacks import Callbacks
+from zest.frontend.settings import Settings
 from zest.session.demands import Demands, describe
 from zest.session.graphing import Growth
 from zest.session.loading import Project, Zestfiles
@@ -303,7 +304,12 @@ def _zestfiles(project, source):
     path = loaded.path
     files = {path: loaded}
     return Zestfiles(
-        Project(str(project), path, str(project)), callbacks, files, {path: lowered.public}, lowered.linked
+        Project(str(project), path, str(project)),
+        callbacks,
+        files,
+        {path: lowered.public},
+        lowered.linked,
+        Settings(str(project), {}, {}),
     )
 
 

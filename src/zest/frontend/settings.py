@@ -5,8 +5,9 @@ environment variable named after it, the `[tool.zest]` table of `zest.local.toml
 `settings(...)` in the Zestfile at the project root, and the same table of `pyproject.toml` at the project root.
 Only the project root is read, so a setting in a Zestfile or a `zest.local.toml` anywhere else is ignored.
 
-Settings are read when a command asks for one, and each file is read once. The root Zestfile is executed for its
-declarations only when no place above it sets what is asked for (wiki Architecture §2, *Finding them*).
+Settings are read when a command asks for one, and each file is read once. The first setting asked for executes
+the root Zestfile for its declarations, so that a misspelled name in `settings(...)` is reported whichever place
+sets the value (wiki Architecture §2, *Finding them*).
 """
 
 import os
@@ -175,8 +176,10 @@ class Settings:
             The value from the first place that sets it; None when none does.
 
         Raises:
-            UsageError: A flag or an environment variable isn't a TOML value, or a file can't be read.
+            UsageError: A flag or an environment variable isn't a TOML value, a file can't be read, or the project's
+                Zestfile names a setting that doesn't exist.
         """
+        declared = self._zestfile()
         text = self.flags.get(name)
         if text is None:
             variable = "ZEST_" + name.upper().replace("-", "_")
@@ -193,7 +196,6 @@ class Settings:
         local = self._table("zest.local.toml")
         if name in local:
             return local[name]
-        declared = self._zestfile()
         if name in declared:
             return declared[name]
         return self._table("pyproject.toml").get(name)

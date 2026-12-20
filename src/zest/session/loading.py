@@ -11,10 +11,11 @@ import difflib
 import os
 from typing import NamedTuple
 
+from zest.core import expand
 from zest.core.errors import UsageError
 from zest.core.ir import TaskId, TaskSpec
 from zest.core.resources import PoolLimits
-from zest.frontend import loader, locate, lower, types
+from zest.frontend import loader, locate, lower, types, values
 from zest.frontend.callbacks import Callbacks
 from zest.frontend.loader import LoadedZestfile
 from zest.frontend.settings import Settings
@@ -88,6 +89,7 @@ class Zestfiles:
         files: dict[str, LoadedZestfile],
         public: dict[str, dict[str, TaskSpec]],
         linked: dict[str, TaskSpec],
+        settings: Settings,
         included_by: dict[str, str] | None = None,
     ) -> None:
         """Gather loaded Zestfiles.
@@ -100,6 +102,8 @@ class Zestfiles:
                 is named `<include name>.<task name>`, and one the including Zestfile binds to a name of its own
                 by that name.
             linked: The specs of tasks and sources that links reach without a public name, by key.
+            settings: The invocation's settings, which hold the output and scratch directories and the limits of
+                the local executor.
             included_by: The Zestfile that includes each included Zestfile, by path.
         """
         self.project = project
@@ -107,9 +111,7 @@ class Zestfiles:
         self.files = files
         self.public = public
         self.linked = linked
-        self.settings = Settings(project.root, {}, os.environ)
-        """The project's settings, which hold the output and scratch directories. The flags that set settings
-        are read by the commands that use them."""
+        self.settings = settings
         self.pools = PoolLimits({path: loaded.pools for path, loaded in files.items()}, included_by or {})
         """The limits of the pools the Zestfiles declare. A task takes the limit of a pool from the Zestfile that
         owns it, or else from the one that includes that Zestfile."""
@@ -204,7 +206,23 @@ class Zestfiles:
         raise UsageError(_unknown_task(name, specs))
 
 
-def load(project: Project, args: CommandLine) -> Zestfiles:
+def project_settings(project: Project, args: CommandLine) -> Settings:
+    """Prepare to read the settings of an invocation.
+
+    The invocation makes one and passes it to everything that reads settings, so that each settings file is read once.
+
+    Args:
+        project: The located project, whose root holds the settings files.
+        args: The parsed command line, whose `-j` sets the CPUs.
+
+    Returns:
+        The settings. Nothing is read until a setting is asked for.
+    """
+    jobs = args.value("jobs")
+    return Settings(project.root, {} if jobs is None else {"cpus": jobs}, os.environ)
+
+
+def load(project: Project, args: CommandLine, settings: Settings) -> Zestfiles:
     """Execute the Zestfiles a command needs and collect their declarations.
 
     The Zestfiles that those include are loaded too, each in its own context.
@@ -213,6 +231,7 @@ def load(project: Project, args: CommandLine) -> Zestfiles:
         project: The located project.
         args: The parsed command line. The nearest Zestfile and every Zestfile a task is given from are loaded.
             `--preset` names the preset whose values replace the defaults in the code.
+        settings: The invocation's settings (`project_settings`).
 
     Returns:
         The loaded Zestfiles.
@@ -222,7 +241,6 @@ def load(project: Project, args: CommandLine) -> Zestfiles:
             that sets a parameter no task of its Zestfile takes.
     """
     callbacks = Callbacks(project.cwd)
-    preset = args.value("preset") or ""
     paths = []
     if project.zestfile is not None:
         paths.append(project.zestfile)
@@ -230,29 +248,33 @@ def load(project: Project, args: CommandLine) -> Zestfiles:
         if path is not None:
             paths.append(locate.zestfile_at(path, project.cwd))
     files: dict[str, LoadedZestfile] = {}
+    for path in paths:
+        if path not in files:
+            files[path] = loader.load(project.root, path)
+    tops = list(files.values())
+    preset = values.chosen_preset(
+        args.value("preset") or "", [*tops, *(inner for top in tops for inner in top.included_files())]
+    )
     public: dict[str, dict[str, TaskSpec]] = {}
     linked: dict[str, TaskSpec] = {}
     included_by: dict[str, str] = {}
     lowered: dict[str, lower.LoweredSpecs] = {}
-    for path in paths:
-        if path in files:
-            continue
-        loaded = loader.load(project.root, path)
-        files[path] = loaded
+    for loaded in tops:
         specs = _lower_with_includes(loaded, callbacks, project.root, preset, lowered, files, included_by)
-        public[path] = specs.public
+        public[loaded.path] = specs.public
         for key, spec in specs.linked.items():
             linked.setdefault(key, spec)
-    if preset:
-        _check_preset(preset, files, callbacks)
-    return Zestfiles(project, callbacks, files, public, _separate_names(linked, project.cwd), included_by)
+    found = Zestfiles(project, callbacks, files, public, _separate_names(linked, project.cwd), settings, included_by)
+    if preset.name:
+        _check_preset(preset, found, args)
+    return found
 
 
 def _lower_with_includes(
     loaded: LoadedZestfile,
     callbacks: Callbacks,
     root: str,
-    preset: str,
+    preset: values.Preset,
     lowered: dict[str, lower.LoweredSpecs],
     files: dict[str, LoadedZestfile],
     included_by: dict[str, str],
@@ -266,7 +288,7 @@ def _lower_with_includes(
         loaded: The Zestfile.
         callbacks: Receives the Python side of the tasks.
         root: The project root.
-        preset: The name of the chosen preset; empty when none is chosen.
+        preset: The chosen preset.
         lowered: The Zestfiles lowered so far, by path. This adds the Zestfile and the ones it includes.
         files: The loaded Zestfiles by path. This adds the included ones.
         included_by: The Zestfile that includes each included Zestfile, by path. This adds the included ones.
@@ -294,6 +316,9 @@ def _lower_with_includes(
                 public[f"{name}.{task}"] = spec._replace(name=f"{name}.{spec.name}")
         for key, spec in specs.linked.items():
             linked.setdefault(key, spec)
+        # A link can reach a public task of the included Zestfile that no name of this one gives.
+        for spec in specs.public.values():
+            linked.setdefault(spec.table_key, spec)
     for name, task in loaded.handed.items():
         owner = next(f for f in loaded.included_files() if f.module_name == task.owner)
         task_name = next(n for n, d in owner.tasks.items() if d is task)
@@ -302,39 +327,36 @@ def _lower_with_includes(
     return lowered[loaded.path]
 
 
-def _check_preset(preset: str, files: dict[str, LoadedZestfile], callbacks: Callbacks) -> None:
-    """Check that the chosen preset exists and sets only parameters that tasks take.
+def _check_preset(preset: values.Preset, zestfiles: Zestfiles, args: CommandLine) -> None:
+    """Check that the chosen preset exists and sets only parameters that the invocation's tasks take.
+
+    The tasks are the requested ones and what they depend on, or every loaded task when none is requested.
 
     Args:
-        preset: The name given to `--preset`.
-        files: The loaded Zestfiles by path.
-        callbacks: Holds the parameters of each lowered task.
+        preset: The chosen preset.
+        zestfiles: The loaded Zestfiles.
+        args: The parsed command line, which names the requested tasks.
 
     Raises:
-        UsageError: No loaded Zestfile declares the preset, or one that does sets a parameter that none of its
-            tasks takes.
+        UsageError: No loaded Zestfile declares the preset, or it sets a parameter that no task of the invocation
+            takes.
     """
-    declaring = [f for f in files.values() if preset in f.presets]
-    if not declaring:
-        known = sorted({name for f in files.values() for name in f.presets})
-        close = types.closest(preset, known)
+    if not preset.declared:
+        known = sorted({name for f in zestfiles.files.values() for name in f.presets})
+        close = types.closest(preset.name, known)
         hint = f" Did you mean `{close[0]}`?" if close else ""
         listed = ", ".join(f"`{n}`" for n in known) or "none"
-        raise UsageError(f"no Zestfile defines the preset `{preset}`.{hint}\nthe presets are: {listed}")
-    for loaded in declaring:
-        taken = {
-            slot.name
-            for key, (owner, _) in callbacks.tasks.items()
-            if owner.path == loaded.path
-            for slot in callbacks.slots[key].values()
-            if slot.settable
-        }
-        for name in loaded.presets[preset]:
+        raise UsageError(f"no Zestfile defines the preset `{preset.name}`.{hint}\nthe presets are: {listed}")
+    requested = [spec.table_key for _, spec in zestfiles.wanted(args.tasks)]
+    tasks = expand.reachable(zestfiles.specs, requested) if requested else zestfiles.specs
+    taken = {slot.name for spec in tasks.values() for slot in spec.params if slot.settable}
+    for path, given in preset.declared.items():
+        for name in given:
             if name not in taken:
                 close = types.closest(name, sorted(taken))
                 hint = f" Did you mean `{close[0]}`?" if close else ""
                 raise UsageError(
-                    f"the preset `{preset}` in {loaded.path} sets `{name}`, which no task there takes.{hint}"
+                    f"the preset `{preset.name}` in {path} sets `{name}`, which no task in this invocation takes.{hint}"
                 )
 
 

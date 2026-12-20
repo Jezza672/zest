@@ -88,7 +88,7 @@ class Include:
 
 
 class _Executing:
-    """The Zestfiles that are being executed now, outermost first, which finds a cycle of includes."""
+    """The paths of the Zestfiles that are being executed now, outermost first, which `include` uses to report a cycle."""
 
     stack: ClassVar[list[str]] = []
 
@@ -107,8 +107,8 @@ class LoadedZestfile:
     `_` included. `pools` holds the limits of the pools it declares.
 
     `included` holds every `Include` it created, and `includes` the ones it binds to a name, by that name.
-    `handed` the tasks of included
-    Zestfiles it binds to a name of its own (`cbuild = include("cmodel").build`). `settings` and `presets` are
+    `handed` holds the tasks of included Zestfiles that it binds to a name of its own
+    (`cbuild = include("cmodel").build`), by that name. `settings` and `presets` are
     what it gave to `settings(...)` and `presets(...)`, and `local` the parameter defaults of the `zest.local.toml`
     next to it.
     """
@@ -236,32 +236,30 @@ def bound(module: ModuleType) -> dict[str, TaskDecl]:
     return found
 
 
-def output_locations(module: ModuleType | None) -> tuple[str, ...]:
+def output_locations(module: ModuleType | None, output_dir: str) -> tuple[str, ...]:
     """Find the directories that `**` in a static source doesn't enter, for the source of a Zestfile.
 
     These are, for the Zestfile and each Zestfile it includes, directly or not, the output directory next to it
     (the `output-dir` setting) and the directory of each `Out` template of the tasks it binds to a name, as
-    `globbing.output_locations` gives them. They come from the Zestfiles' declarations and the settings alone, so
-    they are the same wherever the source is evaluated.
+    `globbing.output_locations` gives them. They come from the Zestfiles' declarations and the `output-dir` setting
+    alone, so they are the same wherever the source is evaluated.
 
     Args:
         module: The Zestfile's module; None for a source that no Zestfile owns, which skips the output directory
             at the project root and the ones that are skipped by name.
+        output_dir: The `output-dir` setting, as `Settings.output_dir` gives it.
 
     Returns:
         The directories, as absolute paths.
     """
-    # Kept out of this module's imports because zest.frontend.settings imports this module.
-    from zest.frontend.settings import Settings
-
     if module is None:
-        # A source that no Zestfile owns runs in the project root.
-        root = os.getcwd()
-        output_dir = Settings(root, {}, os.environ).output_dir()
         # A directory named `zest-out` is skipped by name already.
-        return () if output_dir == DEFAULT_OUTPUT_DIR else (locations.output_root(root, root, output_dir),)
+        if output_dir == DEFAULT_OUTPUT_DIR:
+            return ()
+        # A source that no Zestfile owns runs in the project root.
+        root = importhook.installed_root()
+        return (locations.output_root(root, root, output_dir),)
     root = importhook.installed_root()
-    output_dir = Settings(root, {}, os.environ).output_dir()
     found: list[str] = []
     todo = [module]
     seen = set()
@@ -298,13 +296,14 @@ def _own_locations(module: ModuleType, root: str, output_dir: str) -> tuple[str,
     return globbing.output_locations(directory, sorted(templates), locations.output_root(directory, root, output_dir))
 
 
-def owner_locations(owner: str | None) -> tuple[str, ...]:
+def owner_locations(owner: str | None, output_dir: str) -> tuple[str, ...]:
     """Find the directories that `**` in a static source doesn't enter, given the module that owns the source.
 
     The invoker and the workers both use it, so they skip the same directories (see `output_locations`).
 
     Args:
         owner: The name of the Zestfile module that owns the source; None for a source no Zestfile owns.
+        output_dir: The `output-dir` setting, as `Settings.output_dir` gives it.
 
     Returns:
         The directories, as absolute paths.
@@ -313,11 +312,11 @@ def owner_locations(owner: str | None) -> tuple[str, ...]:
         RuntimeError: `owner` names a module that isn't loaded.
     """
     if owner is None:
-        return output_locations(None)
+        return output_locations(None, output_dir)
     module = sys.modules.get(owner)
     if module is None:
         raise RuntimeError(f"internal error: the Zestfile module `{owner}` that owns a source isn't loaded")
-    return output_locations(module)
+    return output_locations(module, output_dir)
 
 
 def find(loaded: LoadedZestfile, name: str) -> TaskDecl | None:

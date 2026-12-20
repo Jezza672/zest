@@ -20,7 +20,7 @@ from zest.core import ir, keys
 from zest.exec import capture
 from zest.exec.protocol import UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, Status, WorkItem
 from zest.frontend import globbing, loader, points, types, values, walk
-from zest.frontend.declarations import TaskDecl, TaskFailed
+from zest.frontend.declarations import TaskDecl, TaskFailed, use_output_dir
 from zest.state import entries, hashing, history, logs, manifests, modifies, restore
 from zest.state import layout as state_layout
 from zest.state.fileindex import FileIndex
@@ -134,6 +134,7 @@ class Runtime:
             Exception: Whatever the task raises.
         """
         loaded, decl = self._locate(item)
+        use_output_dir(item.output_dir)
         given = {}
         for name, payload, raw in item.values:
             if payload is not None:

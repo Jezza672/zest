@@ -786,13 +786,13 @@ OUT_TEMPLATES = """
 def test_the_output_locations_of_a_zestfile_come_from_its_out_templates(project):
     loaded, _ = load(project, OUT_TEMPLATES)
     root = str(project)
-    assert set(loader.output_locations(loaded.module)) == {
+    assert set(loader.output_locations(loaded.module, "zest-out")) == {
         f"{root}/zest-out",
         f"{root}/build/*",
         f"{root}/out/seed_*/*",
         f"{root}/reports",
     }
-    assert loader.output_locations(None) == ()
+    assert loader.output_locations(None, "zest-out") == ()
 
 
 def test_a_double_star_source_skips_the_template_directories_of_its_zestfile(project, monkeypatch):
@@ -821,10 +821,10 @@ def test_the_exclude_error_shows_how_to_write_the_list():
 
 def test_a_source_whose_owner_isnt_loaded_is_an_internal_error(project):
     with pytest.raises(RuntimeError, match="isn't loaded"):
-        loader.owner_locations("zest.zestfiles.nobody")
+        loader.owner_locations("zest.zestfiles.nobody", "zest-out")
 
 
 def test_the_owner_locations_of_a_loaded_zestfile_are_its_output_locations(project):
     loaded, _ = load(project, OUT_TEMPLATES)
-    assert loader.owner_locations(loaded.module_name) == loader.output_locations(loaded.module)
-    assert loader.owner_locations(None) == ()
+    assert loader.owner_locations(loaded.module_name, "zest-out") == loader.output_locations(loaded.module, "zest-out")
+    assert loader.owner_locations(None, "zest-out") == ()

@@ -235,7 +235,10 @@ _SOURCE_FLAGS = (ir.Flag.CACHED, ir.Flag.INTERACTIVE, ir.Flag.TEST)
 
 
 def lower(
-    loaded: LoadedZestfile, callbacks: Callbacks | None = None, root: str | None = None, preset: str = ""
+    loaded: LoadedZestfile,
+    callbacks: Callbacks | None = None,
+    root: str | None = None,
+    preset: values.Preset = values.NO_PRESET,
 ) -> LoweredSpecs:
     """Make the specs of a Zestfile: one for each of its public tasks, by name, and the linked ones.
 
@@ -252,7 +255,7 @@ def lower(
         loaded: The executed Zestfile.
         callbacks: Receives the Python side. A new one is made when it isn't given.
         root: The project root, where a task that no Zestfile owns runs.
-        preset: The name of the chosen preset, which sets parameter defaults; empty when none is chosen.
+        preset: The chosen preset, which sets parameter defaults.
 
     Returns:
         The public specs and the linked ones.
@@ -291,7 +294,7 @@ def _spec(
     targets: _Targets,
     directory: str = "",
     named: bool = True,
-    preset: str = "",
+    preset: values.Preset = values.NO_PRESET,
 ) -> ir.TaskSpec:
     """Make the spec of one task or source.
 
@@ -306,7 +309,7 @@ def _spec(
         targets: The tasks that links reach, which the signature adds to.
         directory: The directory the task runs in; empty for the Zestfile's own directory.
         named: Whether the task can be run or listed by name.
-        preset: The name of the chosen preset; empty when none is chosen.
+        preset: The chosen preset.
 
     Returns:
         The spec.
@@ -493,7 +496,7 @@ def _signature(
     cb: Callbacks,
     targets: _Targets,
     here: tuple[str, str],
-    preset: str = "",
+    preset: values.Preset = values.NO_PRESET,
 ) -> tuple[tuple[ir.ParamSlot, ...], tuple[ir.Link, ...]]:
     """Lower the parameters and links of a task.
 
@@ -504,7 +507,7 @@ def _signature(
         cb: Receives the Python side.
         targets: The tasks that links reach, which this adds to.
         here: The locator name and full path of the task, which name the tasks its links reach.
-        preset: The name of the chosen preset; empty when none is chosen.
+        preset: The chosen preset.
 
     Returns:
         The lowered parameters and the links.

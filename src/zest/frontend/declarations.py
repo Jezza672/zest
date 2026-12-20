@@ -9,10 +9,11 @@ import sys
 import types
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from zest.core import ir
 from zest.core.errors import UsageError
+from zest.core.locations import DEFAULT_OUTPUT_DIR
 from zest.frontend import globbing, ownership
 
 _NO_FLAGS = ir.Flag(0)
@@ -558,6 +559,25 @@ def choose(param: str, default: str | None = None, **branches: object) -> Choose
     return ChooseDecl(param, default, **branches)
 
 
+class _StaticSources:
+    """What a static source needs from the settings, which a worker is given with its work item."""
+
+    output_dir: ClassVar[str] = DEFAULT_OUTPUT_DIR
+    """The `output-dir` setting, which decides the directories `**` doesn't enter."""
+
+
+def use_output_dir(output_dir: str) -> None:
+    """Set the `output-dir` setting that static sources skip the output directories of.
+
+    The invoker resolves the setting once and sends it with each work item, so that a worker doesn't read
+    settings files or execute the root Zestfile to evaluate a source.
+
+    Args:
+        output_dir: The `output-dir` setting, as `Settings.output_dir` gives it.
+    """
+    _StaticSources.output_dir = output_dir
+
+
 def static_paths(
     patterns: Sequence[str | os.PathLike[str]],
     allow_empty: bool = False,
@@ -574,7 +594,7 @@ def static_paths(
         allow_empty: Accept a glob that matches nothing.
         exclude: Names and globs whose files are left out.
         owner: The module name of the Zestfile that owns the source. `**` doesn't go into the output locations
-            its declarations give (`frontend.loader.owner_locations`). None for a source no Zestfile owns.
+            its declarations and the `output-dir` setting (`use_output_dir`) give. None for a source no Zestfile owns.
 
     Returns:
         The files, in the order of `patterns`.
@@ -585,7 +605,7 @@ def static_paths(
     # Deferred because zest.frontend.loader imports this module.
     from zest.frontend import loader
 
-    skip = loader.owner_locations(owner)
+    skip = loader.owner_locations(owner, _StaticSources.output_dir)
     try:
         return globbing.expand(patterns, os.getcwd(), allow_empty, exclude, skip)
     except globbing.EvaluationError as e:

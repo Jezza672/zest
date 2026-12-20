@@ -8,7 +8,6 @@ from zest.core.errors import UsageError
 from zest.core.resources import CPUS
 from zest.frontend.settings import Settings
 from zest.session.demands import local_capacity
-from zest.surfaces import args as argmod
 
 
 def settings(root, flags=None, environ=None):
@@ -92,5 +91,13 @@ def test_the_local_capacity_has_the_cpus_of_the_flag_and_the_other_resources(tmp
     monkeypatch.delenv("ZEST_CPUS", raising=False)
     monkeypatch.delenv("ZEST_LOCAL_RESOURCES", raising=False)
     (tmp_path / "pyproject.toml").write_text("[tool.zest]\ncpus = 2\nlocal-resources = { gpu = 0 }\n")
-    capacity = local_capacity(argmod.parse(["-j", "6", "t"]), str(tmp_path))
+    capacity = local_capacity(settings(tmp_path, {"cpus": "6"}))
     assert capacity.limits == {"gpu": 0, CPUS: 6} and capacity.max_jobs == 6
+
+
+def test_a_misspelled_name_in_the_zestfiles_settings_is_reported_whichever_place_sets_the_value(tmp_path):
+    (tmp_path / "Zestfile.py").write_text("from zest import settings\n\nsettings(cpu=2)\n")
+    for read in (Settings.cpus, Settings.cache_size, Settings.output_dir):
+        found = Settings(str(tmp_path), {"cpus": "3"}, {"ZEST_CACHE_SIZE": "1GB", "ZEST_OUTPUT_DIR": "o"})
+        with pytest.raises(UsageError, match="no setting `cpu`. Did you mean `cpus`"):
+            read(found)

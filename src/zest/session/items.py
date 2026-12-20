@@ -273,6 +273,7 @@ class WorkItems:
             local=tuple(spec.outputs.local),
             modifies=tuple(spec.outputs.modifies),
             modifies_base=loaded.directory,
+            output_dir=self.zestfiles.settings.output_dir(),
             snapshots=tuple(m.digest for m in group),
             **extra,
         )

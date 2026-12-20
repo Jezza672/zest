@@ -40,15 +40,25 @@ def test_a_directory_without_a_zestfile_above_it_says_how_to_name_one(tmp_path):
 
 def test_each_requested_task_appears_once_with_the_name_as_typed(project):
     args = argmod.parse(["synth", "sim", "synth"])
-    zestfiles = loading.load(loading.locate_project(args, str(project)), args)
+    located = loading.locate_project(args, str(project))
+    zestfiles = loading.load(located, args, loading.project_settings(located, args))
     assert [text for text, _ in zestfiles.wanted(args.tasks)] == ["synth", "sim"]
+
+
+def test_the_loaded_zestfiles_keep_the_settings_they_were_given_with_the_jobs_flag_as_cpus(project):
+    args = argmod.parse(["-j", "3", "synth"])
+    located = loading.locate_project(args, str(project))
+    settings = loading.project_settings(located, args)
+    assert loading.load(located, args, settings).settings is settings
+    assert settings.flags == {"cpus": "3"}
 
 
 def test_a_task_named_with_a_directory_is_requested_as_typed_and_named_that_way(project):
     (project / "d").mkdir()
     (project / "d" / "Zestfile.py").write_text("def synth(): pass\n")
     args = argmod.parse(["d:synth", "synth", "d:synth"])
-    zestfiles = loading.load(loading.locate_project(args, str(project)), args)
+    located = loading.locate_project(args, str(project))
+    zestfiles = loading.load(located, args, loading.project_settings(located, args))
     wanted = zestfiles.wanted(args.tasks)
     assert [text for text, _ in wanted] == ["d:synth", "synth"]
     assert [zestfiles.typed_name(spec) for _, spec in wanted] == ["d:synth", "synth"]
@@ -56,14 +66,16 @@ def test_a_task_named_with_a_directory_is_requested_as_typed_and_named_that_way(
 
 def test_the_nearest_zestfile_gives_the_default_tasks(project):
     args = argmod.parse(["synth"])
-    zestfiles = loading.load(loading.locate_project(args, str(project)), args)
+    located = loading.locate_project(args, str(project))
+    zestfiles = loading.load(located, args, loading.project_settings(located, args))
     assert set(zestfiles.default_specs()) == {"synth", "sim"}
     assert zestfiles.nearest_loaded() is zestfiles.files[str(project / "Zestfile.py")]
 
 
 def test_an_unknown_task_suggests_a_close_name(project):
     args = argmod.parse(["synt"])
-    zestfiles = loading.load(loading.locate_project(args, str(project)), args)
+    located = loading.locate_project(args, str(project))
+    zestfiles = loading.load(located, args, loading.project_settings(located, args))
     with pytest.raises(UsageError, match="unknown task `synt`. Did you mean `synth`"):
         zestfiles.specs_for(args.tasks)
 
@@ -81,7 +93,8 @@ def test_rerun_applies_to_every_task_or_the_ones_listed(project):
     from zest.session import ports
 
     args = argmod.parse(["synth"])
-    zestfiles = loading.load(loading.locate_project(args, str(project)), args)
+    located = loading.locate_project(args, str(project))
+    zestfiles = loading.load(located, args, loading.project_settings(located, args))
     synth = zestfiles.default_specs()["synth"]
     assert not ports.rerun_for(argmod.parse(["synth"]), synth)
     assert ports.rerun_for(argmod.parse(["synth", "--rerun"]), synth)

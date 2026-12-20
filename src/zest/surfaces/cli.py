@@ -136,7 +136,7 @@ def _command(args: Args, console: Console) -> int:
         if rows is not None:
             console.text(reports.plan(rows))
         return 1 if inv.outcome.failed else 0
-    return _answer(loading.load(project, args), args, console)
+    return _answer(loading.load(project, args, loading.project_settings(project, args)), args, console)
 
 
 def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
@@ -169,8 +169,7 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
             from zest.session.running import Runner
             from zest.session.workspace import Workspace
 
-            root = zestfiles.project.root
-            workspace = cleanup.enter_context(Workspace(root, local_capacity(args, root)))
+            workspace = cleanup.enter_context(Workspace(zestfiles.project.root, local_capacity(zestfiles.settings)))
             return Runner(zestfiles, args, console, workspace, outcome)
 
         def build(evaluate: graphing.Evaluate, offers: Sequence[Offer] = ()) -> graphing.Built:
@@ -201,7 +200,7 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
             from zest.core.resources import LOCAL_EXECUTOR, Offer
             from zest.session.demands import local_capacity
 
-            offers = [Offer(LOCAL_EXECUTOR, local_capacity(args, zestfiles.project.root))]
+            offers = [Offer(LOCAL_EXECUTOR, local_capacity(zestfiles.settings))]
             graph = build(graphing.Evaluate.SWEEPS, offers).graph
             for run_id in graph.requested:
                 console.text(graphing.run_location(zestfiles, graph, run_id) + "\n")

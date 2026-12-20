@@ -70,9 +70,10 @@ def test_a_setting_a_higher_place_doesnt_set_falls_through(root):
     assert settings(root).cache_size() == 50_000_000_000
 
 
-def test_the_zestfile_is_not_executed_when_a_higher_place_sets_the_setting(root):
+def test_the_zestfile_is_executed_even_when_a_higher_place_sets_the_setting(root):
     write(root / "Zestfile.py", "raise RuntimeError('executed')\n")
-    assert settings(root, environ={"ZEST_CPUS": "4"}).cpus() == 4
+    with pytest.raises(UsageError, match="couldn't load"):
+        settings(root, environ={"ZEST_CPUS": "4"}).cpus()
 
 
 def test_a_zestfile_that_fails_to_load_is_a_usage_error_when_settings_need_it(root):
@@ -84,8 +85,8 @@ def test_a_zestfile_that_fails_to_load_is_a_usage_error_when_settings_need_it(ro
 def test_a_zestfile_below_the_root_is_not_read(root):
     write(root / "sub" / "Zestfile.py", "from zest import settings\n\nsettings(cpus=7)\n")
     write(root / "sub" / "zest.local.toml", "[tool.zest]\ncpus = 6\n")
-    assert settings(root).cpus() != 7
-    assert settings(root).cpus() != 6
+    write(root / "pyproject.toml", "[tool.zest]\ncpus = 1\n")
+    assert settings(root).cpus() == 1
 
 
 def test_a_zestfile_settings_name_is_written_with_underscores(root):
@@ -106,7 +107,8 @@ def test_an_unknown_name_in_settings_is_refused_with_a_suggestion(root):
 
 def test_the_local_toml_top_level_is_not_a_setting(root):
     write(root / "zest.local.toml", "cpus = 9\n")
-    assert settings(root).cpus() != 9
+    write(root / "pyproject.toml", "[tool.zest]\ncpus = 1\n")
+    assert settings(root).cpus() == 1
 
 
 @pytest.mark.parametrize(

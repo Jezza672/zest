@@ -208,16 +208,109 @@ class Slot(NamedTuple):
     """Where `default` comes from when it isn't the default in the code: a preset or `zest.local.toml`."""
 
 
-def _personal(loaded: LoadedZestfile, found: list[Slot], preset: str) -> list[Slot]:
+class Preset(NamedTuple):
+    """The preset chosen with `--preset`, as each Zestfile that declares it gives it."""
+
+    name: str
+    """The preset's name; empty when none is chosen."""
+    declared: Mapping[str, Mapping[str, Any]]
+    """The values the preset gives in each Zestfile that declares it, by the Zestfile's path, outermost first."""
+
+    def values_for(self, path: str) -> dict[str, Any]:
+        """Find the values the preset gives the tasks of a Zestfile.
+
+        Every task of the invocation takes the values by name, as it takes a command-line value. A Zestfile that
+        declares the preset itself takes its own values over the ones other Zestfiles declare.
+
+        Args:
+            path: The path of the Zestfile whose tasks take the values.
+
+        Returns:
+            The raw values by parameter name. Where Zestfiles other than `path` give a name, the outermost wins.
+        """
+        found: dict[str, Any] = {}
+        for other, given in reversed(list(self.declared.items())):
+            if other != path:
+                found.update(given)
+        found.update(self.declared.get(path, {}))
+        return found
+
+
+NO_PRESET = Preset("", {})
+"""What `--preset` not being given means."""
+
+
+def chosen_preset(name: str, files: Iterable[LoadedZestfile]) -> Preset:
+    """Collect what the chosen preset gives in each Zestfile that declares it.
+
+    Args:
+        name: The name given to `--preset`; empty when none is.
+        files: The loaded Zestfiles, outermost first.
+
+    Returns:
+        The preset; `NO_PRESET` when `name` is empty.
+    """
+    if not name:
+        return NO_PRESET
+    return Preset(name, {f.path: f.presets[name] for f in files if name in f.presets})
+
+
+def _spelling(value: Any) -> str | None:  # noqa: ANN401 -- a value from a Zestfile or a TOML file
+    """Write a plain value as command-line text, so that a parameter's type can check it.
+
+    Args:
+        value: A value from a preset or `zest.local.toml`.
+
+    Returns:
+        The text; None for a value with no command-line spelling, which isn't checked.
+    """
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, PurePath):
+        return os.fspath(value)
+    if isinstance(value, (list, tuple)):
+        parts = [_spelling(v) for v in value]
+        return None if any(p is None for p in parts) else ",".join(p for p in parts if p is not None)
+    return None
+
+
+def _read_personal(slot: Slot, text: str, shown: Any, directory: str, where: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
+    """Read the text of a preset or `zest.local.toml` value as the parameter's type.
+
+    Args:
+        slot: The parameter.
+        text: The value, written as command-line text.
+        shown: The value as the file gave it, for the message.
+        directory: The Zestfile's directory, which relative paths start at.
+        where: Where the value comes from, worded for the message.
+
+    Returns:
+        The typed value.
+
+    Raises:
+        UsageError: The text isn't a valid spelling of the parameter's type.
+    """
+    try:
+        return slot.converter.convert(text, directory)
+    except ConvertError as e:
+        raise UsageError(f"can't use `{shown}` for `{slot.name}` from {where}: {e.message}") from e
+
+
+def _personal(loaded: LoadedZestfile, found: list[Slot], preset: Preset) -> list[Slot]:
     """Replace the defaults of the parameters that a preset or the `zest.local.toml` next to the Zestfile sets.
 
     The preset wins over `zest.local.toml`, and both win over the default in the code. A parameter that `bind` or a
-    link fixes keeps its value, and a dependency, an output or the pass-through arguments take none.
+    link fixes keeps its value, and a dependency, an output or the pass-through arguments take none. Text is read as
+    the parameter's type, and any other value has to be one the type accepts when written as command-line text.
 
     Args:
         loaded: The Zestfile that owns the task.
         found: The task's parameters.
-        preset: The name of the chosen preset; empty when none is chosen.
+        preset: The chosen preset.
 
     Returns:
         The parameters, with the defaults replaced.
@@ -225,7 +318,7 @@ def _personal(loaded: LoadedZestfile, found: list[Slot], preset: str) -> list[Sl
     Raises:
         UsageError: A value can't be read as the parameter's type or can't be encoded.
     """
-    chosen = loaded.presets.get(preset, {})
+    chosen = preset.values_for(loaded.path)
     result = []
     for slot in found:
         if slot.name in chosen:
@@ -238,12 +331,13 @@ def _personal(loaded: LoadedZestfile, found: list[Slot], preset: str) -> list[Sl
         if not slot.settable or slot.role not in (ir.Role.VALUE, ir.Role.INTERACTIVE):
             result.append(slot)
             continue
-        where = f"preset `{preset}`" if origin == Origin.PRESET else "zest.local.toml"
+        where = f"preset `{preset.name}`" if origin == Origin.PRESET else "zest.local.toml"
         if isinstance(given, str):
-            try:
-                given = slot.converter.convert(given, loaded.directory)
-            except ConvertError as e:
-                raise UsageError(f"can't use `{given}` for `{slot.name}` from {where}: {e.message}") from e
+            given = _read_personal(slot, given, given, loaded.directory, where)
+        elif slot.shared is None:
+            spelled = _spelling(given)
+            if spelled is not None and not isinstance(slot.converter, types.UnsupportedType):
+                _read_personal(slot, spelled, given, loaded.directory, where)
         try:
             encode(absolute(given, loaded.directory))
         except NotEncodable as e:
@@ -334,20 +428,20 @@ def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
 
 
 def slots(
-    loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None, preset: str = ""
+    loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] | None = None, preset: Preset = NO_PRESET
 ) -> list[Slot]:
     """Work out the parameters of a task, with `@parameter` definitions applied and `bind` values fixed.
 
     A `choose` adds the parameter it picks by, and a function given to `each` adds the parameters it asks for.
     A task or source that no Zestfile owns uses its own type hints, whichever Zestfile's `@parameter`
-    definitions are loaded. The defaults of the Zestfile's chosen preset and `zest.local.toml` replace the ones in
+    definitions are loaded. The defaults from the chosen preset and `zest.local.toml` replace the ones in
     the code (see `_personal`).
 
     Args:
         loaded: The Zestfile that owns the task.
         decl: The task.
         link_fixed: The values that the `needs` link which reaches the task fixes.
-        preset: The name of the chosen preset; empty when none is chosen.
+        preset: The chosen preset.
 
     Returns:
         One slot for each parameter, the function's own first.
@@ -739,7 +833,7 @@ def resolve(
     passthrough: Sequence[str],
     cwd: str,
     *,
-    preset: str = "",
+    preset: Preset = NO_PRESET,
     allow_missing: bool = False,
     warn: Callable[[str], None] | None = None,
 ) -> list[Resolved]:
@@ -755,7 +849,7 @@ def resolve(
         values: The `(key, text)` pairs from the command line.
         passthrough: The arguments after `--`.
         cwd: The directory `zest` was run from.
-        preset: The name of the chosen preset; empty when none is chosen.
+        preset: The chosen preset.
         allow_missing: Report a required parameter without a value instead of raising.
         warn: Receives warnings; None to discard them.
 
