@@ -168,7 +168,7 @@ class WorkItem(NamedTuple):
     modifies: tuple[str, ...] = ()
     """The `@modifies` patterns of the task, relative to `modifies_base`; empty for a task without any."""
     modifies_base: str = ""
-    """The directory the `@modifies` patterns start from: the task's Zestfile's directory."""
+    """The directory that relative `@modifies` patterns are resolved against: the task's Zestfile's directory."""
 
 
 class ErrorInfo(NamedTuple):

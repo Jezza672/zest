@@ -42,10 +42,24 @@ def test_files_matching_names_nothing_for_a_missing_file_or_empty_glob(tmp_path)
     assert globbing.files_matching(["VERSION", "rtl/*.sv"], str(tmp_path)) == []
 
 
-def test_files_matching_skips_a_pattern_that_isnt_a_file_and_keeps_the_rest(tmp_path):
+def test_files_matching_skips_a_file_name_that_doesnt_exist_yet_and_keeps_the_rest(tmp_path):
+    (tmp_path / "a.txt").write_text("x")
+    assert globbing.files_matching(["missing.txt", "a.txt"], str(tmp_path)) == [str(tmp_path / "a.txt")]
+
+
+def test_files_matching_rejects_a_file_name_that_is_a_directory(tmp_path):
+    (tmp_path / "dir").mkdir()
+    with pytest.raises(globbing.EvaluationError, match="directory"):
+        globbing.files_matching(["dir"], str(tmp_path))
+
+
+def test_directory_error_names_a_directory_and_nothing_else(tmp_path):
     (tmp_path / "dir").mkdir()
     (tmp_path / "a.txt").write_text("x")
-    assert globbing.files_matching(["dir", "a.txt"], str(tmp_path)) == [str(tmp_path / "a.txt")]
+    assert "is a directory" in (globbing.directory_error("dir", str(tmp_path)) or "")
+    assert globbing.directory_error("a.txt", str(tmp_path)) is None
+    assert globbing.directory_error("dir/*.sv", str(tmp_path)) is None
+    assert globbing.directory_error("missing", str(tmp_path)) is None
 
 
 def _run(rid, writes, name):

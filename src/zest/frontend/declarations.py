@@ -750,8 +750,12 @@ def modifies(*patterns: str) -> Callable[[object], TaskDecl]:
     applied at most once per file state. A task that has to apply every time, such as bumping a version
     number, should be `@always`.
 
+    A task that is skipped because its files already have the change gives its dependants the return value of
+    the run that made the change. When the cache has evicted that run's entry, they see `None` instead.
+
     Args:
-        *patterns: Globs of the files the task edits, as strings.
+        *patterns: Globs of the files the task edits, as strings. A name that is a directory is an error; name its
+            files with a glob.
 
     Returns:
         A decorator that adds the patterns to a task function.

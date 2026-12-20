@@ -555,7 +555,7 @@ def test_a_file_that_arrives_during_a_restore_is_not_written_over(layout, tmp_pa
     entry = stored(layout, tmp_path, out, {"a.txt": content})
     target = tmp_path / "target"
     target.write_text("elsewhere")
-    real = restore._create
+    real = restore.create
 
     def arrive(e, f, path):
         if arrives == "file":
@@ -564,7 +564,7 @@ def test_a_file_that_arrives_during_a_restore_is_not_written_over(layout, tmp_pa
             os.symlink(target, path)
         real(e, f, path)
 
-    monkeypatch.setattr(restore, "_create", arrive)
+    monkeypatch.setattr(restore, "create", arrive)
     with pytest.raises(restore.RestoreBlocked) as stop:
         restore.restore(layout, entry, "run-1", NAME, {})
     assert stop.value.paths == [f"{out}/a.txt"]

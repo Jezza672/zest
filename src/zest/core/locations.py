@@ -184,7 +184,7 @@ def run_location(
 
 
 def modifies_start(zestfile_dir: str, pattern: str) -> str:
-    """Find the directory a `@modifies` pattern starts from, which names the pattern in the run's key.
+    """Find the directory a `@modifies` pattern starts from. The run's key has one component for each such directory.
 
     That is the longest leading run of the pattern's `/`-separated parts that have no `*` or `?`. A pattern
     without a wildcard names one file and starts from that file. Only wildcard-free parts are taken, so the

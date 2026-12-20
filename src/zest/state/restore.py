@@ -436,7 +436,7 @@ def _write(
             if force:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(path)
-            _create(entry, f, path)
+            create(entry, f, path)
             now = manifests.stat_of(path, os.lstat(path))
             written[f.rel] = now._replace(digest=(f.digest or b"").hex()) if f.kind == entries.FileKind.FILE else now
             if index is not None and f.digest is not None:
@@ -453,8 +453,10 @@ def _write(
                 written[rel] = manifests.stat_of(path, os.lstat(path))
 
 
-def create_file(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
-    """Write one stored file or link of an entry to a path that doesn't exist yet.
+def create(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
+    """Create a file or link at a path that must not exist.
+
+    A file that can't be written in full is removed.
 
     Args:
         entry: The entry the file belongs to, read with its data.
@@ -464,22 +466,6 @@ def create_file(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
     Raises:
         FileExistsError: Something is at `path`.
         OSError: The file can't be written.
-    """
-    _create(entry, f, path)
-
-
-def _create(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
-    """Create a file or link at a path that must not exist.
-
-    A file that can't be written in full is removed.
-
-    Args:
-        entry: The entry the file belongs to.
-        f: The file or link.
-        path: Where to create it.
-
-    Raises:
-        FileExistsError: Something is at `path`.
     """
     if f.kind == entries.FileKind.LINK:
         os.symlink(f.target, path)

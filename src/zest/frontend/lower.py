@@ -281,7 +281,8 @@ def _spec(
         The spec.
 
     Raises:
-        UsageError: A source declares something a source can't have, or a link or value can't be lowered.
+        UsageError: A source declares something a source can't have, a `@modifies` pattern names a directory, or a
+            link or value can't be lowered.
     """
     cb.tasks.setdefault(key, (loaded, task))
     params, links = _signature(loaded, task, key, cb, targets, (locator, full_path))
@@ -308,6 +309,10 @@ def _spec(
     )
     if task.kind == ir.Kind.SOURCE:
         _check_source(spec, task)
+    for pattern in task.modifies:
+        problem = globbing.directory_error(pattern, loaded.directory)
+        if problem is not None:
+            raise UsageError(f"`{spec.name}`: {problem}")
     return spec
 
 

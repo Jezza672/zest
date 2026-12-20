@@ -344,7 +344,7 @@ class Runtime:
     def _modified_before(self, item: WorkItem, started: float) -> modifies.Snapshot | None:
         """Take the state of the files a `@modifies` task changes, and store them so they can be put back.
 
-        The files are stored as the entry of their state, unless it exists already. A state that can't be stored
+        The files are stored as the entry of their state (`modifies.state_key`), unless it exists already. A state that can't be stored
         is still recorded: it only costs the ability to restore it.
 
         Args:
@@ -360,19 +360,19 @@ class Runtime:
         task_id = ir.task_id(item.task.full_path)
         if not modifies.is_stored(self.layout, task_id, item.key, state.digest):
             new = entries.NewEntry(
-                item.task.full_path,
-                task_id,
-                modifies.entry_key(item.key, state.digest),
-                (),
-                bytes.fromhex(state.digest),
-                0.0,
-                started,
-                None,
-                (),
-                None,
-                (),
-                {},
-                modifies.locations(state),
+                task=item.task.full_path,
+                task_id=task_id,
+                key=modifies.state_key(item.key, state.digest),
+                values=(),
+                result=bytes.fromhex(state.digest),
+                duration=0.0,
+                started=started,
+                log=None,
+                listings=(),
+                value=None,
+                paths=(),
+                components={},
+                outputs=modifies.locations(state),
             )
             try:
                 entries.store(self.layout, new)
@@ -399,7 +399,8 @@ class Runtime:
                 capture.warn(
                     f"`{item.task.locator.name}` was run again on files that it had already changed, and changed "
                     "them again, so running it twice isn't the same as running it once. "
-                    "Revert the files to what you want them to be"
+                    "Revert the files to their content from before the first run, then run the task without "
+                    "`--rerun`: Zest applies the change once"
                 )
         return state
 
@@ -514,7 +515,9 @@ class Runtime:
         stored: entries.Stored | None = None
         entry_name = None
         log = _store_log(self.layout, item) if item.assignment else None
-        entry_key = item.key if after is None else modifies.entry_key(item.key, after.digest)
+        entry_key = (
+            item.key if after is None or before is None else modifies.run_key(item.key, before.digest, after.digest)
+        )
         if error is None and item.cached and item.key and not changed and digest is not None and outputs is not None:
             try:
                 stored = self._store(item, entry_key, after, digest, value, found, outputs, log, started, duration)
@@ -587,7 +590,7 @@ class Runtime:
         Args:
             item: The work item.
             entry_key: The hex key to store the entry under: the run's key, or for a `@modifies` task the key of
-                its *after* state.
+                the run's entry (`modifies.run_key`).
             files: The `@modifies` files as the run left them; None for a task that doesn't declare `@modifies`.
             digest: The run's result digest.
             value: The pickled return value.
@@ -605,19 +608,19 @@ class Runtime:
             OSError: The entry can't be written.
         """
         new = entries.NewEntry(
-            item.task.full_path,
-            ir.task_id(item.task.full_path),
-            entry_key,
-            item.keyed,
-            digest,
-            duration,
-            started,
-            log,
-            tuple(item.listings),
-            value,
-            tuple(dict.fromkeys(found)),
-            dict(item.components),
-            outputs.locations if files is None else (*outputs.locations, *modifies.locations(files)),
+            task=item.task.full_path,
+            task_id=ir.task_id(item.task.full_path),
+            key=entry_key,
+            values=item.keyed,
+            result=digest,
+            duration=duration,
+            started=started,
+            log=log,
+            listings=tuple(item.listings),
+            value=value,
+            paths=tuple(dict.fromkeys(found)),
+            components=dict(item.components),
+            outputs=outputs.locations if files is None else (*outputs.locations, *modifies.locations(files)),
         )
         return entries.store(self.layout, new, replace=item.replace)
 

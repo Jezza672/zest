@@ -165,8 +165,8 @@ def expand(
 def files_matching(patterns: Sequence[str], base: str) -> list[str]:
     """List the files that `@modifies` patterns match now.
 
-    A pattern that matches nothing, and a name that isn't a file, adds no file and is no error: the files a task
-    edits can be missing before it runs.
+    A glob that matches nothing, and a file name that doesn't exist yet, add no file and are no error: the files a
+    task edits can be missing before it runs.
 
     Args:
         patterns: The patterns, as given to `@modifies`. Relative ones start at `base`.
@@ -174,14 +174,31 @@ def files_matching(patterns: Sequence[str], base: str) -> list[str]:
 
     Returns:
         The absolute normalised paths, each once, sorted.
+
+    Raises:
+        EvaluationError: A file name that exists but isn't a regular file, such as a directory.
     """
     found: set[str] = set()
     for pattern in patterns:
-        try:
-            found.update(str(p) for p in expand([pattern], base, allow_empty=True))
-        except EvaluationError:
+        if not is_glob(pattern) and not os.path.lexists(os.path.join(base, pattern)):
             continue
+        found.update(str(p) for p in expand([pattern], base, allow_empty=True))
     return sorted(found)
+
+
+def directory_error(pattern: str, base: str) -> str | None:
+    """Check that a `@modifies` file name isn't a directory.
+
+    Args:
+        pattern: A pattern given to `@modifies`.
+        base: The directory a relative pattern starts at.
+
+    Returns:
+        A message for a file name that is an existing directory; None for a glob and for anything else.
+    """
+    if is_glob(pattern) or not os.path.isdir(os.path.join(base, pattern)):
+        return None
+    return f"`{pattern}` is a directory; `@modifies` lists files. Name its files with a glob, such as `{pattern}/**`"
 
 
 def covers(

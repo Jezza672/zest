@@ -9,9 +9,12 @@ content. They are tiny and are never evicted, so a change isn't applied again ho
 - `states/<state digest>` lists the path and content digest of each file of a state, and is shared by every
   record that mentions the state.
 
-The files themselves are stored as ordinary cache entries, one for each state, under an entry key made from the
-run's key and the state's digest (`entry_key`). They can be evicted. Each file is a location of the entry whose
-only file is the location itself.
+The files are stored as ordinary cache entries, which can be evicted. Each file is a location of the entry whose
+only file is the location itself. There are two kinds of entry, under keys that can't be the same:
+
+- the entry of a state (`state_key`) holds the files a run found before it started, so they can be put back;
+- the entry of a run (`run_key`) is the entry its task's cache would hold: its result, its output locations
+  and the files it left.
 """
 
 import contextlib
@@ -113,7 +116,7 @@ def _state_digest(files: Iterable[tuple[str, str]]) -> str:
     return hashing.digest_bytes(hashing.frame(*parts)).hex()
 
 
-def entry_key(key: str, state: str) -> str:
+def state_key(key: str, state: str) -> str:
     """Make the key of the cache entry that holds the files of a state.
 
     Args:
@@ -124,6 +127,22 @@ def entry_key(key: str, state: str) -> str:
         The hex key to store and look up the entry under.
     """
     return hashing.digest_bytes(f"modifies-state\0{key}\0{state}".encode()).hex()
+
+
+def run_key(key: str, before: str, after: str) -> str:
+    """Make the key of the cache entry of a run that took the files from one state to another.
+
+    The key differs from that of the state entries even when `before` and `after` are the same state.
+
+    Args:
+        key: The hex of the run's cache key.
+        before: The hex digest of the state before the run.
+        after: The hex digest of the state after the run.
+
+    Returns:
+        The hex key to store and look up the entry under.
+    """
+    return hashing.digest_bytes(f"modifies-run\0{key}\0{before}\0{after}".encode()).hex()
 
 
 def locations(state: Snapshot) -> tuple[entries.OutLocation, ...]:
@@ -156,7 +175,23 @@ def is_stored(layout: Layout, task_id: str, key: str, state: str) -> bool:
     Returns:
         True when the entry exists.
     """
-    return entries.read_header(layout, task_id, entry_key(key, state)) is not None
+    return entries.read_header(layout, task_id, state_key(key, state)) is not None
+
+
+def run_stored(layout: Layout, task_id: str, key: str, before: str, after: str) -> bool:
+    """Say whether the entry of a run is in the cache.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        key: The hex of the run's cache key.
+        before: The hex digest of the state before the run.
+        after: The hex digest of the state after the run.
+
+    Returns:
+        True when the entry exists.
+    """
+    return entries.read_header(layout, task_id, run_key(key, before, after)) is not None
 
 
 def _directory(layout: Layout, task_id: str, key: str) -> str:
@@ -261,6 +296,7 @@ def read_records(layout: Layout, task_id: str, key: str) -> list[Record]:
 
 def put_back(
     entry: entries.Entry,
+    changes: Iterable[str],
     current: Mapping[str, str],
     target: Mapping[str, str],
     index: FileIndex,
@@ -269,12 +305,13 @@ def put_back(
 ) -> None:
     """Change the files of a state to the content of another, writing only the files that differ.
 
-    Each file that has to be replaced or removed is checked first: it has to still have the content `current`
-    says, and Zest has to have a copy of that content (`copy_stored`). Otherwise nothing is changed and the
-    restore is blocked, unless `force`.
+    Before any file is changed, the entry has to hold every file that is written, and each file that has to be
+    replaced or removed has to still have the content `current` says, with a copy of that content in the cache
+    (`copy_stored`). Otherwise nothing is changed: the entry is gone, or the restore is blocked unless `force`.
 
     Args:
         entry: The entry that holds the files of the target state, read with its data.
+        changes: The paths whose content in `current` and `target` differs.
         current: The hex content digest of each file now, by path.
         target: The hex content digest each file should have, by path. A path that isn't in it is removed.
         index: The file index, which learns the digests of the files written.
@@ -282,11 +319,14 @@ def put_back(
         force: Replace or remove files without checking them.
 
     Raises:
-        restore.RestoreBlocked: A file to replace or remove has changed since `current` was read, or has no copy.
         entries.EntryGone: The entry has no file that the target state needs.
+        restore.RestoreBlocked: A file to replace or remove has changed since `current` was read, or has no copy.
         OSError: A file can't be written or removed.
     """
-    changes = sorted(p for p in current.keys() | target.keys() if current.get(p) != target.get(p))
+    changes = list(changes)
+    stored = {path: files for path, files in entry.outputs}
+    if any(not stored.get(path) for path in changes if path in target):
+        raise entries.EntryGone(entry.path)
     if not force:
         stopped = []
         for path in changes:
@@ -295,19 +335,16 @@ def put_back(
                 stopped.append(path)
         if stopped:
             raise restore.RestoreBlocked(stopped)
-    stored = {path: files for path, files in entry.outputs}
     for path in changes:
         if path not in target:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(path)
             continue
-        files = stored.get(path)
-        if not files:
-            raise entries.EntryGone(entry.path)
+        files = stored[path]
         os.makedirs(os.path.dirname(path), exist_ok=True)
         scratch = f"{path}.zest-{uuid.uuid4().hex[:8]}"
         try:
-            restore.create_file(entry, files[0], scratch)
+            restore.create(entry, files[0], scratch)
             os.replace(scratch, path)
         except BaseException:
             with contextlib.suppress(OSError):

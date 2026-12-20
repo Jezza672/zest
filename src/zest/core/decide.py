@@ -5,6 +5,7 @@ decision needs from the state (the entry for the run's key, the state of each ou
 `@modifies` task the recorded file states) arrive as values, so the function doesn't read anything.
 """
 
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import NamedTuple
 
@@ -207,43 +208,38 @@ def modifies_action(state: ModifiesState) -> Decision:
     if not mixes:
         return Decision(Action.RUN, Reason.NEW_CONTENT)
     if len({r.after for r in mixes}) > 1:
-        differing = sorted({p for r in mixes for p in _differing(current, r.after)})
-        return Decision(Action.STOP, Reason.AMBIGUOUS_STATE, tuple(differing))
+        paths = sorted({p for r in mixes for p in differing(current, dict(r.after))})
+        return Decision(Action.STOP, Reason.AMBIGUOUS_STATE, tuple(paths))
     chosen = mixes[0]
     if not chosen.stored:
-        return Decision(Action.STOP, Reason.AFTER_EVICTED, tuple(_differing(current, chosen.after)))
+        return Decision(Action.STOP, Reason.AFTER_EVICTED, tuple(differing(current, dict(chosen.after))))
     return Decision(Action.COMPLETE, Reason.MIXED_STATE, (chosen.id,))
 
 
 def _is_mix(current: dict[str, str], record: ModifiesRecord) -> bool:
     """Say whether every file has its *before* or its *after* content in a record.
 
-    A file that the state doesn't have counts as having no content. A state that equals the *before* or *after*
-    state is not a mix.
+    A file that the state doesn't have counts as having no content.
 
     Args:
         current: The digest of each file now, by path.
         record: The record.
 
     Returns:
-        True when each path has, now, the digest it has in the record's *before* state or in its *after* state,
-        and the files match neither state as a whole.
+        True when each path has, now, the digest it has in the record's *before* state or in its *after* state.
     """
     before, after = dict(record.before), dict(record.after)
-    if current == before or current == after:
-        return False
     return all(current.get(p) in (before.get(p), after.get(p)) for p in before.keys() | after.keys() | current.keys())
 
 
-def _differing(current: dict[str, str], target: FileDigests) -> list[str]:
+def differing(current: Mapping[str, str], target: Mapping[str, str]) -> list[str]:
     """Find the paths whose content now isn't what a state has.
 
     Args:
         current: The digest of each file now, by path.
-        target: The state to compare with.
+        target: The digest each file has in the state to compare with, by path.
 
     Returns:
         The paths, sorted, that are missing, extra or different now.
     """
-    wanted = dict(target)
-    return sorted(p for p in current.keys() | wanted.keys() if current.get(p) != wanted.get(p))
+    return sorted(p for p in current.keys() | target.keys() if current.get(p) != target.get(p))

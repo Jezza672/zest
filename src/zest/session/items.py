@@ -269,7 +269,7 @@ class WorkItems:
             fingerprint=bool(spec.outputs.fingerprint),
             local=tuple(spec.outputs.local),
             modifies=tuple(spec.outputs.modifies),
-            modifies_base=loaded.directory if spec.outputs.modifies else "",
+            modifies_base=loaded.directory,
             snapshots=(loaded.digest,),
             **extra,
         )
