@@ -124,8 +124,8 @@ class Planner:
     It gives the scheduler the planner interface (wiki Architecture §7, *Scheduler*).
 
     `plan`, `known_result` and `_warn_fstrings` check `workspace.exists` on each call instead of once when the
-    planner is built. The workspace creates `.zest/` and starts the executor on first use, and the planner is
-    built before the first source evaluation touches the workspace, so the answer can change between calls.
+    planner is built. Under `--plan` the planner is built before the first source evaluation creates `.zest/`
+    and starts the executor, so the answer can change between calls.
     """
 
     def __init__(

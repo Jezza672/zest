@@ -74,7 +74,7 @@ class Invocation:
             return None if built is None else planning.plan_rows(zestfiles, built.graph, built.evaluation)
 
     def start(self, workspace: Workspace) -> LocalExecutor:
-        """Create `.zest/` and start the first worker, so that its start-up overlaps locating, loading and expanding (wiki
+        """Create `.zest/` and start the first worker, so that its start-up overlaps loading the Zestfiles and expanding the graph (wiki
         Architecture §1, *Lifecycle of an invocation*).
 
         Args:

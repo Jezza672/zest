@@ -96,7 +96,7 @@ class Graph:
         return self._consumers
 
     def chains(self, run_id: RunId) -> list[list[RunId]]:
-        """For each requested run that needs `run_id` (or is it), the runs from it down to `run_id`.
+        """For each requested run that needs `run_id` (or is it), the shortest chain of runs from it down to `run_id`.
 
         Args:
             run_id: The run to reach.
