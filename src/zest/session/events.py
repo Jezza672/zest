@@ -1,0 +1,242 @@
+"""What happens when the scheduler reports on runs: log records, finished runs and failures (wiki Architecture
+§1, *Inside the session*).
+
+`RunEvents` passes what it learns to the terminal as facts: the console words them (wiki Architecture §7,
+*Output and cancellation*). A finished run also updates the file index, the usage record and the planner's memo
+of file contents.
+"""
+
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+
+from zest.core import ir
+from zest.core.errors import UsageError
+from zest.core.graph import Graph
+from zest.core.ir import RunId
+from zest.exec import protocol
+from zest.exec.protocol import ErrorInfo, ResultEnvelope
+from zest.frontend import values
+from zest.session.graphing import Outcome
+from zest.session.loading import Zestfiles
+from zest.session.planning import Planner
+from zest.session.ports import CommandLine, FailedRun, Rerun, Terminal
+from zest.session.workspace import Workspace
+from zest.state import logs
+from zest.state.logs import LogRecord
+
+
+class RunEvents:
+    """Shows log records and failures, and takes in what finished runs learned.
+
+    It gives the scheduler the event interface (wiki Architecture §7, *Scheduler*).
+    """
+
+    def __init__(
+        self,
+        zestfiles: Zestfiles,
+        graph: Graph,
+        args: CommandLine,
+        console: Terminal,
+        workspace: Workspace,
+        planner: Planner,
+        outcome: Outcome,
+        typed: Mapping[str, str],
+    ) -> None:
+        """Prepare to report on the runs of a graph.
+
+        Args:
+            zestfiles: The loaded Zestfiles.
+            graph: The graph; runs that fan-outs add later are reported too.
+            args: The parsed command line, which the rerun command repeats.
+            console: Where output, restored runs and failures go.
+            workspace: The project's `.zest/`, which takes the file index records and the usage record.
+            planner: Forgets what a finished run wrote.
+            outcome: Set to failed when a run fails.
+            typed: The requested tasks as typed, by task key.
+        """
+        self.zestfiles = zestfiles
+        self.graph = graph
+        self.args = args
+        self.console = console
+        self.workspace = workspace
+        self.planner = planner
+        self.outcome = outcome
+        self.typed = typed
+        self.check_failures: list[str] = []
+        """The access check's messages for sources that finished while `collecting_check_failures` was active."""
+        self._collecting = False
+        self._local_warned: set[str] = set()  # the unmatched `local=` warnings shown, by text
+        self._assumed: dict[RunId, bytes | None] = {}  # runs whose cached result a fan-out was expanded from
+
+    @contextmanager
+    def collecting_check_failures(self) -> Generator[None]:
+        """Keep the access check's failures of sources in `check_failures` instead of reporting them, for
+        sources that are evaluated before any task runs and whose failure is raised as a check error."""
+        self._collecting = True
+        try:
+            yield
+        finally:
+            self._collecting = False
+
+    def assume(self, results: Mapping[RunId, ResultEnvelope]) -> None:
+        """Remember the results a fan-out was expanded from, so that a run that ends with another result is
+        noticed.
+
+        Args:
+            results: The envelope of each run the fan-out was expanded from.
+        """
+        self._assumed.update({run_id: env.result_digest for run_id, env in results.items()})
+
+    def record(self, record: LogRecord) -> None:
+        """Show a log record. A task's warning about `local=` patterns that match nothing is shown once, however
+        many runs of the task give it.
+
+        Args:
+            record: The record.
+        """
+        if record.kind == logs.LogKind.WARNING:
+            text = record.data.decode(errors="replace")
+            if protocol.UNMATCHED_LOCAL in text:
+                if text in self._local_warned:
+                    return
+                self._local_warned.add(text)
+        self.console.record(record)
+
+    def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
+        """A run finished, by running or by being restored: take what it learned about files, count what it
+        stored, and drop the memo of content that its writes may have changed.
+
+        Args:
+            run_id: The run.
+            envelope: Its result.
+
+        Raises:
+            UsageError: The run ended with another result than the one a fan-out was planned from.
+        """
+        if envelope.outputs:
+            self.workspace.index.merge(envelope.outputs)
+        if envelope.restored and envelope.status == protocol.Status.OK and envelope.entry:
+            made = self.graph.runs[run_id]
+            self.workspace.used.append((envelope.entry, envelope.duration))
+            self.console.run_restored(
+                self.zestfiles.specs[made.task].name, made.own, envelope.started, envelope.duration
+            )
+        if envelope.stored and envelope.entry:
+            self.workspace.stored.append((envelope.entry, envelope.size))
+        self.planner.forget(run_id)
+        assumed = self._assumed.pop(run_id, None)
+        if assumed is not None and envelope.status == protocol.Status.OK and envelope.result_digest != assumed:
+            name = self.zestfiles.specs[self.graph.runs[run_id].task].name
+            raise UsageError(
+                f"the result of `{name}` is not the one its fan-out was planned from, because its inputs changed "
+                "while zest was working\nrun zest again"
+            )
+
+    def failed(self, run_id: RunId, error: ErrorInfo) -> None:
+        """Report a failed run: the chain from the first requested task that needs it and the rerun command,
+        and the other requested tasks that couldn't run.
+
+        Args:
+            run_id: The run.
+            error: What the failure reported.
+        """
+        if self._collecting and error.type == "CheckFailed":
+            self.check_failures.append(error.message)
+            return
+        self.outcome.failed = True
+        first, *rest = self.graph.chains(run_id)
+        failed_run = self.graph.runs[run_id]
+        self.console.run_failed(
+            FailedRun(
+                task=self.zestfiles.specs[failed_run.task].name,
+                own=failed_run.own,
+                error=error,
+                chain=self._names(first),
+                others=tuple(self._names(chain) for chain in rest),
+                rerun=self._again(run_id),
+            )
+        )
+
+    def _names(self, chain: list[RunId]) -> tuple[str, ...]:
+        """The names of the tasks of a chain, leaving out its last run, which is the failed one."""
+        return tuple(self.zestfiles.specs[self.graph.runs[r].task].name for r in chain[:-1])
+
+    def _rerun(self, typed: str, given: tuple[str, ...], passthrough: bool = False) -> Rerun:
+        """The facts of a command that runs a task again.
+
+        Args:
+            typed: The task as it is named on the command line.
+            given: The `key=value` pairs the task needs.
+            passthrough: Whether the arguments after `--` go with it.
+
+        Returns:
+            The command's parts.
+        """
+        directory = self.args.flag("directory")
+        return Rerun(
+            typed,
+            given,
+            directory if isinstance(directory, str) else "",
+            tuple(self.args.passthrough) if passthrough else (),
+        )
+
+    def _from_command_line(self, run_id: RunId, linked: set[str]) -> dict[str, str]:
+        """The parameters of a run that take their value from the command line, with the text they were given."""
+        run = self.graph.runs[run_id]
+        spec = self.zestfiles.specs[run.task]
+        found = {}
+        for name, _ in run.own:
+            slot = next((s for s in spec.params if s.name == name), None)
+            if slot is None or not slot.settable or name in linked:
+                continue
+            text = self.graph.given.get((run.task, name))
+            if text is not None:
+                found[name] = text
+        return found
+
+    def _again(self, run_id: RunId) -> Rerun:
+        """The command that reruns a failed run: the task as typed for a requested run, else the task itself
+        with its values. When a value fixed by a link can't be written on the command line, the command is the
+        one for the task that links it."""
+        run = self.graph.runs[run_id]
+        spec = self.zestfiles.specs[run.task]
+        if run_id in self.graph.requested:
+            return self._rerun_requested(run_id)
+        consumers = self.graph.consumers()
+        if not spec.named:
+            return self._again(consumers[run_id][0])  # a source or task that can't be run by name
+        linked = self.graph.linked(run_id, self.zestfiles.specs)
+        if linked:
+            slots = self.zestfiles.callbacks.slots[run.task]
+            directory = self.zestfiles.files[spec.locator.zestfile].directory
+            for name, enc in run.own:
+                slot = slots.get(name)
+                if (
+                    name in linked
+                    and slot is not None
+                    and slot.role in (ir.Role.VALUE, ir.Role.INTERACTIVE)
+                    and not values.reads_back_text(slot, enc, directory, spec.name, self.zestfiles.project.cwd)
+                ):
+                    return self._again(consumers[run_id][0])
+        taken = self._from_command_line(run_id, linked)
+        given = tuple(f"{name}={taken.get(name, enc.text)}" for name, enc in run.own if name in taken or name in linked)
+        return self._rerun(self.zestfiles.typed_name(spec), given)
+
+    def _rerun_requested(self, run_id: RunId) -> Rerun:
+        """The command that runs a requested task again: the task as it was typed, and the `key=value` pairs
+        and `--` arguments that some run it needs takes."""
+        specs = self.zestfiles.specs
+        owners = [
+            (specs[self.graph.runs[r].task], self._from_command_line(r, self.graph.linked(r, specs)))
+            for r in self.graph.closure(run_id)
+        ]
+
+        def taken(key: str, text: str) -> bool:
+            owner, dot, name = key.rpartition(".")
+            return any(found.get(name) == text and (not dot or spec.name == owner) for spec, found in owners)
+
+        given = tuple(f"{key}={text}" for key, text in self.graph.raw.items() if taken(key, text))
+        passthrough = any(s.role == ir.Role.ARGS for spec, _ in owners for s in spec.params)
+        run = self.graph.runs[run_id]
+        typed = self.typed.get(run.task) or self.zestfiles.typed_name(specs[run.task])
+        return self._rerun(typed, given, passthrough)

@@ -7,7 +7,7 @@ from enum import IntEnum
 from typing import Any, NamedTuple
 
 from zest.core.errors import CheckError
-from zest.core.expand import Graph
+from zest.core.graph import Graph
 from zest.core.ir import Role, RunId, TaskId, TaskSpec, Write, WriteKind
 from zest.core.pathtrie import PathTrie
 

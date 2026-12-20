@@ -17,7 +17,8 @@ from zest.surfaces import args as argmod
 if TYPE_CHECKING:
     # Flag completion doesn't import the session (J43), so these imports are for annotations only.
     from zest.frontend.values import Completable
-    from zest.session.invocation import Invocation
+    from zest.session.loading import Zestfiles
+    from zest.surfaces.args import Args
 
 
 def run(words: list[str]) -> int:
@@ -56,19 +57,20 @@ def candidates(words: list[str], cwd: str) -> list[tuple[str, str, str]]:
             for flag in argmod.FLAGS
             if flag.startswith(current) and flag.startswith("--") == current.startswith("--")
         ]
-    inv = _load(before, cwd)
-    if inv is None:
+    loaded = _load(before, cwd)
+    if loaded is None:
         return []
+    args, zestfiles = loaded
     # Flag completion returns above, before the Zestfile frontend is imported (J43).
     from zest.session import fastpath
 
-    named = _named(inv)
+    named = _named(zestfiles, args.tasks)
     if "=" in current:
         key, _, partial = current.partition("=")
         return _values(named, key, partial)
     found = [
         (name, "task", summary)
-        for name, summary, _ in fastpath.task_list(inv.default_specs(), False)
+        for name, summary, _ in fastpath.task_list(zestfiles.default_specs(), False)
         if name.startswith(current)
     ]
     for name, shown in _parameters(named):
@@ -87,10 +89,11 @@ class _Named:
         self.completable = completable
 
 
-def _load(before: list[str], cwd: str) -> Invocation | None:
-    """An invocation with the Zestfiles for `before` loaded, or None when there is no Zestfile."""
+def _load(before: list[str], cwd: str) -> tuple[Args, Zestfiles] | None:
+    """The command line `before` and the Zestfiles it needs, loaded; None when there is no Zestfile or the
+    command line doesn't parse."""
     # Flag completion needs no project, so it returns before the session is imported (J43).
-    from zest.session.invocation import Invocation
+    from zest.session import loading
 
     try:
         args = argmod.parse(before)
@@ -99,27 +102,26 @@ def _load(before: list[str], cwd: str) -> Invocation | None:
     directory = args.flag("directory")
     if isinstance(directory, str):
         os.chdir(os.path.join(cwd, directory))
-    inv = Invocation(args, None)  # ty: ignore[invalid-argument-type]
     try:
-        inv.locate()
+        project = loading.locate_project(args, os.getcwd())
     except UsageError:
         return None
     with contextlib.redirect_stdout(io.StringIO()):
-        inv.load()
-    return inv
+        return args, loading.load(project, args)
 
 
-def _named(inv: Invocation) -> list[_Named]:
+def _named(zestfiles: Zestfiles, tasks: list[tuple[str | None, str]]) -> list[_Named]:
     """The tasks already named on the command line and everything they depend on, with their settable
     parameters."""
     # Imported here so that flag completion doesn't load the Zestfile frontend (J43).
     from zest.frontend import values
+    from zest.session import graphing
 
     named = []
-    for path, name in inv.args.tasks:
+    for path, name in tasks:
         try:
-            (spec,) = inv.specs_for([(path, name)])
-            plan = inv.expand([spec])
+            (spec,) = zestfiles.specs_for([(path, name)])
+            plan = graphing.expand(zestfiles, [spec])
             for index in plan.closure(plan.roots[0]):
                 request = plan.requests[index]
                 named.append(

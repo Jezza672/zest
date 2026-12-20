@@ -83,31 +83,25 @@ def _for_run(envelope, run):
     return None if envelope is None else envelope._replace(run=run)
 
 
-class Hooks:
-    def __init__(self, graph, table, source_problems=None, added_problem=None, cache=None, finish=None):
+class FakePlanner:
+    """The planner interface: `cache` maps a task name to the envelope `plan` finds up to date, a function that
+    restores it, or an exception `plan` raises."""
+
+    def __init__(self, graph, table, cache, given):
         self.graph = graph
         self.table = table
-        self.failures: list[tuple[str, str]] = []
-        self.source_problems = source_problems or {}  # source name -> the message check_source returns
-        self.added_problem = added_problem  # what check_added returns
-        self.cache = cache or {}  # task name -> the envelope `cached` returns, or an exception it raises
-        self.finish = finish or {}  # task name -> an exception `finished` raises
-        self.finished_runs: list[str] = []
-        self.given: dict[str, dict] = {}  # run name -> the results `item` was given
+        self.cache = cache
+        self.given = given
 
-    def cached(self, run_id, results):
+    def plan(self, run_id, results):
         found = self.cache.get(self.table[self.graph.runs[run_id].task].name)
         if isinstance(found, Exception):
             raise found
         if callable(found):
-            return lambda: _for_run(found(), run_id)
-        return None if found is None else found._replace(run=run_id)
-
-    def finished(self, run_id, envelope):
-        name = self.table[self.graph.runs[run_id].task].name
-        self.finished_runs.append(name)
-        if name in self.finish:
-            raise self.finish[name]
+            return scheduler.Restore(lambda: _for_run(found(), run_id))
+        if found is None:
+            return scheduler.Start()
+        return scheduler.UpToDate(found._replace(run=run_id))
 
     def item(self, run_id, results):
         self.given[self.table[self.graph.runs[run_id].task].name] = dict(results)
@@ -117,6 +111,17 @@ class Hooks:
             protocol.TaskRef("", ir.Locator("", "", ""), ()),
             "/nonexistent/log",
         )
+
+
+class FakeGrowth:
+    """The graph growth interface: `source_problems` maps a source name to the message `check_source` returns,
+    and `added_problem` is what `check_added` returns."""
+
+    def __init__(self, graph, table, source_problems, added_problem):
+        self.graph = graph
+        self.table = table
+        self.source_problems = source_problems
+        self.added_problem = added_problem
 
     def fan_out(self, node, results):
         values = {}
@@ -134,6 +139,23 @@ class Hooks:
     def check_source(self, run_id, envelope):
         return self.source_problems.get(self.table[self.graph.runs[run_id].task].name)
 
+
+class FakeEvents:
+    """The event interface: `finish` maps a task name to an exception `finished` raises."""
+
+    def __init__(self, graph, table, finish, failures, finished_runs):
+        self.graph = graph
+        self.table = table
+        self.finish = finish
+        self.failures = failures
+        self.finished_runs = finished_runs
+
+    def finished(self, run_id, envelope):
+        name = self.table[self.graph.runs[run_id].task].name
+        self.finished_runs.append(name)
+        if name in self.finish:
+            raise self.finish[name]
+
     def record(self, record):
         pass
 
@@ -141,10 +163,29 @@ class Hooks:
         self.failures.append((self.table[self.graph.runs[run_id].task].name, error.message))
 
 
+class Fakes:
+    """The three interfaces a scheduler is given, with what they were asked kept in `failures`, `finished_runs`
+    and `given` (the results each run's work item was built with, by task name)."""
+
+    def __init__(
+        self, graph, table, source_problems=None, added_problem=None, cache=None, finish=None, planner=FakePlanner
+    ):
+        self.failures: list[tuple[str, str]] = []
+        self.finished_runs: list[str] = []
+        self.given: dict[str, dict] = {}
+        self.planner = planner(graph, table, cache or {}, self.given)
+        self.growth = FakeGrowth(graph, table, source_problems or {}, added_problem)
+        self.events = FakeEvents(graph, table, finish or {}, self.failures, self.finished_runs)
+
+    @property
+    def parts(self):
+        return self.planner, self.growth, self.events
+
+
 class Result(NamedTuple):
     summary: object
     executor: FakeExecutor
-    hooks: Hooks
+    hooks: Fakes
     graph: object
     names: dict
 
@@ -154,8 +195,8 @@ def schedule(specs, requested, outcomes, raw=None, keep_going=False, **problems)
     expander = Expander(table, raw or {}, Ask())
     graph = expander([ir.task_id(r) for r in requested])
     executor = FakeExecutor(graph, table, outcomes)
-    hooks = Hooks(graph, table, **problems)
-    sched = scheduler.Scheduler(graph, table, expander, executor, hooks, keep_going)
+    hooks = Fakes(graph, table, **problems)
+    sched = scheduler.Scheduler(graph, table, expander, executor, *hooks.parts, keep_going=keep_going)
     summary = sched.run()
     names = {run_id: table[run.task].name for run_id, run in graph.runs.items()}
     return Result(summary, executor, hooks, graph, names)
@@ -303,8 +344,8 @@ def test_a_worker_that_dies_is_a_failure():
     table = {s.id: s for s in [spec("a")]}
     expander = Expander(table, {}, Ask())
     graph = expander([ir.task_id("a")])
-    hooks = Hooks(graph, table)
-    summary = scheduler.Scheduler(graph, table, expander, Dying(graph, table, {}), hooks).run()
+    hooks = Fakes(graph, table)
+    summary = scheduler.Scheduler(graph, table, expander, Dying(graph, table, {}), *hooks.parts).run()
     assert list(summary.status.values()) == [scheduler.RunStatus.FAILED]
     assert "killed by signal 9" in hooks.failures[0][1]
 
@@ -491,8 +532,8 @@ def test_restorations_dont_take_a_run_slot():
     expander = Expander(table, {}, Ask())
     graph = expander([ir.task_id("broken"), ir.task_id("independent")])
     executor = Release(graph, table, {})
-    hooks = Hooks(graph, table, cache={"broken": slow})
-    summary = scheduler.Scheduler(graph, table, expander, executor, hooks, max_running=1).run()
+    hooks = Fakes(graph, table, cache={"broken": slow})
+    summary = scheduler.Scheduler(graph, table, expander, executor, *hooks.parts, max_running=1).run()
     assert made == ["started"]
     assert opened == [True], "the other run started while the restoration was still waiting"
     assert executor.started == ["independent"]
@@ -523,13 +564,13 @@ def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
     executor = Busy(graph, table, {})
     decided = []
 
-    class Counting(Hooks):
-        def cached(self, run_id, results):
+    class Counting(FakePlanner):
+        def plan(self, run_id, results):
             decided.append(table[graph.runs[run_id].task].name)
-            return super().cached(run_id, results)
+            return super().plan(run_id, results)
 
-    hooks = Counting(graph, table, cache={"hit": restoring})
-    summary = scheduler.Scheduler(graph, table, expander, executor, hooks, max_running=1).run()
+    hooks = Fakes(graph, table, cache={"hit": restoring}, planner=Counting)
+    summary = scheduler.Scheduler(graph, table, expander, executor, *hooks.parts, max_running=1).run()
     assert executor.polls < 200, "the restoration ran while the only slot was taken"
     assert executor.started == ["running", "waiting"]
     assert decided.count("waiting") == 2, "a run that waits for a slot is decided again just before it starts"

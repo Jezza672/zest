@@ -135,8 +135,9 @@ def test_the_chain_uses_plain_arrows_when_the_terminal_cant_show_them():
 
 def plan_rows(specs, requested, raw=None, flags=None):
     from zest.core.expand import Expander
-    from zest.session.invocation import Invocation
-    from zest.surfaces import args as argmod
+    from zest.session.graphing import Evaluation
+    from zest.session.loading import Project, Zestfiles
+    from zest.session.planning import plan_rows as rows_of
 
     flags = flags or {}
     specs = [s._replace(flags=flags.get(s.name, 0)) for s in specs]
@@ -150,9 +151,8 @@ def plan_rows(specs, requested, raw=None, flags=None):
             return [encode(v) for v in range(3)]
 
     graph = Expander(table, raw or {}, Ask())([ir.task_id(r) for r in requested])
-    inv = Invocation(argmod.parse(requested), None)  # ty: ignore[invalid-argument-type]
-    inv._specs = {"/z": {s.name: s for s in specs}}
-    return inv._plan_rows(graph)
+    zestfiles = Zestfiles(Project("/z", "/z", "/z"), None, {}, {"/z": {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
+    return rows_of(zestfiles, graph, Evaluation())
 
 
 def needs_slot(name):

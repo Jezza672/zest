@@ -10,8 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from zest.core.encoding import encode
-from zest.session.invocation import _blocked_message, _values_behind
-from zest.session.planning import Phase, Planner
+from zest.session.planning import Phase, Planner, _blocked_message, _values_behind
 from zest.state import entries, facts, manifests, restore
 from zest.state.fileindex import FileIndex
 from zest.state.layout import create_root
@@ -102,7 +101,8 @@ def test_the_planner_judges_a_location_by_its_manifest_when_planning_and_by_ever
     entries.store(layout, new)
     manifests.finish(layout, str(out), "r", entry=NAME)
     (out / "extra.txt").write_text("mine")
-    planner = Planner(SimpleNamespace(layout=layout), None, FileIndex(layout))  # ty: ignore[invalid-argument-type]
+    workspace = SimpleNamespace(layout=layout, index=FileIndex(layout))
+    planner = Planner(None, None, None, None, workspace, None)  # ty: ignore[invalid-argument-type]
     spec = SimpleNamespace(id="tid", full_path="t")
     key = bytes.fromhex("ab" * 32)
     args = (spec, key, [str(out)], ())

@@ -17,55 +17,11 @@ from typing import NamedTuple, Protocol
 from zest.core import ir
 from zest.core.encoding import Encoded
 from zest.core.errors import CallbackError, UsageError
+from zest.core.graph import Deferred, DeferredId, Edge, Graph, Run
 from zest.core.ir import EachKind, Role, RunId, TaskId
 from zest.core.locations import location_hash
 
-DeferredId = str
-
 _VALUES = (Role.VALUE, Role.INTERACTIVE)  # the roles whose value comes from the command line, a default or a link
-
-
-class Run(NamedTuple):
-    """A task with one parameter assignment."""
-
-    id: RunId
-    task: TaskId
-    """The key of the task's spec."""
-    assignment: tuple[tuple[str, Encoded], ...]
-    """`own` plus the values of the dependencies' parameters that code in the dependencies doesn't fix."""
-    own: tuple[tuple[str, Encoded], ...]
-    """The values the task receives, `Unkeyed` ones included, in the order of its parameters."""
-    location_hash: str
-    """Covers the keyed part of `assignment`."""
-    keyed: tuple[str, ...] = ()
-    """Names the parameters that count towards `location_hash`."""
-
-
-class Edge(NamedTuple):
-    """The result of `producers` goes to a parameter of the consumer."""
-
-    consumer: RunId
-    param: str | None
-    """The consumer's parameter; None for the decorator form."""
-    producers: tuple[RunId, ...]
-    swept: tuple[str, ...]
-    """The parameters the producers differ in: empty for a single result, the fields of the keys of a mapping otherwise."""
-    points: tuple[tuple[Encoded, ...], ...]
-    """`points[i]` holds the values of `swept` for `producers[i]`."""
-    node: DeferredId | None
-    """The deferred node that will fill in the producers."""
-
-
-class Deferred(NamedTuple):
-    """A fan-out that waits for results."""
-
-    id: DeferredId
-    consumer: RunId
-    param: str | None
-    task: TaskId
-    """The task that fans out."""
-    awaiting: tuple[tuple[str, RunId], ...]
-    """(swept parameter, producer run): the values of that parameter are the producer's result."""
 
 
 class GraphDelta(NamedTuple):
@@ -109,23 +65,6 @@ class Callbacks(Protocol):
     def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | CallbackError:
         """The values of an `each` function given the parameters it asks for."""
         ...
-
-
-class Graph:
-    """Runs and the edges between them. `order` lists dependencies before the runs that need them. `given` holds
-    the command-line text that gave a task a value for a parameter, by task key and name; `raw` holds the
-    command-line values the graph was expanded with."""
-
-    __slots__ = ("deferred", "edges", "given", "order", "raw", "requested", "runs")
-
-    def __init__(self) -> None:
-        self.runs: dict[RunId, Run] = {}
-        self.order: list[RunId] = []
-        self.requested: list[RunId] = []
-        self.edges: dict[RunId, list[Edge]] = {}
-        self.deferred: dict[DeferredId, Deferred] = {}
-        self.given: dict[tuple[TaskId, str], str] = {}
-        self.raw: dict[str, str] = {}
 
 
 class _Pending(NamedTuple):

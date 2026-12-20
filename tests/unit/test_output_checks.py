@@ -16,7 +16,7 @@ from zest.core.check import (
 )
 from zest.core.encoding import encode, encode_param, paths_in
 from zest.core.errors import CheckError, UsageError
-from zest.core.expand import Deferred, Edge, Graph
+from zest.core.graph import Deferred, Edge, Graph
 from zest.core.locations import render_template
 from zest.core.pathtrie import PathTrie
 

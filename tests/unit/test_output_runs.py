@@ -19,9 +19,10 @@ from zest.core.ir import Each, Link, Outputs, ParamSlot, TaskSpec
 from zest.exec import protocol
 from zest.exec.runtime import Runtime, _unmatched_local, _unmatched_local_warning
 from zest.frontend import importhook
-from zest.session.invocation import Invocation, _Hooks
+from zest.session.events import RunEvents
+from zest.session.graphing import run_paths
+from zest.session.loading import Project, Zestfiles
 from zest.state import entries, layout, manifests
-from zest.surfaces import args as argmod
 
 ZEST = str(Path(sys.executable).with_name("zest"))
 
@@ -568,11 +569,9 @@ def test_points_a_check_rejects_leave_no_writes_behind_for_later_fan_outs(projec
 # the access set of an invocation -------------------------------------------------------------------------
 
 
-def _inv(specs):
-    inv = Invocation(argmod.parse([]), None)  # ty: ignore[invalid-argument-type]
-    inv._specs = {"/z": {s.name: s for s in specs}}
-    inv._loaded = {"/z": SimpleNamespace(directory="/proj")}  # ty: ignore[invalid-assignment]
-    return inv
+def _zestfiles(specs):
+    files = {"/z": SimpleNamespace(directory="/proj")}
+    return Zestfiles(Project("/proj", "/z", "/proj"), None, files, {"/z": {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
 
 
 def _hashed_spec(name):
@@ -602,8 +601,7 @@ def _top(name, *links):
 def _paths(specs, requested, monkeypatch=None):
     table = {s.id: s for s in specs}
     graph = Expander(table, {}, _Ask())([ir.task_id(r) for r in requested])
-    inv = _inv(specs)
-    return graph, inv.run_paths(graph, graph.order)
+    return graph, run_paths(_zestfiles(specs), graph, graph.order)
 
 
 def test_the_same_task_with_different_values_on_one_hashed_path_is_a_hash_clash(monkeypatch):
@@ -714,12 +712,10 @@ def test_two_runs_of_a_task_give_one_unmatched_local_warning():
 
     shown = []
     console = SimpleNamespace(record=shown.append)
-    hooks = _Hooks.__new__(_Hooks)
-    hooks.inv = SimpleNamespace(console=console)  # ty: ignore[invalid-assignment]
-    hooks._local_warned = set()
+    events = RunEvents(None, None, None, console, None, None, None, {})  # ty: ignore[invalid-argument-type]
     warning = logs.LogRecord(logs.LogKind.WARNING, 0.0, _unmatched_local_warning("sim", ["wave/**"]).encode())
     other = logs.LogRecord(logs.LogKind.WARNING, 0.0, _unmatched_local_warning("sim2", ["wave/**"]).encode())
     plain = logs.LogRecord(logs.LogKind.WARNING, 0.0, b"something else")
     for record in (warning, warning, other, plain, plain):
-        hooks.record(record)
+        events.record(record)
     assert shown == [warning, other, plain, plain]

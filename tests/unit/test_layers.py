@@ -80,3 +80,52 @@ def test_core_and_state_do_not_see_each_other():
     for layer, other in (("core", "state"), ("state", "core")):
         for path in (SRC / layer).rglob("*.py"):
             assert other not in imported_packages(path), f"{path} imports zest.{other}"
+
+
+def module_level_imports(path: Path) -> set[str]:
+    """The `zest` modules a file imports when it is loaded: top-level imports outside `if TYPE_CHECKING:`."""
+    found = set()
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, ast.Import):
+            found.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module)
+            found.update(f"{node.module}.{a.name}" for a in node.names)
+    return {name for name in found if name.split(".")[0] == "zest"}
+
+
+# The session modules that the fast-path commands (the task list, `--help`, `--where`, completion) load.
+FAST_PATH_SESSION = ["ports", "loading", "graphing", "fastpath"]
+# Layers and modules that the fast path keeps off (J45).
+HEAVY_PREFIXES = ("zest.exec.", "zest.state.")
+# Session modules that run tasks or read the cache, and so import the executor or the state layer.
+HEAVY_SESSION = ["invocation", "running", "planning", "items", "events", "workspace", "runlogs"]
+
+
+@pytest.mark.parametrize("name", FAST_PATH_SESSION)
+def test_the_session_modules_the_fast_path_loads_import_no_executor_or_state_module(name):
+    heavy = {m for m in module_level_imports(SRC / "session" / f"{name}.py") if m.startswith(HEAVY_PREFIXES)}
+    assert not heavy, f"zest.session.{name} is on the fast path and imports {sorted(heavy)}"
+
+
+@pytest.mark.parametrize("name", HEAVY_SESSION)
+def test_the_session_modules_that_run_tasks_import_everything_at_the_top(name):
+    tree = ast.parse((SRC / "session" / f"{name}.py").read_text())
+    nested = [
+        node.lineno
+        for func in ast.walk(tree)
+        if isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef)
+        for node in ast.walk(func)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+    ]
+    assert not nested, f"zest.session.{name} imports inside a function at lines {nested}"
+
+
+def test_the_invocation_takes_only_the_result_types_from_the_job_protocol():
+    taken = {
+        a.name
+        for node in ast.parse((SRC / "session" / "invocation.py").read_text()).body
+        if isinstance(node, ast.ImportFrom) and node.module == "zest.exec.protocol"
+        for a in node.names
+    }
+    assert taken <= {"ErrorInfo", "ResultEnvelope", "Status"}

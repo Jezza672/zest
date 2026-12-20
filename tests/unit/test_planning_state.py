@@ -87,7 +87,8 @@ def test_a_usage_record_reads_back(layout):
 
 def planner(layout) -> Planner:
     index = FileIndex(layout, lambda: time.time_ns() + 60 * GRANULARITY_NS)
-    return Planner(SimpleNamespace(layout=layout), None, index)  # ty: ignore[invalid-argument-type]
+    workspace = SimpleNamespace(layout=layout, index=index)
+    return Planner(None, None, None, None, workspace, None)  # ty: ignore[invalid-argument-type]
 
 
 def test_a_missing_path_has_no_content_and_is_watched_as_missing(layout, tmp_path):

@@ -1,9 +1,13 @@
 """The scheduler: an event loop on the invoker's main thread (wiki Architecture §7).
 
 Its events are a run becoming ready, a run finishing, and a deferred fan-out expanding. A run is ready when
-the runs it depends on have finished. Just before a run starts, the decision function is called. A run
-that fails marks everything that depends on it as not run; without `keep_going` nothing new starts after a
-failure, and runs already started finish.
+the runs it depends on have finished. Just before a run starts, the planner decides it. A run that fails
+marks everything that depends on it as not run; without `keep_going` nothing new starts after a failure, and
+runs already started finish.
+
+The scheduler knows nothing of Zestfiles, the cache or the terminal. It is given three interfaces: `Planner`
+(what to do with each run), `GraphGrowth` (fan-outs that expand while it runs) and `Events` (log records,
+finished runs and failures).
 """
 
 import heapq
@@ -14,7 +18,8 @@ from typing import NamedTuple, Protocol
 
 from zest.core.encoding import Encoded
 from zest.core.errors import UsageError
-from zest.core.expand import Deferred, Expander, Graph
+from zest.core.expand import Expander
+from zest.core.graph import Deferred, Graph
 from zest.core.ir import Kind, RunId, TaskSpec
 from zest.exec import protocol
 from zest.exec.executors.base import End, Executor
@@ -50,18 +55,71 @@ RESTORE_THREADS = 4  # restores wait on the filesystem, so they run on threads o
 Restoration = Callable[[], ResultEnvelope | None]
 
 
-class Hooks(Protocol):
-    """What the scheduler needs from the invocation: work items, fan-out values and reporting."""
+class Start(NamedTuple):
+    """The planner's answer for a run that has to run."""
+
+
+class UpToDate(NamedTuple):
+    """The planner's answer for a run whose outputs are in place."""
+
+    envelope: ResultEnvelope
+    """The run's result, from its cache entry."""
+
+
+class Restore(NamedTuple):
+    """The planner's answer for a run whose cached outputs have to be put back."""
+
+    job: Restoration
+    """Puts the outputs in place. The scheduler calls it on a thread of its own."""
+
+
+class Planner(Protocol):
+    """Says what to do with each run: run it, find it up to date, or restore it."""
+
+    def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> Start | UpToDate | Restore:
+        """Decide a run whose dependencies have finished, on the scheduler's thread.
+
+        Args:
+            run_id: The run.
+            results: The envelope of each finished run.
+
+        Returns:
+            What to do with the run.
+
+        Raises:
+            UsageError: The run can't be decided or restored.
+            OSError: The cache can't be read.
+        """
+        ...
 
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> WorkItem:
-        """The work item for a run whose dependencies have finished."""
+        """The work item for a run that `plan` said has to run, built when a slot is free for it.
+
+        Args:
+            run_id: The run.
+            results: The envelope of each finished run.
+
+        Returns:
+            The work item to give the executor.
+        """
         ...
+
+
+class GraphGrowth(Protocol):
+    """Expands fan-outs and checks the runs they add to the graph."""
 
     def fan_out(self, node: Deferred, results: Mapping[RunId, ResultEnvelope]) -> dict[str, list[Encoded]]:
         """The values of each awaited parameter of a deferred node, from its producers' results.
 
+        Args:
+            node: The deferred fan-out.
+            results: The envelope of each finished run.
+
+        Returns:
+            The values to sweep, by parameter.
+
         Raises:
-            UsageError: a result isn't a list of values.
+            UsageError: A result isn't a list of values.
         """
         ...
 
@@ -73,18 +131,21 @@ class Hooks(Protocol):
         """The error for a source that finished, checked against every write in the graph, or None."""
         ...
 
-    def cached(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> ResultEnvelope | Restoration | None:
-        """Decide a run whose dependencies have finished, on the scheduler's thread. Returns the result of a run
-        that was found up to date, a `Restoration` for a run whose outputs have to be put back (the scheduler
-        calls it on a thread of its own), and None when it has to run."""
-        ...
 
-    def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
-        """A run ended, by running or by being restored."""
-        ...
+class Events(Protocol):
+    """Where the scheduler reports what happens to runs."""
 
     def record(self, record: LogRecord) -> None:
         """Show a log record of a run."""
+        ...
+
+    def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
+        """A run ended, by running or by being restored.
+
+        Raises:
+            UsageError: What the run ended with isn't what a fan-out was planned from.
+            OSError: The file index can't take the run's records.
+        """
         ...
 
     def failed(self, run_id: RunId, error: ErrorInfo) -> None:
@@ -107,7 +168,9 @@ class Scheduler:
         specs: Mapping[str, TaskSpec],
         expander: Expander,
         executor: Executor,
-        hooks: Hooks,
+        planner: Planner,
+        growth: GraphGrowth,
+        events: Events,
         keep_going: bool = False,
         max_running: int = 1,
         only: Collection[RunId] | None = None,
@@ -117,7 +180,9 @@ class Scheduler:
         self.specs = specs
         self.expander = expander
         self.executor = executor
-        self.hooks = hooks
+        self.planner = planner
+        self.growth = growth
+        self.events = events
         self.keep_going = keep_going
         self.max_running = max_running
         self._only = only
@@ -153,7 +218,7 @@ class Scheduler:
                     ends = self.executor.poll(pause)
                     for _, follower, _ in list(self._running.values()):
                         for record in follower.poll():
-                            self.hooks.record(record)
+                            self.events.record(record)
                     for end in ends:
                         self._finish(end)
                 else:
@@ -268,14 +333,14 @@ class Scheduler:
     def _expand(self, node: Deferred) -> None:
         consumer = node.consumer
         try:
-            values = self.hooks.fan_out(node, self._results)
+            values = self.growth.fan_out(node, self._results)
             delta = self.expander.deferred(self.graph, node.id, values)
-            problem = self.hooks.check_added([r.id for r in delta.runs])
+            problem = self.growth.check_added([r.id for r in delta.runs])
             if problem is not None:
                 raise UsageError(problem)
         except UsageError as e:
             self._status[consumer] = RunStatus.FAILED
-            self.hooks.failed(consumer, ErrorInfo("FanOutFailed", str(e), "", True))
+            self.events.failed(consumer, ErrorInfo("FanOutFailed", str(e), "", True))
             self._failed = True
             self._stop_dependants(consumer, consumer)
             return
@@ -313,26 +378,26 @@ class Scheduler:
     # runs ------------------------------------------------------------------------------------------------
 
     def _start(self, run_id: RunId) -> None:
-        hit = None
+        action: Start | UpToDate | Restore = Start()
         if run_id not in self._missed:
             try:
-                hit = self.hooks.cached(run_id, self._results)
+                action = self.planner.plan(run_id, self._results)
             except (UsageError, OSError) as e:
                 self._complete(run_id, _failed_envelope(run_id, "CacheFailed", e))
                 return
-        if isinstance(hit, ResultEnvelope):
-            self._complete(run_id, hit)
+        if isinstance(action, UpToDate):
+            self._complete(run_id, action.envelope)
             return
-        if hit is not None:
+        if isinstance(action, Restore):
             if self._pool is None:
                 self._pool = ThreadPoolExecutor(RESTORE_THREADS, thread_name_prefix="zest-restore")
             self._status[run_id] = RunStatus.RUNNING
-            self._restoring[self._pool.submit(hit)] = run_id
+            self._restoring[self._pool.submit(action.job)] = run_id
             return
         if len(self._running) >= self.max_running:
             heapq.heappush(self._held, (self._rank[run_id], run_id))
             return
-        item = self.hooks.item(run_id, self._results)
+        item = self.planner.item(run_id, self._results)
         handle = self.executor.start(item, {})
         self._status[run_id] = RunStatus.RUNNING
         self._running[handle] = (run_id, Follower(item.log), item)
@@ -354,7 +419,7 @@ class Scheduler:
     def _finish(self, end: End) -> None:
         run_id, follower, item = self._running.pop(end.handle)
         for record in follower.poll():
-            self.hooks.record(record)
+            self.events.record(record)
         envelope = end.envelope
         if envelope is None:
             envelope = ResultEnvelope(
@@ -363,7 +428,7 @@ class Scheduler:
                 error=ErrorInfo("WorkerDied", died_message(end.status, end.detail), "", True),
             )
         if envelope.status == protocol.Status.OK and self.specs[self.graph.runs[run_id].task].kind == Kind.SOURCE:
-            problem = self.hooks.check_source(run_id, envelope)
+            problem = self.growth.check_source(run_id, envelope)
             if problem is not None:
                 error = ErrorInfo("CheckFailed", problem, "", True)
                 envelope = envelope._replace(status=protocol.Status.FAILED, error=error)
@@ -372,7 +437,7 @@ class Scheduler:
     def _complete(self, run_id: RunId, envelope: ResultEnvelope) -> None:
         """A run has its result, from a worker or from the cache."""
         try:
-            self.hooks.finished(run_id, envelope)
+            self.events.finished(run_id, envelope)
         except (UsageError, OSError) as e:
             if envelope.status == protocol.Status.OK:
                 envelope = _failed_envelope(run_id, "FinishFailed", e)
@@ -387,7 +452,7 @@ class Scheduler:
         else:
             self._status[run_id] = RunStatus.FAILED
             self._failed = True
-            self.hooks.failed(run_id, envelope.error or ErrorInfo("Failed", "the task failed", "", True))
+            self.events.failed(run_id, envelope.error or ErrorInfo("Failed", "the task failed", "", True))
             self._stop_dependants(run_id, run_id)
 
 

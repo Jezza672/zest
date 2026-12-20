@@ -1,27 +1,33 @@
-"""Planning: the facts about a run, gathered from the state, and the cache key built from them (wiki Architecture §5).
+"""Planning: what the cache allows for each run (wiki Architecture §5).
 
-The planner computes a run's component map just before the run would start, which is when the inputs have to
-be hashed: another run in the invocation may have changed them before. Hashing goes through the file index, so
-unchanged files aren't read again. The facts then go to `core.decide`, which makes the decision.
+The planner says, for a run whose dependencies have finished, whether to run it, find it up to date or restore
+it. It computes the run's component map and key just before the run would start, which is when the inputs have
+to be hashed: another run in the invocation may have changed them before. Hashing goes through the file index,
+so unchanged files aren't read again. The facts it gathers from `state` go to `core.decide`, which makes the
+decision. `--plan` and `--why` use the same decision, through `plan_rows`.
 """
 
 import json
 import os
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
-from zest.core import ir, keys
+from zest.core import decide, ir, keys, locations
 from zest.core.encoding import NotEncodable, paths_in
-from zest.core.expand import Graph, Run
+from zest.core.errors import UsageError
+from zest.core.graph import Graph, Run
+from zest.core.ir import RunId, TaskSpec
+from zest.exec import protocol
+from zest.exec.protocol import ResultEnvelope, WorkItem
+from zest.exec.scheduler import Restore, Start, UpToDate
 from zest.frontend import codedigest
-from zest.state import entries, facts, hashing, manifests
-from zest.state.fileindex import FileIndex
-
-if TYPE_CHECKING:
-    # Invocation imports this module, so the import is for annotations only.
-    from zest.exec.protocol import ResultEnvelope
-    from zest.session.invocation import Invocation
+from zest.session.graphing import Evaluation, run_location, run_paths
+from zest.session.items import Outputs, WorkItems
+from zest.session.loading import Zestfiles, relative
+from zest.session.ports import CommandLine, Terminal, rerun_for
+from zest.session.workspace import Workspace
+from zest.state import entries, facts, hashing, history, manifests, restore
 
 
 class Phase(StrEnum):
@@ -82,23 +88,308 @@ def _inside(path: str, directory: str) -> bool:
     return path == directory or path.startswith(directory + os.sep)
 
 
-class Planner:
-    """Computes keys for the runs of one graph and looks up what the state holds for them."""
+class PlanRow(NamedTuple):
+    """What `--plan` says about one task."""
 
-    def __init__(self, inv: Invocation, graph: Graph, index: FileIndex) -> None:
-        self.inv = inv
+    task: str
+    count: str
+    """The number of runs, or "?" for a fan-out that waits for a result."""
+    outcome: str
+    """What a run does: a `decide.Action` value, "failed" or "not run"."""
+    reason: str
+
+
+def cacheable(spec: TaskSpec) -> bool:
+    """Whether a run of the task has a cache key and an entry.
+
+    Args:
+        spec: The task.
+
+    Returns:
+        False for a source, a task that isn't cached, an `@always` or `@interactive` task, and one that uses
+        `@modifies`.
+    """
+    flags = spec.flags
+    return bool(
+        spec.kind != ir.Kind.SOURCE
+        and flags & ir.Flag.CACHED
+        and not flags & (ir.Flag.ALWAYS | ir.Flag.INTERACTIVE)
+        and not spec.outputs.modifies
+    )
+
+
+class Planner:
+    """Decides each run of one graph just before it would start, and builds its work item.
+
+    It gives the scheduler the planner interface (wiki Architecture §7, *Scheduler*).
+    """
+
+    def __init__(
+        self,
+        zestfiles: Zestfiles,
+        graph: Graph,
+        args: CommandLine,
+        console: Terminal,
+        workspace: Workspace,
+        items: WorkItems,
+    ) -> None:
+        """Prepare to plan the runs of a graph.
+
+        Args:
+            zestfiles: The loaded Zestfiles.
+            graph: The graph; runs that fan-outs add later are planned too.
+            args: The parsed command line, for `--rerun`, `--force` and the pass-through arguments.
+            console: Where warnings go.
+            workspace: The project's `.zest/`. When it doesn't exist, no run has an entry.
+            items: Builds the work items of runs that have to run.
+        """
+        self.zestfiles = zestfiles
         self.graph = graph
-        self.index = index
+        self.args = args
+        self.console = console
+        self.workspace = workspace
+        self.layout = workspace.layout
+        self.index = workspace.index
+        self.items = items
         self._code: dict[str, codedigest.CodeInfo] = {}
         self._content: dict[tuple, Content] = {}
         self._writes: dict[str, list[ir.Write]] = {}
+        self._prep: dict[RunId, Prepared] = {}  # what `plan` learned making a key, for the runs about to start
+        self._clashed: set[str] = set()  # output locations a hash-clash warning was shown for
+        self._stale: set[RunId] = set()  # runs whose entry needs `local=` copies that aren't there
+        self._warned: set[str] = set()  # tasks whose f-string warnings were shown
+
+    # decisions -------------------------------------------------------------------------------------------
+
+    def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> Start | UpToDate | Restore:
+        """Decide a run whose dependencies have finished (wiki Architecture §5).
+
+        Args:
+            run_id: The run.
+            results: The envelope of each finished run, which holds the results of the run's dependencies.
+
+        Returns:
+            `UpToDate` with the run's envelope when its entry is in place, `Restore` with the job that puts the
+            entry's outputs back, and `Start` when the run has to run. The job returns None when the entry
+            can't be used after all: it was evicted meanwhile or the `local=` copies it needs aren't there.
+
+        Raises:
+            UsageError: The key of a run can't be built.
+        """
+        if not self.workspace.exists:
+            return Start()
+        run = self.graph.runs[run_id]
+        spec = self.zestfiles.specs[run.task]
+        rerun = rerun_for(self.args, spec)
+        prep = self.prepare(run_id, results) if cacheable(spec) else None
+        header = None
+        states: tuple[str, ...] = ()
+        outputs = self.outputs(run_id)
+        found = [p for _, p in outputs.outs] + [p for _, p in outputs.creates]
+        read = {location: manifests.read(self.layout, location) for location in found}
+        self._warn_clashes(spec, outputs.keyed, read)
+        if prep is not None:
+            self._prep[run_id] = prep
+            if not rerun:
+                header, states = self.entry_facts(spec, prep.key, found, outputs.keyed, read=read)
+        run_facts = decide.RunFacts(
+            kind=spec.kind,
+            flags=spec.flags,
+            rerun=rerun,
+            key=prep.key if prep is not None else None,
+            entry=header,
+            locations=states,
+            modifies=True if spec.outputs.modifies else None,
+        )
+        decision = decide.action_for(run_facts)
+        if decision.action not in (decide.Action.UP_TO_DATE, decide.Action.RESTORE) or prep is None or header is None:
+            return Start()
+        key = prep.key.hex()
+        name = entries.entry_id(spec.id, key)
+        entry = entries.read(self.layout, spec.id, key, with_data=False)
+        if entry is None:
+            return Start()
+        if decision.action == decide.Action.UP_TO_DATE:
+            if not restore.local_intact(entry, self.index):
+                self._stale.add(run_id)
+                return Start()
+            entries.touch(self.layout, spec.id, key)
+            self._prep.pop(run_id, None)
+            return UpToDate(protocol.cached_envelope(run_id, entry, name))
+
+        def restoring() -> ResultEnvelope | None:
+            """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
+            the `local=` copies it needs aren't there."""
+            stored = entries.read(self.layout, spec.id, key, with_data=True)
+            if stored is None:
+                return None
+            if not restore.local_intact(stored, self.index):
+                self._stale.add(run_id)
+                return None
+            try:
+                restore.restore(
+                    self.layout,
+                    stored,
+                    run_id,
+                    name,
+                    dict(outputs.keyed),
+                    self.index,
+                    force=bool(self.args.flag("force")),
+                )
+            except entries.EntryGone:
+                return None
+            except restore.RestoreBlocked as e:
+                raise UsageError(_blocked_message(spec.name, e.paths, self.zestfiles.project.cwd)) from e
+            except OSError as e:
+                raise UsageError(
+                    f"`{spec.name}` couldn't be restored from the cache: "
+                    f"{f'{e.strerror}: {e.filename}' if e.strerror and e.filename else e}\n"
+                    "free the file it names, or run the task again with `--rerun`"
+                ) from e
+            entries.touch(self.layout, spec.id, key)
+            self._prep.pop(run_id, None)
+            return protocol.cached_envelope(run_id, stored, name)
+
+        return Restore(restoring)
+
+    def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> WorkItem:
+        """The work item for a run that `plan` said has to run.
+
+        Args:
+            run_id: The run.
+            results: The envelope of each finished run, which holds the results of the run's dependencies.
+
+        Returns:
+            The work item. A run that has a cache key carries it, with the facts the job checks after the run.
+        """
+        run = self.graph.runs[run_id]
+        spec = self.zestfiles.specs[run.task]
+        item = self.items.item(run_id, results, self.outputs(run_id))
+        prep = self._prep.pop(run_id, None)
+        self._warn_fstrings(spec)
+        if prep is None:
+            return item
+        for digest, data in prep.listings.items():
+            history.store_listing(self.layout, digest, data)
+        return item._replace(
+            cached=True,
+            replace=rerun_for(self.args, spec) or run_id in self._stale,
+            key=prep.key.hex(),
+            components=tuple(sorted(prep.components.items())),
+            listings=tuple(prep.listings),
+            watch_files=prep.watch_files,
+            watch_dirs=prep.watch_dirs,
+            watch_locations=prep.watch_locations,
+            skip=prep.skip,
+        )
+
+    def known_result(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> ResultEnvelope | None:
+        """The result of a cached run that needs nothing but the sources in `results`, so that a fan-out over it
+        can be expanded before anything runs.
+
+        Args:
+            run_id: The run.
+            results: The envelopes of the sources evaluated so far.
+
+        Returns:
+            The envelope of the run's entry, or None when it isn't known: the run isn't cached, `--rerun`
+            applies, it waits for something other than the sources in `results`, or no entry exists.
+        """
+        spec = self.zestfiles.specs[self.graph.runs[run_id].task]
+        if not self.workspace.exists or not cacheable(spec) or rerun_for(self.args, spec):
+            return None
+        for edge in self.graph.edges.get(run_id, ()):
+            if edge.node is not None or any(
+                p not in results or results[p].status != protocol.Status.OK for p in edge.producers
+            ):
+                return None
+        prep = self.prepare(run_id, results)
+        key = prep.key.hex()
+        header = facts.lookup(self.layout, spec.id, spec.full_path, key, self.outputs(run_id).keyed)
+        entry = entries.read(self.layout, spec.id, key, with_data=False) if header is not None else None
+        if header is None or entry is None:
+            return None
+        return protocol.cached_envelope(run_id, entry, entries.entry_id(spec.id, key))
+
+    def refuse_unusable(self) -> None:
+        """Convert and pickle the values of every run that is known, and refuse a cached run whose keyed value
+        can't be encoded, so that anything that can be refused is refused before the first run starts.
+
+        Raises:
+            UsageError: A value fixed by a link can't be pickled.
+            NotEncodable: A value that counts towards a cache key can't be encoded.
+        """
+        for run_id in self.graph.order:
+            self.items.values(run_id)
+            spec = self.zestfiles.specs[self.graph.runs[run_id].task]
+            if cacheable(spec):
+                check_encodable(spec, self.graph.runs[run_id])
+
+    def outputs(self, run_id: RunId) -> Outputs:
+        """Where a run writes: its output directories, its `@creates` paths and the values behind the hash of
+        each location.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The run's outputs.
+
+        Raises:
+            UsageError: A `@creates` path or an output template names a value the task doesn't have.
+        """
+        run = self.graph.runs[run_id]
+        spec = self.zestfiles.specs[run.task]
+        outs = tuple(
+            (s.name, run_location(self.zestfiles, self.graph, run_id)) for s in spec.params if s.role == ir.Role.OUT
+        )
+        made = run_paths(self.zestfiles, self.graph, [run_id], False)[0].writes if spec.kind != ir.Kind.SOURCE else ()
+        creates = tuple(
+            (template, w.path)
+            for template, w in zip(
+                spec.outputs.creates, (w for w in made if w.kind == ir.WriteKind.CREATES), strict=True
+            )
+        )
+        out_template = next(
+            (s.default.text for s in spec.params if s.role == ir.Role.OUT and s.default is not None), None
+        )
+        keyed = tuple(
+            (path, _values_behind(run, template))
+            for template, path in [(out_template, p) for _, p in outs] + list(creates)
+        )
+        return Outputs(outs, creates, keyed)
+
+    def _warn_clashes(self, spec: TaskSpec, keyed: tuple, read: dict) -> None:
+        """Warn once for each output location whose manifest, in `read` by location, was written for other values
+        than this run's: two sets of values share one location's hash (wiki Architecture §6)."""
+        for location, behind in keyed:
+            if location in self._clashed or not manifests.clashes(read.get(location), behind):
+                continue
+            self._clashed.add(location)
+            self.console.warning(
+                f"`{spec.name}` uses `{relative(location, self.zestfiles.project.cwd)}`, which was last written for "
+                "different values, so two sets of values share one location (a hash clash)\n"
+                "name the values that tell the runs apart in the output directory template"
+            )
+
+    def _warn_fstrings(self, spec: TaskSpec) -> None:
+        """Warn once for each task that runs code passing an f-string with values to `sh` (wiki Architecture §2)."""
+        if spec.id in self._warned or not self.workspace.exists:
+            return
+        self._warned.add(spec.id)
+        for path, line in self.code_info(spec).fstrings:
+            where = f"{relative(path, self.zestfiles.project.cwd)}:{line}"
+            self.console.warning(
+                f"`{spec.name}` runs code that passes an f-string with values in it to `sh` ({where}). "
+                'The values aren\'t quoted; use a t-string instead, as in sh(t"tool {value}")'
+            )
 
     # inputs ----------------------------------------------------------------------------------------------
 
     def writes(self, run_id: str) -> list[ir.Write]:
         """The places a run writes: its output directory and `@creates` paths, as absolute paths."""
         if run_id not in self._writes:
-            found = self.inv.run_paths(self.graph, [run_id], False)
+            found = run_paths(self.zestfiles, self.graph, [run_id], False)
             self._writes[run_id] = list(found[0].writes) if found else []
         return self._writes[run_id]
 
@@ -114,18 +405,15 @@ class Planner:
         """The code digest of a task, and the f-strings its code passes to `sh`."""
         key = spec.table_key
         if key not in self._code:
-            inv = self.inv
-            assert inv.callbacks is not None
-            loaded, decl = inv.callbacks.tasks[key]
-            extra = [
-                s.shared.decl.fn.__name__ for s in inv.callbacks.slots.get(key, {}).values() if s.shared is not None
-            ]
+            callbacks = self.zestfiles.callbacks
+            loaded, decl = callbacks.tasks[key]
+            extra = [s.shared.decl.fn.__name__ for s in callbacks.slots.get(key, {}).values() if s.shared is not None]
             fingerprint = getattr(decl, "fingerprint", None)
             if fingerprint is not None:
                 extra.append(fingerprint.__name__)
             owned = decl.owner is not None
             self._code[key] = codedigest.task_code(
-                inv.layout,
+                self.layout,
                 decl.fn,
                 loaded.path if owned else None,
                 loaded.source if owned else None,
@@ -152,7 +440,7 @@ class Planner:
         if not os.path.isdir(path):
             digest = self.index.digest(path, info)
             return Content(ContentKind.FILE, digest, (), (path, hashing.stat_key(info)))
-        listing = hashing.walk_tree(path, {*skip, self.inv.layout.zest if self.inv.layout else ""})
+        listing = hashing.walk_tree(path, {*skip, self.layout.zest})
         per_file = {f.rel: self.index.digest(f.path, f.stat) for f in listing}
         digest = hashing.tree_digest(listing, lambda f: per_file[f.rel])
         return Content(
@@ -164,11 +452,9 @@ class Planner:
     def prepare(self, run_id: str, results: Mapping[str, ResultEnvelope]) -> Prepared:
         """The component map and key of a run whose dependencies have finished, with the listings behind its
         content components and what the job checks after the run."""
-        inv = self.inv
-        assert inv.layout is not None and inv.callbacks is not None
         graph = self.graph
         run = graph.runs[run_id]
-        spec = inv.all_specs()[run.task]
+        spec = self.zestfiles.specs[run.task]
         check_encodable(spec, run)
         comps: dict[str, bytes] = {
             "task": spec.full_path.encode(),
@@ -179,8 +465,8 @@ class Planner:
         for name, enc in run.own:
             if name in run.keyed:
                 comps[f"param:{name}"] = enc.data
-        if inv.args.passthrough and any(s.role == ir.Role.ARGS for s in spec.params):
-            comps["args"] = hashing.frame(*(a.encode("utf-8", "surrogateescape") for a in inv.args.passthrough))
+        if self.args.passthrough and any(s.role == ir.Role.ARGS for s in spec.params):
+            comps["args"] = hashing.frame(*(a.encode("utf-8", "surrogateescape") for a in self.args.passthrough))
         if spec.outputs.local:
             # An entry holds no content for these files, so another policy needs another entry.
             comps["local"] = hashing.frame(*(str(x).encode() for x in sorted(spec.outputs.local)))
@@ -190,7 +476,7 @@ class Planner:
                 comps["location:out"] = w.path.encode()
             elif w.kind == ir.WriteKind.CREATES:
                 comps[f"location:creates:{w.path}"] = w.path.encode()
-        skip = (inv.layout.zest, *(w.path for w in writes))
+        skip = (self.layout.zest, *(w.path for w in writes))
 
         groups: dict[str, list[str]] = {}
         for name, enc in run.own:
@@ -211,7 +497,7 @@ class Planner:
                     if not any(_inside(path, w.path) for w in produced):
                         groups.setdefault(label, []).append(path)
                 for w in produced:
-                    manifest = manifests.read(inv.layout, w.path)
+                    manifest = manifests.read(self.layout, w.path)
                     if manifest is not None and manifest.state == manifests.ManifestState.WRITTEN:
                         watch_locations.append((w.path, manifest.identity))
             comps[f"result:{label}"] = keys.combine(parts)
@@ -267,10 +553,135 @@ class Planner:
             The entry header, or None when there is no entry for this task and these values, and the state of
             each output location against the entry (empty when there is no entry).
         """
-        layout = self.inv.layout
-        assert layout is not None
+        layout = self.layout
         header = facts.lookup(layout, spec.id, spec.full_path, key.hex(), keyed)
         if header is None:
             return None, ()
         name = entries.entry_id(spec.id, key.hex())
         return header, facts.location_states(layout, locations, name, phase != Phase.PLAN, read)
+
+
+def _values_behind(run: Run, template: str | None) -> tuple[tuple[str, str, str], ...]:
+    """The (name, tag, text) of the values that the location `template` gives a run depends on."""
+    names = set(locations.values_behind(template, (n for n, _ in run.assignment), run.keyed))
+    return tuple((n, e.tag, e.text) for n, e in run.assignment if n in names)
+
+
+def _blocked_message(task: str, paths: list[str], start: str) -> str:
+    """The error for a restore that would replace or remove files Zest has no copy of."""
+    shown = ", ".join(f"`{relative(p, start)}`" for p in paths[:3])
+    if len(paths) > 3:
+        shown += f" and {len(paths) - 3} more"
+    them = "them" if len(paths) > 1 else "it"
+    return (
+        f"`{task}` can't be restored from the cache without replacing or removing {shown}, which Zest has no "
+        f"copy of\ndelete {them}, or run the task again with `--force` to replace or remove {them}"
+    )
+
+
+_REASONS: dict[decide.Reason, str] = {
+    decide.Reason.SOURCE: "evaluated on every invocation",
+    decide.Reason.INTERACTIVE: "interactive",
+    decide.Reason.DOWNSTREAM_OF_INTERACTIVE: "downstream of an interactive run",
+    decide.Reason.RERUN: "--rerun",
+    decide.Reason.ALWAYS: "always runs",
+    decide.Reason.NOT_CACHED: "not cached",
+    decide.Reason.MODIFIES: "modifies files",
+    decide.Reason.NO_ENTRY: "no entry yet",
+    decide.Reason.UP_TO_DATE: "up to date",
+    decide.Reason.RESTORE: "restore",
+}
+
+
+def _reason(decision: decide.Decision, graph: Graph, specs: Mapping[str, TaskSpec]) -> str:
+    """The text `--plan` shows for why a run got its decision.
+
+    `Reason.PENDING` is worded from the pending run's task name. Every other reason is worded from `_REASONS`,
+    which leaves out `Reason.PENDING`.
+
+    Args:
+        decision: The decision to explain.
+        graph: The graph holding the runs, used to find the pending run's task.
+        specs: The task specs by id, used to find the pending task's name.
+
+    Returns:
+        The reason as one phrase.
+    """
+    if decision.reason == decide.Reason.PENDING:
+        name = specs[graph.runs[decision.detail[0]].task].name
+        return f"its inputs depend on `{name}`, which hasn't run yet"
+    return _REASONS[decision.reason]
+
+
+def plan_rows(zestfiles: Zestfiles, graph: Graph, evaluation: Evaluation) -> list[PlanRow]:
+    """What a run would do, for each task in the graph, in the order its first run is needed.
+
+    A fan-out that waits for a result is listed before the run that consumes it, with a count of "?". Sources
+    that failed while the graph was built are listed as failed, and what depends on them as not run.
+
+    Args:
+        zestfiles: The loaded Zestfiles.
+        graph: The graph of runs, expanded as far as the sources evaluated for it allow.
+        evaluation: The sources evaluated while the graph was built, and the requested tasks left out
+            because a source they sweep over failed.
+
+    Returns:
+        One row for each task.
+    """
+    specs = zestfiles.specs
+    order: dict[str, list] = {}
+    waiting: set[str] = set()
+    broken = {r: e for r, e in evaluation.results.items() if e.status != protocol.Status.OK and r in graph.runs}
+    names = {
+        r: f"{'source' if specs[graph.runs[r].task].kind == ir.Kind.SOURCE else 'task'} {specs[graph.runs[r].task].name}"
+        for r in broken
+    }
+    blocked: dict[str, str] = {}  # run -> what it waits for that failed
+    blocked_tasks: dict[str, str] = {}  # task of a deferred fan-out -> the same
+    changed = True
+    while changed:  # a run added by expansion can come after the runs that wait for it
+        changed = False
+        for run_id in graph.order:
+            if run_id in blocked or run_id in broken:
+                continue
+            for edge in graph.edges.get(run_id, ()):
+                producers = list(edge.producers)
+                if edge.node is not None:
+                    producers.extend(p for _, p in graph.deferred[edge.node].awaiting)
+                hit = next((p for p in producers if p in broken or p in blocked), None)
+                if hit is not None:
+                    blocked[run_id] = names.get(hit) or blocked[hit]
+                    if edge.node is not None:
+                        blocked_tasks[graph.deferred[edge.node].task] = blocked[run_id]
+                    changed = True
+                    break
+    for run_id in graph.order:
+        for edge in graph.edges.get(run_id, ()):
+            if edge.node is not None:
+                order.setdefault(graph.deferred[edge.node].task, [])
+                waiting.add(graph.deferred[edge.node].task)
+        order.setdefault(graph.runs[run_id].task, []).append(run_id)
+    rows = []
+    for tid, runs in order.items():
+        spec = specs[tid]
+        failures = [broken[r] for r in runs if r in broken]
+        if failures:
+            error = failures[0].error
+            reason = error.message.splitlines()[0] if error and error.type == "FanOutFailed" else "evaluation failed"
+            rows.append(PlanRow(spec.name, str(len(runs)), "failed", reason))
+            continue
+        culprit = blocked_tasks.get(tid) or next((blocked[r] for r in runs if r in blocked), None)
+        if culprit is not None:
+            rows.append(PlanRow(spec.name, "?" if tid in waiting else str(len(runs)), "not run", f"{culprit} failed"))
+            continue
+        run_facts = decide.RunFacts(kind=spec.kind, flags=spec.flags, pending=graph.pending_run(runs))
+        decision = decide.action_for(run_facts)
+        count = "?" if tid in waiting else str(len(runs))
+        rows.append(PlanRow(spec.name, count, decision.action, _reason(decision, graph, specs)))
+    shown = {row.task for row in rows}
+    for name, source in evaluation.dropped:
+        if source not in shown:
+            rows.append(PlanRow(source, "1", "failed", "evaluation failed"))
+            shown.add(source)
+        rows.append(PlanRow(name, "?", "not run", f"source {source} failed"))
+    return rows

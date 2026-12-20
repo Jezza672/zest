@@ -1,26 +1,41 @@
-"""The invocation's rerun hint, the runtime's Zestfile cache."""
+"""The rerun command, the workspace's cleanup, the runtime's Zestfile cache."""
 
 import os
 
 from zest.core.ir import Locator
 from zest.exec import protocol
 from zest.exec.runtime import Runtime
-from zest.session.invocation import Invocation
+from zest.session.events import RunEvents
+from zest.session.ports import Rerun
 from zest.state import layout
 from zest.surfaces import args as argmod
+from zest.surfaces import reports
 
 
-def make(argv):
-    return Invocation(argmod.parse(argv), console=None)  # ty: ignore[invalid-argument-type]
+def rerun(argv, typed, given=(), passthrough=False):
+    """The command line `RunEvents` words for a task, given the command line `argv`."""
+    events = RunEvents(None, None, argmod.parse(argv), None, None, None, None, {})  # ty: ignore[invalid-argument-type]
+    found = events._rerun(typed, tuple(given), passthrough)
+    return reports.rerun_command(found.task, found.given, found.directory, found.passthrough)
 
 
 def test_rerun_keeps_the_path_as_typed():
-    assert make(["d:same"])._rerun("d:same") == "zest d:same"
-    assert make(["task"])._rerun("task") == "zest task"
+    assert rerun(["d:same"], "d:same") == "zest d:same"
+    assert rerun(["task"], "task") == "zest task"
 
 
 def test_rerun_keeps_the_directory_flag():
-    assert make(["-C", "sub dir", "t"])._rerun("t") == "zest -C 'sub dir' t"
+    assert rerun(["-C", "sub dir", "t"], "t") == "zest -C 'sub dir' t"
+
+
+def test_rerun_repeats_the_values_and_the_arguments_after_the_double_dash_when_asked():
+    assert rerun(["t", "--", "a b"], "t", ["x=1"], passthrough=True) == "zest t x=1 -- 'a b'"
+    assert rerun(["t", "--", "a b"], "t", ["x=1"]) == "zest t x=1"
+
+
+def test_a_rerun_without_values_is_just_the_task():
+    assert reports.rerun_command("t", (), "", ()) == "zest t"
+    assert Rerun("t", (), "", ()).task == "t"
 
 
 def snapshot_item(root, path, source, task):
@@ -68,17 +83,24 @@ def test_runtime_reloads_a_zestfile_whose_source_changed(tmp_path):
             del sys.modules[name]
 
 
-def test_finish_stops_processes_left_behind_after_the_executor_closes(monkeypatch):
+def test_closing_the_workspace_stops_processes_left_behind_after_the_executor_closes(monkeypatch, tmp_path):
     from zest.exec import procs
+    from zest.session import workspace as session_workspace
 
     events = []
 
     class Executor:
+        def __init__(self, *args):
+            pass
+
+        def prestart(self):
+            pass
+
         def close(self, stop=False):
             events.append("close")
 
-    inv = make(["t"])
-    inv.executor = Executor()
+    monkeypatch.setattr(session_workspace, "LocalExecutor", Executor)
     monkeypatch.setattr(procs, "stop_orphans", lambda *a: events.append("orphans"))
-    inv.finish()
+    with session_workspace.Workspace(str(tmp_path)) as workspace:
+        workspace.executor  # noqa: B018 -- starts the executor
     assert events == ["close", "orphans"]
