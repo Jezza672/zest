@@ -68,17 +68,23 @@ class Manifest(NamedTuple):
     entry: str | None
     """The cache entry the location holds; None when the run stored none."""
     values: tuple[tuple[str, str, str], ...]
-    """The (name, tag, text) triples behind the location's hash. The tag is the kind of value, which tells `"1"` from `1`."""
+    """The (name, tag, text) triples behind the location's hash.
+
+    The tag is the kind of value, which tells `"1"` from `1`.
+    """
     files: dict[str, FileStat]
     """The stat of each path below the location; the path is empty for a location that is itself a file."""
 
 
 def path_of(layout: Layout, location: str) -> str:
-    """Say where the manifest of an output location is kept.
+    """Find where the manifest of an output location is kept.
 
     Args:
         layout: The project's `.zest/`.
         location: The location's absolute path.
+
+    Returns:
+        The path under `state/outputs/`, named by a hash of the normalised location.
     """
     name = hashlib.sha256(os.fsencode(os.path.normpath(location))).hexdigest()[:32]
     return layout.sub("state", "outputs", name)
@@ -92,6 +98,9 @@ def scan(location: str) -> dict[str, FileStat]:
 
     Args:
         location: The location's absolute path.
+
+    Returns:
+        The stat of each path, keyed by its path relative to the location.
     """
     found: dict[str, FileStat] = {}
     try:
@@ -121,6 +130,9 @@ def stat_of(path: str, info: os.stat_result) -> FileStat:
     Args:
         path: The path, which is read for the text of a link.
         info: The path's `os.lstat` result.
+
+    Returns:
+        The record. A file's digest is left empty.
     """
     if stat.S_ISLNK(info.st_mode):
         return FileStat(FileKind.LINK, 0, info.st_mtime_ns, 0, os.readlink(path))
@@ -193,6 +205,9 @@ def begin(layout: Layout, location: str, run: str, values: tuple[tuple[str, str,
         location: The location's absolute path.
         run: The run that writes it.
         values: The (name, tag, text) triples behind the location's hash.
+
+    Returns:
+        The manifest that was written.
     """
     return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.BEING_WRITTEN, run, None, values, {}))
 
@@ -225,6 +240,9 @@ def finish(
         known: Digests that are already computed, by absolute path, each with the stat the file had when it was
             hashed. A file that isn't in it, or whose stat differs, is read.
         local: The `@cached(local=...)` patterns of the run.
+
+    Returns:
+        The manifest that was written.
     """
     files: dict[str, FileStat] = {}
     for rel, info in scan(location).items():
@@ -263,22 +281,28 @@ def record(
         values: The (name, tag, text) triples behind the location's hash.
         entry: The cache entry the location holds; None when the run stored none.
         files: The stat of each path below the location.
+
+    Returns:
+        The manifest that was written.
     """
     return _write(layout, location, Manifest(uuid.uuid4().hex, ManifestState.WRITTEN, run, entry, values, files))
 
 
 def _below(location: str, rel: str) -> str:
-    """The absolute path of a path relative to a location.
+    """Join a location and a path relative to it.
 
     Args:
         location: The location's absolute path.
         rel: The path relative to it; empty for the location itself.
+
+    Returns:
+        The absolute path.
     """
     return os.path.join(location, rel) if rel else location
 
 
 def _digest(path: str, info: FileStat, known: Mapping[str, tuple[hashing.StatKey, bytes]] | None) -> str:
-    """The hex digest of a file, taken from `known` when the stat there matches, else read from the file.
+    """Find the hex digest of a file, taking it from `known` when the stat there matches, else reading the file.
 
     Args:
         path: The file.
@@ -306,6 +330,11 @@ def same(then: FileStat, path: str, now: FileStat) -> bool:
         then: The manifest's record.
         path: The path.
         now: The path's stat now.
+
+    Returns:
+        True when the kind, size, modification time, mode and link target match. For a file whose change time
+        differs, the digest decides, so a file that is read and found to match is still the same. False when that
+        file can't be read.
     """
     if (then.kind, then.size, then.mtime_ns, then.mode, then.target) != now[:5]:
         return False
@@ -323,6 +352,9 @@ def matches(location: str, manifest: Manifest) -> bool:
     Args:
         location: The location's absolute path.
         manifest: The location's manifest.
+
+    Returns:
+        True when the location has the same paths as the manifest and each is unchanged.
     """
     found = scan(location)
     return found.keys() == manifest.files.keys() and all(
@@ -358,6 +390,9 @@ def clashes(manifest: Manifest | None, values: tuple[tuple[str, str, str], ...])
     Args:
         manifest: The location's manifest; None when it has none.
         values: The (name, tag, text) triples behind the same location for the run being planned.
+
+    Returns:
+        True when the manifest records values and they differ from `values`.
     """
     if manifest is None or not manifest.values:
         return False
@@ -374,6 +409,9 @@ def accounts_for(manifest: Manifest | None, rel: str, path: str, now: FileStat) 
         rel: The path relative to the location.
         path: The path's absolute path.
         now: The path's stat now.
+
+    Returns:
+        True when the manifest is complete, records the path with the same kind and the path is unchanged.
     """
     if manifest is None or manifest.state != ManifestState.WRITTEN:
         return False
@@ -393,6 +431,9 @@ def has_copy(manifest: Manifest | None, rel: str, path: str, now: FileStat) -> b
         rel: The path relative to the location.
         path: The path's absolute path.
         now: The path's stat now.
+
+    Returns:
+        True when the manifest accounts for the path and the path isn't a `local=` output.
     """
     if not accounts_for(manifest, rel, path, now):
         return False

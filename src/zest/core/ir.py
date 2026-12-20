@@ -192,7 +192,10 @@ class TaskSpec(NamedTuple):
     key: str = ""
     """The spec's key in the table of an invocation; empty when that is the `id`."""
     named: bool = True
-    """False for a task or source that can't be run or listed by name: one bound to a name starting with `_`, or to no name."""
+    """False for a task or source that can't be run or listed by name.
+
+    That is one bound to a name starting with `_`, or to no name.
+    """
 
     @property
     def table_key(self) -> TaskId:

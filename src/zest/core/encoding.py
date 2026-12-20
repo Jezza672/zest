@@ -21,7 +21,11 @@ class Encoded(NamedTuple):
     """A parameter value in a form that can be hashed and shown."""
 
     tag: str
-    """`"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`, `"tuple"`, `"dict"`, `"set"`, `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`."""
+    """The type of the value.
+
+    One of `"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`, `"tuple"`, `"dict"`, `"set"`,
+    `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`.
+    """
     data: bytes
     """The canonical bytes, tag included, so equal bytes mean equal values."""
     text: str
@@ -38,6 +42,9 @@ def _frame(tag: str, payload: bytes) -> bytes:
     Args:
         tag: The value's type tag.
         payload: The bytes of the value.
+
+    Returns:
+        The tag's length, the tag, the payload's length and the payload.
     """
     name = tag.encode()
     return len(name).to_bytes(4, "big") + name + len(payload).to_bytes(8, "big") + payload
@@ -50,24 +57,33 @@ def _make(tag: str, payload: bytes, text: str) -> Encoded:
         tag: The value's type tag.
         payload: The bytes of the value, before framing.
         text: The display form.
+
+    Returns:
+        The `Encoded` whose bytes are the framed payload.
     """
     return Encoded(tag, _frame(tag, payload), text)
 
 
 def _items(encoded: list[Encoded]) -> bytes:
-    """The payload of a collection: the item count, then each item's framed bytes.
+    """Build the payload of a collection.
 
     Args:
         encoded: The encoded items, in the order they are kept.
+
+    Returns:
+        The item count, then each item's framed bytes.
     """
     return len(encoded).to_bytes(8, "big") + b"".join(e.data for e in encoded)
 
 
 def _quote(e: Encoded) -> str:
-    """The display text of an item inside a set or dict, with a string in quotes.
+    """Spell an item inside a set or dict for display, with a string in quotes.
 
     Args:
         e: The encoded item.
+
+    Returns:
+        The item's display text, quoted when the item is a string.
     """
     return repr(e.text) if e.tag == "str" else e.text
 
@@ -127,11 +143,14 @@ def encode(value: object) -> Encoded:
 
 
 def param_tag(owner: str, name: str) -> str:
-    """The tag of the value of a `@parameter`.
+    """Build the tag of the value of a `@parameter`.
 
     Args:
         owner: The module name of the Zestfile that defines the parameter.
         name: The parameter's name.
+
+    Returns:
+        The tag, `param:<owner>::<name>`.
     """
     return f"param:{owner}::{name}"
 
@@ -143,16 +162,22 @@ def encode_param(owner: str, name: str, argument: Encoded) -> Encoded:
         owner: The module name of the Zestfile that defines the parameter.
         name: The parameter's name.
         argument: The encoded argument the parameter's function receives.
+
+    Returns:
+        The argument's bytes framed under the parameter's tag, with the argument's display text.
     """
     tag = param_tag(owner, name)
     return Encoded(tag, _frame(tag, argument.data), argument.text)
 
 
 def unencodable(type_name: str) -> Encoded:
-    """Make a stand-in for a default value that has no canonical encoding. Its data is empty.
+    """Make a stand-in for a default value that has no canonical encoding.
 
     Args:
         type_name: The name of the value's type, for display.
+
+    Returns:
+        An `Encoded` with the tag `unencodable:<type_name>` and no bytes.
     """
     return Encoded(f"unencodable:{type_name}", b"", f"<{type_name}>")
 
@@ -165,6 +190,9 @@ def paths_in(encoded: Encoded) -> list[str]:
 
     Args:
         encoded: The encoded value.
+
+    Returns:
+        The absolute paths, in the order they occur in the value; empty when it holds none.
     """
     found: list[str] = []
     _collect(encoded.data, found)

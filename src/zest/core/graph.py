@@ -38,7 +38,10 @@ class Edge(NamedTuple):
     """The consumer's parameter; None for the decorator form."""
     producers: tuple[RunId, ...]
     swept: tuple[str, ...]
-    """The parameters the producers differ in: empty for a single result, the fields of the keys of a mapping otherwise."""
+    """The parameters the producers differ in.
+
+    Empty for a single result; otherwise the fields of the keys of a mapping.
+    """
     points: tuple[tuple[Encoded, ...], ...]
     """`points[i]` holds the values of `swept` for `producers[i]`."""
     node: DeferredId | None
@@ -80,7 +83,7 @@ class Graph:
         self._indexed = -1
 
     def consumers(self) -> dict[RunId, list[RunId]]:
-        """The runs that consume each run's result, from the edges as they are now.
+        """Find the runs that consume each run's result, from the edges as they are now.
 
         Returns:
             For each run that has a consumer, the consumers in edge order. The index is rebuilt after the
@@ -96,7 +99,7 @@ class Graph:
         return self._consumers
 
     def chains(self, run_id: RunId) -> list[list[RunId]]:
-        """For each requested run that needs `run_id` (or is it), the shortest chain of runs from it down to `run_id`.
+        """Find the shortest chain of runs from each requested run that needs `run_id` (or is it) down to `run_id`.
 
         Args:
             run_id: The run to reach.
@@ -126,7 +129,7 @@ class Graph:
         return chains or [[run_id]]
 
     def closure(self, run_id: RunId) -> list[RunId]:
-        """The run and everything it waits for, nearest first, each once.
+        """Find the run and everything it waits for, nearest first, each once.
 
         Args:
             run_id: The run to start from.
@@ -141,7 +144,7 @@ class Graph:
         return found
 
     def linked(self, run_id: RunId, specs: Mapping[TaskId, TaskSpec]) -> set[str]:
-        """The names of the parameters of a run that a link fixes or sweeps.
+        """Find the names of the parameters of a run that a link fixes or sweeps.
 
         Args:
             run_id: The run whose parameters to name.
@@ -159,7 +162,7 @@ class Graph:
         return names
 
     def sources_of(self, run_id: RunId, specs: Mapping[TaskId, TaskSpec]) -> set[RunId] | None:
-        """The run and the sources it needs.
+        """Find the run and the sources it needs.
 
         Args:
             run_id: The run to start from.
@@ -180,7 +183,7 @@ class Graph:
         return set(found)
 
     def pending_run(self, run_ids: Sequence[RunId]) -> RunId | None:
-        """A run that has to finish before the runs `run_ids` have known inputs.
+        """Find a run that has to finish before the runs `run_ids` have known inputs.
 
         Args:
             run_ids: The runs of one task.

@@ -4,10 +4,13 @@ import os
 
 
 def _parts(path: str) -> list[str]:
-    """The non-empty components of a normalised path.
+    """Split a path into its components.
 
     Args:
         path: An absolute path.
+
+    Returns:
+        The non-empty components of the normalised path.
     """
     return [p for p in os.path.normpath(path).split(os.sep) if p]
 
@@ -31,7 +34,7 @@ class PathTrie[T]:
         self._root: _Node[T] = _Node()
 
     def overlaps(self, path: str) -> list[tuple[str, T]]:
-        """The `(path, owner)` pairs already in the trie whose path is `path`, contains it or is inside it.
+        """Find the `(path, owner)` pairs already in the trie whose path is `path`, contains it or is inside it.
 
         Containing paths come first, nearest the root first, then the same path, then those inside it.
 

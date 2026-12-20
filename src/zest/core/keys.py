@@ -51,6 +51,9 @@ def _frame(*parts: bytes) -> bytes:
 
     Args:
         *parts: The byte strings to join.
+
+    Returns:
+        Each part's 8-byte length followed by the part, joined in order.
     """
     return b"".join(len(p).to_bytes(8, "big") + p for p in parts)
 
@@ -97,22 +100,28 @@ def combine(parts: Iterable[bytes]) -> bytes:
 
     Args:
         parts: The bytes to join.
+
+    Returns:
+        The SHA-256 digest of the length-framed parts.
     """
     return hashlib.sha256(_frame(*parts)).digest()
 
 
 def result_digest(value: bytes, outputs: bytes) -> bytes:
-    """The result digest of a run, which stands for what its dependants receive.
+    """Compute the digest that stands for a run's result, which is what its dependants receive.
 
     Args:
         value: The digest of the run's return value.
         outputs: The digest of the run's output files.
+
+    Returns:
+        The combined digest of `value` and `outputs`.
     """
     return combine([b"result", value, outputs])
 
 
 def assignment_digest(assignment: Iterable[tuple[str, Encoded]], keyed: Iterable[str]) -> str:
-    """The name, in hex, under which history keeps the latest run of a parameter assignment.
+    """Compute the name, in hex, under which history keeps the latest run of a parameter assignment.
 
     It covers the keyed values only, so a run that differs in an `Unkeyed` value replaces the record of the
     other, as it shares its output location.

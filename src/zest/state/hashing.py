@@ -33,15 +33,24 @@ def stat_key(info: os.stat_result) -> StatKey:
 
     Args:
         info: The result of `os.stat`.
+
+    Returns:
+        The size, modification time, change time, inode and device.
     """
     return (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_dev)
 
 
 def digest_file(path: str) -> bytes:
-    """The sha256 digest of a file's content, read in chunks.
+    """Hash a file's content, reading it in chunks.
 
     Args:
         path: The file.
+
+    Returns:
+        The SHA-256 digest.
+
+    Raises:
+        OSError: The file can't be read.
     """
     h = hashlib.sha256()
     buffer = bytearray(CHUNK)
@@ -56,10 +65,13 @@ def digest_file(path: str) -> bytes:
 
 
 def digest_bytes(data: bytes) -> bytes:
-    """The sha256 digest of some bytes.
+    """Hash some bytes.
 
     Args:
         data: The bytes.
+
+    Returns:
+        The SHA-256 digest.
     """
     return hashlib.sha256(data).digest()
 
@@ -69,6 +81,9 @@ def frame(*parts: bytes) -> bytes:
 
     Args:
         *parts: The byte strings, each prefixed with its length in the result.
+
+    Returns:
+        The joined bytes.
     """
     return b"".join(len(p).to_bytes(8, "big") + p for p in parts)
 
@@ -76,14 +91,17 @@ def frame(*parts: bytes) -> bytes:
 def walk_tree(root: str, skip: Collection[str] = ()) -> list[TreeFile]:
     """List every file below a directory, sorted by relative name.
 
-    A link to a file counts as that file; a link to a directory is entered, unless the directory is one
-    that the walk is already inside, which would go round a loop. A link that leads nowhere is left out.
-    `skip` holds absolute paths that are left out with everything below, matched by name and by the file or
-    directory they are, so a path reached through a link is left out as well.
+    A link to a file counts as that file. A link to a directory is entered, unless the directory is one that the
+    walk is already inside, which would go round a loop. A link that leads nowhere is left out. `skip` holds
+    absolute paths that are left out with everything below, matched by name and by the file or directory they are,
+    so a path reached through a link is left out as well.
 
     Args:
         root: The directory.
         skip: Absolute paths to leave out, with everything below.
+
+    Returns:
+        The files, sorted by relative name.
 
     Raises:
         OSError: `root` can't be read.
@@ -154,6 +172,9 @@ def tree_digest(files: list[TreeFile], digest_of: Callable[[TreeFile], bytes]) -
     Args:
         files: The files, sorted by relative name.
         digest_of: Gives a file's content digest.
+
+    Returns:
+        The SHA-256 digest of the framed names and digests.
     """
     h = hashlib.sha256()
     for f in files:

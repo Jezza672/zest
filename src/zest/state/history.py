@@ -60,12 +60,15 @@ class RunRecord(NamedTuple):
 
 
 def record_path(layout: Layout, task_id: str, assignment: str) -> str:
-    """The path of the history file for a parameter assignment.
+    """Find the history file for a parameter assignment.
 
     Args:
         layout: The project's `.zest/`.
         task_id: The task's id.
         assignment: The assignment's digest.
+
+    Returns:
+        The path under `history/`.
     """
     return layout.sub("history", task_id, assignment)
 
@@ -109,11 +112,14 @@ def read(layout: Layout, task_id: str, assignment: str) -> RunRecord | None:
 
 
 def listing_path(layout: Layout, digest: str) -> str:
-    """The path of the stored listing with a digest.
+    """Find the stored listing with a digest.
 
     Args:
         layout: The project's `.zest/`.
         digest: The listing's digest.
+
+    Returns:
+        The path under `state/listings/`.
     """
     return layout.sub("state", "listings", digest)
 

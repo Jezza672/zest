@@ -23,6 +23,9 @@ def _tmp_name(path: str) -> str:
 
     Args:
         path: The path the temporary file is for; the name is that path with a suffix.
+
+    Returns:
+        `<path>.tmp-<host>-<pid>-<counter>-<random>`.
     """
     return f"{path}.tmp-{_HOST}-{os.getpid()}-{next(_counter)}-{uuid.uuid4().hex[:8]}"
 

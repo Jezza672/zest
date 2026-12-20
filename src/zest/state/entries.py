@@ -1,4 +1,4 @@
-"""Cache entries: the format, storing and publishing, and lookups that read only the header (wiki Architecture §6, J26).
+"""Cache entries: the format, storing and publishing, and header-only lookups (wiki Architecture §6, J26).
 
 An entry is `cache/<task>/<key>`, where `<task>` is the digest of the task's full path and `<key>` the hex of
 its cache key. It holds a header, then the pickled return value, the run's key components and the outputs:
@@ -222,22 +222,28 @@ class EntryGone(Exception):
 
 
 def entry_id(task_id: str, key: str) -> str:
-    """The name a manifest or a history record uses for an entry.
+    """Name an entry for a manifest or a history record.
 
     Args:
         task_id: The task's id.
         key: The run's cache key in hex.
+
+    Returns:
+        `<task_id>/<key>`.
     """
     return f"{task_id}/{key}"
 
 
 def entry_path(layout: Layout, task_id: str, key: str) -> str:
-    """The path of the entry for a key.
+    """Find where the entry for a key is stored.
 
     Args:
         layout: The project's `.zest/`.
         task_id: The task's id.
         key: The run's cache key in hex.
+
+    Returns:
+        The path of the entry under `cache/`.
     """
     return layout.sub("cache", task_id, key)
 
@@ -247,6 +253,9 @@ def _round(size: int) -> int:
 
     Args:
         size: The size in bytes.
+
+    Returns:
+        `size` rounded up to a multiple of `BLOCK`.
     """
     return -(-size // BLOCK) * BLOCK
 
@@ -256,6 +265,9 @@ def _hex(value: bytes | None) -> str | None:
 
     Args:
         value: The bytes, or None.
+
+    Returns:
+        The hex text, or None when `value` is None.
     """
     return None if value is None else value.hex()
 
@@ -265,6 +277,9 @@ def _unhex(value: str | None) -> bytes | None:
 
     Args:
         value: The hex text, or None.
+
+    Returns:
+        The bytes, or None when `value` is None.
     """
     return None if value is None else bytes.fromhex(value)
 
@@ -451,6 +466,12 @@ def _open(path: str) -> BinaryIO:
 
     Args:
         path: The entry's path.
+
+    Returns:
+        The file opened for reading in binary mode.
+
+    Raises:
+        OSError: The path can't be opened.
     """
     try:
         return open(path, "rb")
@@ -564,6 +585,9 @@ def is_local(rel: str, patterns: Sequence[str]) -> bool:
     Args:
         rel: The file's path relative to the output directory.
         patterns: The patterns.
+
+    Returns:
+        True when `rel` matches at least one pattern.
     """
     parts = rel.split("/")
     return any(_match_parts(pattern.strip("/").split("/"), parts) for pattern in patterns)
@@ -575,6 +599,9 @@ def _match_parts(pattern: list[str], parts: list[str]) -> bool:
     Args:
         pattern: The pattern's components.
         parts: The path's components.
+
+    Returns:
+        True when the pattern matches all of the path.
     """
     if not pattern:
         return not parts
@@ -609,6 +636,9 @@ def large_path(entry: Entry, number: int) -> str:
     Args:
         entry: The directory entry.
         number: The file's number in `large/`.
+
+    Returns:
+        The path of the large file.
     """
     return os.path.join(entry.path, "large", str(number))
 
@@ -621,6 +651,9 @@ def unchanged(entry: Entry) -> bool:
 
     Args:
         entry: The entry as it was read.
+
+    Returns:
+        True when the entry still has that header. False when the entry is gone, or can't be read.
     """
     try:
         with _open(entry.path) as f:

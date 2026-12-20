@@ -44,6 +44,9 @@ def _fail(operation: str, directory: str) -> StateError:
     Args:
         operation: The operation, as a phrase.
         directory: The directory that was probed.
+
+    Returns:
+        The error, which tells the user to put the project on a local or standard network filesystem.
     """
     return StateError(
         f"the filesystem holding {directory} doesn't support {operation} the way the cache needs\n"

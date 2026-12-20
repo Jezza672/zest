@@ -255,10 +255,13 @@ class Expander:
     # names -----------------------------------------------------------------------------------------------
 
     def _reachable(self, requested: Sequence[TaskId]) -> dict[TaskId, ir.TaskSpec]:
-        """Every task that the requested tasks depend on, directly or not, including themselves.
+        """Find every task the requested tasks depend on, directly or not, including themselves.
 
         Args:
             requested: The tasks named on the command line.
+
+        Returns:
+            The spec of each task, by task id.
         """
         seen: dict[TaskId, ir.TaskSpec] = {}
         todo = list(requested)
@@ -288,6 +291,10 @@ class Expander:
         Args:
             reachable: The tasks the requested tasks depend on.
             requested: The tasks named on the command line.
+
+        Returns:
+            For each reachable task, the parameter names that every link reaching it fixes, or an empty set when the
+            task is requested.
         """
         fixed: dict[TaskId, set[str]] = {}
         for spec in reachable.values():
@@ -340,12 +347,15 @@ class Expander:
     # runs ------------------------------------------------------------------------------------------------
 
     def _text(self, spec: ir.TaskSpec, name: str, prefixed: bool) -> str | None:
-        """The command-line text for a parameter, or None when there is none.
+        """Find the command-line text for a parameter.
 
         Args:
             spec: The task the parameter belongs to.
             name: The parameter's name.
             prefixed: Look for the value prefixed with the task's name; otherwise for the unprefixed one.
+
+        Returns:
+            The text, or None when the command line has none.
         """
         return self.raw.get(f"{spec.name}.{name}") if prefixed else self.raw.get(name)
 
@@ -357,6 +367,9 @@ class Expander:
             spec: The task's spec.
             name: The parameter's name.
             text: The text from the command line.
+
+        Returns:
+            The encoded value.
 
         Raises:
             UsageError: The text can't be converted.
@@ -370,11 +383,14 @@ class Expander:
         return self._converted[key]
 
     def _each_values(self, each: ir.Each, vals: Mapping[str, Encoded]) -> list[Encoded]:
-        """The values an `each` that isn't over a task's result sweeps.
+        """Find the values an `each` that isn't over a task's result sweeps.
 
         Args:
             each: The sweep.
             vals: The values of the consumer's parameters, from which a function's arguments are taken.
+
+        Returns:
+            The values, in the order the `each` gives them.
 
         Raises:
             UsageError: The function fails.
@@ -395,6 +411,9 @@ class Expander:
             tid: The task.
             flow: The values passed through from the consumer, used for a parameter the link doesn't fix.
             fixed: The values the link fixes.
+
+        Returns:
+            The swept parameter names and, for each point of the sweeps, its values and its run.
 
         Raises:
             UsageError: A parameter has no value, a value is bad, or the tasks depend on each other in a cycle.
@@ -530,11 +549,14 @@ class Expander:
         return run_id
 
     def _producer(self, each: ir.Each, flow: Mapping[str, Encoded]) -> RunId:
-        """The run whose result an `each` over a task sweeps.
+        """Find the run whose result an `each` over a task sweeps.
 
         Args:
             each: The sweep.
             flow: The values passed through from the consumer.
+
+        Returns:
+            The run of the task the `each` names.
 
         Raises:
             UsageError: The task runs more than once.
@@ -594,6 +616,9 @@ class Expander:
             fixed: The values the link fixes.
             each_args: The link's sweeps.
             lists: The values of each sweep, in the order of `each_args`.
+
+        Returns:
+            The runs the link depends on, with the sweeps and the points they were made for.
         """
         producers: list[RunId] = []
         points: list[tuple[Encoded, ...]] = []
@@ -613,12 +638,15 @@ class Expander:
 
 
 def _why_not(slot: ir.ParamSlot, task: str, linked: bool) -> str:
-    """The message that says why a command-line value can't reach a parameter.
+    """Explain why a command-line value can't reach a parameter.
 
     Args:
         slot: The parameter.
         task: The task's name.
         linked: Whether a `needs` link that reaches the task fixes the parameter.
+
+    Returns:
+        The message, naming the parameter and the reason.
     """
     name = f"`{slot.name}` of `{task}`"
     if linked and slot.role in _VALUES:

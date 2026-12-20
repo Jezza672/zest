@@ -57,6 +57,9 @@ def location_state(layout: Layout, location: str, entry: str | None, check_files
         location: The output location's absolute path.
         entry: The entry's name; None when there is no entry.
         check_files: Compare the files with the manifest.
+
+    Returns:
+        The state of the location.
     """
     return state_against(location, manifests.read(layout, location), entry, check_files)
 
@@ -71,6 +74,11 @@ def state_against(
         manifest: The location's manifest; None when it has none.
         entry: The entry's name; None when there is no entry.
         check_files: Compare the files with the manifest.
+
+    Returns:
+        `MISSING` when there is no manifest and nothing at the location; `OTHER` when there is no manifest but
+        something is there, when the manifest names another entry, or when `check_files` finds the files differ;
+        `BEING_WRITTEN` when the manifest says a run is writing the location; otherwise `HOLDS`.
     """
     if manifest is None:
         return LocationState.OTHER if os.path.lexists(location) else LocationState.MISSING

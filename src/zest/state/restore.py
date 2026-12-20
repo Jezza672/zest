@@ -1,9 +1,11 @@
-"""Putting a location in the state a run needs (wiki Architecture §6, J32, J36).
+"""Put an output location in the state a run needs (wiki Architecture §6, J32, J36).
 
-Emptying `out` before a run moves what Zest didn't write to `.zest/rescued/`; it deletes only files the manifest
-shows Zest wrote and that are unchanged. Restoring an entry replaces or removes a file only when Zest has a
-copy of it: the manifest shows Zest wrote it, it is unchanged and it isn't a `local=` output. Any other file stops
-the restore, before anything is changed, unless the restore is forced. Large files are cloned from the entry, never hard linked.
+Emptying `out` before a run moves what Zest didn't write to `.zest/rescued/`. It deletes only files the manifest
+shows Zest wrote and that are unchanged.
+
+Restoring an entry replaces or removes a file only when Zest has a copy of it: the manifest shows Zest wrote it,
+it is unchanged and it isn't a `local=` output. Any other file stops the restore, before anything is changed,
+unless the restore is forced. Large files are cloned from the entry, never hard linked.
 """
 
 import contextlib
@@ -130,6 +132,9 @@ def _rescue(path: str, to: str) -> Rescued:
     Args:
         path: What to move.
         to: Where to move it.
+
+    Returns:
+        The original path and where it went.
     """
     os.makedirs(os.path.dirname(to), exist_ok=True)
     shutil.move(path, to)
@@ -143,6 +148,10 @@ def rescue_warning(task: str, location: str, moved: list[Rescued]) -> str:
         task: The name of the task whose output location was emptied.
         location: The location.
         moved: The files moved aside; there is at least one.
+
+    Returns:
+        The warning. It names up to three of the files, how many more there were, and the directory they were
+        moved to.
     """
     shown = ", ".join(f"`{os.path.relpath(m.original, location)}`" for m in moved[:3])
     if len(moved) > 3:
@@ -155,10 +164,13 @@ def rescue_warning(task: str, location: str, moved: list[Rescued]) -> str:
 
 
 def _common(moved: list[Rescued]) -> str:
-    """The directory that holds every file that was moved aside.
+    """Find the directory that holds every file that was moved aside.
 
     Args:
         moved: The files moved aside.
+
+    Returns:
+        The deepest directory that contains all of them.
     """
     return os.path.commonpath([os.path.dirname(m.moved_to) for m in moved])
 
@@ -191,6 +203,9 @@ def local_intact(entry: entries.Entry, index: FileIndex | None = None) -> bool:
     Args:
         entry: The entry.
         index: The file index, to take digests from.
+
+    Returns:
+        True when every such file is in place; False as soon as one isn't, or can't be read.
     """
     for location, files in entry.outputs:
         for f in files:
@@ -213,11 +228,14 @@ def local_intact(entry: entries.Entry, index: FileIndex | None = None) -> bool:
 
 
 def _digest_of(path: str, index: FileIndex | None) -> bytes:
-    """The content digest of a file, through the index when there is one.
+    """Hash a file's content, through the index when there is one.
 
     Args:
         path: The file.
         index: The file index, or None to read the file.
+
+    Returns:
+        The content digest.
     """
     return index.raw_digest(path, os.stat(path)) if index is not None else hashing.digest_file(path)
 
@@ -231,6 +249,9 @@ def blocked(layout: Layout, entry: entries.Entry) -> list[str]:
     Args:
         layout: The project's `.zest/`.
         entry: The entry to restore.
+
+    Returns:
+        The paths of those files, one entry for each; empty when the restore can go ahead.
     """
     found: list[str] = []
     for location, files in entry.outputs:

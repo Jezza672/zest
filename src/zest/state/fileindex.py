@@ -50,6 +50,9 @@ def trusted(record: Record, info: StatKey) -> bool:
     Args:
         record: The index's record.
         info: The file's stat now.
+
+    Returns:
+        True when the stat matches and the file's timestamps are old enough; False when the file may have changed.
     """
     return record.stat == info and _settled(record, info)
 
@@ -60,6 +63,10 @@ def _settled(record: Record, info: StatKey) -> bool:
     Args:
         record: The index's record.
         info: The file's stat now.
+
+    Returns:
+        True when the newer of the file's modification and change times, plus the granularity, is before the record's
+        stamp.
     """
     return max(info[1], info[2]) + GRANULARITY_NS < record.stamp
 
@@ -94,6 +101,11 @@ class FileIndex:
     # persistence -----------------------------------------------------------------------------------------
 
     def _read_disk(self) -> dict[str, Record]:
+        """Read the records the index file holds.
+
+        Returns:
+            The records by path; empty when the file is missing, can't be read or has another format version.
+        """
         try:
             with open(self.path, "rb") as f:
                 raw = pickle.load(f)
@@ -130,13 +142,17 @@ class FileIndex:
     # timestamps ------------------------------------------------------------------------------------------
 
     def _stamp(self, info: StatKey) -> int:
-        """The time to record for a file hashed now.
+        """Choose the time to record for a file that has just been hashed.
 
         It is a timestamp from the filesystem that holds `.zest/` (the modification time of a probe file there)
-        when the file is on that filesystem, else the local clock minus a margin.
+        when the file is on that filesystem, else the local clock minus a margin. The probe file is touched at most once
+        every `PROBE_REFRESH` seconds.
 
         Args:
             info: The file's stat.
+
+        Returns:
+            The time, in nanoseconds.
         """
         if self._clock is not None:
             return self._clock()
@@ -181,20 +197,28 @@ class FileIndex:
         return None
 
     def raw_digest(self, path: str, info: os.stat_result | StatKey | None = None) -> bytes:
-        """The digest of the file's content, read only when the index has no trusted record of it.
+        """Find the digest of a file's content.
+
+        The file is read only when the index has no trusted record of it.
 
         Args:
             path: The file.
             info: The file's stat, when the caller has it already.
+
+        Returns:
+            The content digest.
         """
         return self._digest(path, info)[0]
 
     def digest(self, path: str, info: os.stat_result | StatKey | None = None) -> bytes:
-        """The digest keys use for a file: its fingerprint digest when it has one, else its content digest.
+        """Find the digest that keys use for a file.
 
         Args:
             path: The file.
             info: The file's stat, when the caller has it already.
+
+        Returns:
+            The file's fingerprint digest when it has one, otherwise its content digest.
         """
         raw, fingerprint = self._digest(path, info)
         return fingerprint if fingerprint is not None else raw
@@ -205,6 +229,12 @@ class FileIndex:
         Args:
             path: The file.
             info: The file's stat, or None to read it.
+
+        Returns:
+            The content digest, and the fingerprint digest, which is None when the file has none.
+
+        Raises:
+            OSError: The file can't be read.
         """
         if info is None:
             info = os.stat(path)

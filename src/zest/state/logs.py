@@ -115,17 +115,26 @@ def read_all(path: str) -> list[LogRecord]:
 
     Args:
         path: The log file.
+
+    Returns:
+        The records, in order. A record that is only partly written at the end of the file is left out.
+
+    Raises:
+        OSError: The file can't be read.
     """
     with open(path, "rb") as f:
         return parse(f.read())[0]
 
 
 def stored_path(layout: Layout, log_id: str) -> str:
-    """Say where a finished log is kept.
+    """Find where a finished log is kept.
 
     Args:
         layout: The project's `.zest/`.
         log_id: The log's id.
+
+    Returns:
+        The path under `logs/`.
     """
     return layout.sub("logs", log_id)
 

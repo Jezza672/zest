@@ -46,12 +46,15 @@ def template_fields(template: str) -> list[str]:
 
     Args:
         template: An output template such as `build/{top}/{hash}`.
+
+    Returns:
+        The field names, one for each occurrence.
     """
     return [m.group(1) for m in _FIELD.finditer(template)]
 
 
 def values_behind(template: str | None, assignment: Iterable[str], keyed: Iterable[str]) -> list[str]:
-    """The names, in the order of `assignment`, of the values a location depends on.
+    """Find the values a location depends on.
 
     Those are the values the template names, and the keyed values that its `{hash}` covers. A location with no
     template (the default directory) is covered by the hash alone, so every keyed value counts.
@@ -60,6 +63,9 @@ def values_behind(template: str | None, assignment: Iterable[str], keyed: Iterab
         template: The output template, or None for the default directory.
         assignment: The names of the run's parameters, in order.
         keyed: The names of the keyed parameters.
+
+    Returns:
+        The names of those values, in the order of `assignment`.
     """
     keyed = set(keyed)
     if template is None:
@@ -104,10 +110,13 @@ def render_template(
     rest = location_hash(((n, e) for n, e in assignment.items() if n not in named), keyed - named)
 
     def fill(match: re.Match[str]) -> str:
-        """The text for one `{field}` of the template.
+        """Render one `{field}` of the template.
 
         Args:
             match: The match for the field.
+
+        Returns:
+            The hash for `{hash}`, otherwise the display text of the parameter the field names.
         """
         field = match.group(1)
         return rest if field == "hash" else assignment[field].text
@@ -151,10 +160,10 @@ def run_location(
     keyed: Iterable[str],
     output_dir: str = DEFAULT_OUTPUT_DIR,
 ) -> str:
-    """The absolute output directory of a run.
+    """Compute the absolute output directory of a run.
 
     Without a template it is `<output_dir>/<task>/<hash>` next to the Zestfile, the hash covering the keyed
-    values. With one, it is the template rendered and taken relative to the Zestfile's directory. Depends on
+    values. With one, it is the template rendered and taken relative to the Zestfile's directory. It depends on
     parameter values only.
 
     Args:
@@ -164,6 +173,9 @@ def run_location(
         assignment: Every parameter's name and encoded value.
         keyed: The names of the keyed parameters.
         output_dir: The `output-dir` setting.
+
+    Returns:
+        The directory, absolute and normalised.
     """
     keyed = list(keyed)
     if template is None:

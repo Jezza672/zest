@@ -34,10 +34,13 @@ class Layout:
         self.zest = os.path.join(root, ".zest")
 
     def sub(self, *parts: str) -> str:
-        """A path below `.zest/`.
+        """Build a path below `.zest/`.
 
         Args:
             *parts: The path components below `.zest/`.
+
+        Returns:
+            The path.
         """
         return os.path.join(self.zest, *parts)
 
@@ -67,15 +70,25 @@ class Layout:
         return self.sub("trash")
 
     def run_dir(self, invocation: str) -> str:
-        """The directory one invocation keeps its files in.
+        """Find the directory one invocation keeps its files in.
 
         Args:
             invocation: The invocation's id.
+
+        Returns:
+            The path of the directory.
         """
         return os.path.join(self.runs, invocation)
 
     def snapshot(self, digest: str) -> str:
-        """Where the Zestfile source with this digest is kept."""
+        """Find where the Zestfile source with a digest is kept.
+
+        Args:
+            digest: The source's digest.
+
+        Returns:
+            The path of the stored source.
+        """
         return os.path.join(self.code, "src", f"{digest}.py")
 
 
@@ -84,6 +97,9 @@ def exists(root: str) -> bool:
 
     Args:
         root: The project root.
+
+    Returns:
+        True when `<root>/.zest` is a directory.
     """
     return os.path.isdir(os.path.join(root, ".zest"))
 
@@ -122,6 +138,9 @@ def _cannot(operation: str, directory: str, error: OSError) -> StateError:
         operation: What failed, as a verb phrase such as "create".
         directory: The directory involved.
         error: The operating system's error.
+
+    Returns:
+        The error, which tells the user to check that the project directory is writable and has space.
     """
     return StateError(
         f"can't {operation} {directory}: {error.strerror or error}\n"
@@ -193,6 +212,9 @@ def read_snapshot(layout: Layout, digest: str) -> bytes:
     Args:
         layout: The project's `.zest/`.
         digest: The source's digest.
+
+    Returns:
+        The source's bytes.
 
     Raises:
         FileNotFoundError: No source with that digest is stored.
