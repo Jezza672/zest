@@ -36,7 +36,7 @@ class TestRelativeToTheZestfile:
     @FROM
     def test_source_paths(self, project, cwd, prefix):
         """ "That covers paths in `source(...)`\""""
-        # ASSUMPTION: a static `source` yields a list of the matching files as Paths.
+        # A static `source` yields a list of the matching files as Paths.
         project.write("proj/sub/config.toml", "wrong = true\n")
         project.write("proj/config.toml", "right = true\n")
         project.write("proj/configs/a.yaml", "a: 1\n")
@@ -282,7 +282,6 @@ class TestCommandLinePaths:
 
     def test_the_task_sees_an_absolute_path(self, project):
         """ "The paths Zest passes to a task ... are absolute\""""
-        # ASSUMPTION: a `Path` parameter given on the command line reaches the task as an absolute path.
         project.zestfile(self.TASK, dir="proj")
         project.write("proj/sub/data.txt", "x\n")
         r = project.zest("show", "p=data.txt", cwd="proj/sub")

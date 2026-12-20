@@ -18,8 +18,6 @@ def fan_in(project, call):
 
 
 class TestFailuresAtEvaluation:
-    # ASSUMPTION: the error wordings and the exit 1 without a traceback are those in the wiki Details page, Sources.
-
     def test_a_missing_name_fails_with_a_close_suggestion_and_no_traceback(self, project):
         project.write("config.toml")
         fan_in(project, 'source("confg.toml")')
@@ -73,7 +71,6 @@ class TestFailuresAtEvaluation:
 
 
 class TestPatternShape:
-    # ASSUMPTION: a pattern with `**` inside a name is an error when the Zestfile is loaded, with exit 2.
     def test_a_wildcard_pattern_shape_error_stops_at_loading(self, project):
         fan_in(project, 'source("rtl/**.sv")')
         r = project.zest("use")

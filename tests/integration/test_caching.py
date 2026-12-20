@@ -404,8 +404,6 @@ class TestSourceAndDependencyResults:
     def test_environment_variables_are_not_tracked(self, project):
         """ "Don't rely on environment variables such as `PATH`, which differ from machine to machine."
         Only what a source returns is an input, so a bare environment variable doesn't rerun a task."""
-        # ASSUMPTION: the doc implies, but doesn't state, that environment variables the task reads
-        # are not part of its inputs.
         source = """
             import os
             from pathlib import Path
@@ -903,8 +901,6 @@ class TestTaskListMarksCachedTasks:
         _zf(project, self.SOURCE)
         r = project.zest()
         assert r.ok, r
-        # ASSUMPTION: the guide doesn't say how a cached task is marked. We assume the list has a
-        # legend of the form `<marker> = cached`, and that the marker appears on each cached task's line.
         found = re.search(r"(\S+)\s*=\s*cached", r.output)
         assert found, r
         return r.output, found.group(1)
@@ -1066,7 +1062,6 @@ class TestPlanAndWhy:
 
     def test_why_names_changed_code(self, project):
         """ "naming the file, parameter, dependency or code that changed" """
-        # ASSUMPTION: for a code change the explanation uses the word "code" or "body".
         _zf(project, self.CFG)
         project.write("cfg.txt", "one\n")
         assert project.zest("build").ok
@@ -1339,11 +1334,6 @@ class TestChangesWhileATaskRuns:
     the inputs it saw: a task that read an input which changed while it ran isn't stored, and runs again.
     Warnings go to stderr, start with `warning:`, and don't change the exit status."""
 
-    # ASSUMPTION: the guide doesn't state this rule or its warning; it follows from storing a result only under
-    # the key of the inputs it saw. We assume the warning names what changed, says "changed while", and
-    # leaves the exit status at 0. A file that a task leaves in a dependency's output directory is a file Zest
-    # didn't write, so the next restore of that dependency stops and names it, unless `--force` is given.
-
     def _assert_not_stored(self, project, task, thing):
         first = project.zest(task)
         assert first.ok, first
@@ -1553,8 +1543,8 @@ class TestKeyedValuesWithoutAnEncoding:
     parameter holds an object that has no canonical encoding is refused before anything runs, instead of
     being restored from an entry made with another object."""
 
-    # ASSUMPTION: the guide doesn't say what happens to a keyed value with no canonical encoding. We assume a
-    # cached task is refused before anything runs, with a message naming the parameter and `Unkeyed`.
+    # ASSUMPTION: a cached task whose keyed parameter has no canonical encoding is refused before anything runs,
+    # with a message naming the parameter and `Unkeyed`. Open question on issue #55.
 
     SOURCE = """
         from pathlib import Path
@@ -1581,9 +1571,6 @@ class TestKeyedValuesWithoutAnEncoding:
 class TestAnEmptyLog:
     """ "`zest synth top=soc width=32 --log` shows the full log of the original run." A run that printed
     nothing has a log, and it is empty."""
-
-    # ASSUMPTION: the guide doesn't say what `--log` shows for a run that printed nothing. We assume it
-    # succeeds and prints nothing.
 
     def test_the_log_of_a_silent_run_is_empty(self, project):
         _zf(

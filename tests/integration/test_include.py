@@ -70,7 +70,6 @@ class TestIncludeForms:
 
     def test_single_task_form_doesnt_also_bring_in_the_original_name(self, project):
         """ "`cbuild = include("cmodel").build    # zest cbuild`\""""
-        # ASSUMPTION: the task is known only by the name it is bound to, so `zest build` isn't a task.
         project.zestfile(BUILD, dir="cmodel")
         project.zestfile("""
             from zest import include
@@ -126,8 +125,6 @@ class TestIncludeForms:
 
     def test_include_is_relative_to_the_including_zestfile(self, project):
         """ "given its path relative to this one" - including from an included Zestfile."""
-        # ASSUMPTION: tasks of a Zestfile that an included Zestfile includes are named with both
-        # prefixes, `outer.inner.task`.
         project.zestfile(BUILD, dir="outer/inner")
         project.zestfile(
             """
@@ -327,7 +324,6 @@ class TestRunByPath:
 
     def test_by_path_without_a_zestfile_in_the_current_directory(self, project):
         """ "You can also run any task in any Zestfile by path\""""
-        # ASSUMPTION: a path names the Zestfile to use, so the current directory needn't have one.
         project.zestfile(BUILD, dir="cores/cpu")
         r = project.zest("cores/cpu:build")
         assert r.ok, r
@@ -335,8 +331,6 @@ class TestRunByPath:
 
     def test_by_path_from_another_directory(self, project):
         """ "You can also run any task in any Zestfile by path\""""
-        # ASSUMPTION: the path is relative to the directory zest was run from, like other paths
-        # given on the command line.
         project.zestfile(BUILD, dir="cores/cpu")
         project.write("other/placeholder.txt", "")
         r = project.zest("../cores/cpu:build", cwd="other")
@@ -381,7 +375,6 @@ class TestNearestZestfile:
 
     def test_nearest_one_is_used_not_a_farther_one(self, project):
         """ "zest uses the nearest Zestfile\""""
-        # ASSUMPTION: only the nearest Zestfile's tasks are available; a farther Zestfile isn't merged in.
         self._setup(project)
         r = project.zest("top_task", cwd="sub/deeper")
         assert not r.ok, r

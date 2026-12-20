@@ -86,8 +86,6 @@ class TestParametersThatCantBeSetOnTheCommandLine:
     """ "unless the parameter is a dependency (`needs`), an output (`Out` or `Scratch`) or
     pass-through arguments (`*args`)" """
 
-    # ASSUMPTION: trying to set one of these is an error, rather than being silently ignored.
-
     def test_a_dependency(self, project):
         project.zestfile("""
             from pathlib import Path
@@ -265,7 +263,6 @@ class TestPrefixes:
         assert project.events("area")[0]["width"] == 1
 
     def test_task_prefix_beats_the_unprefixed_value(self, project):
-        # ASSUMPTION: when both are given, the prefixed value wins for that task.
         project.zestfile(self.TASKS)
         r = project.zest("report", "width=8", "synth.width=16")
         assert r.ok, r
@@ -465,16 +462,12 @@ class TestAliases:
         assert project.events("synth")[0]["width"] == 32
 
     def test_the_fixed_parameter_isnt_taken_from_the_command_line(self, project):
-        # ASSUMPTION: a fixed parameter stays fixed. Zest may reject `width=16` or ignore it for
-        # small_synth, but the bound task never runs with width=16.
         project.zestfile(self.SYNTH)
         r = project.zest("small_synth", "top=alu", "width=16")
-        widths = [e["width"] for e in project.events("synth")]
-        if r.ok:
-            assert widths == [8], r
-        else:
-            assert widths == [], r
-            assert "width" in r.output, r
+        assert not r.ok, r
+        assert project.events("synth") == []
+        assert "width" in r.output, r
+        assert "bind" in r.output, r
 
     def test_listed_by_zest(self, project):
         project.zestfile(self.SYNTH)
@@ -567,8 +560,6 @@ class TestPrefixedErrors:
         assert project.count("synth") == 0
 
     def test_prefix_that_names_nothing_in_the_invocation(self, project):
-        # ASSUMPTION: a prefix that matches no task or included Zestfile in the invocation is
-        # an error, like an unknown parameter name.
         project.zestfile(self.TASKS)
         r = project.zest("synth", "nothing.width=16")
         assert not r.ok, r

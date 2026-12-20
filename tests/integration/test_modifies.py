@@ -163,8 +163,6 @@ class TestSkipsWhenAlreadyApplied:
 
     def test_after_state_of_a_different_run_does_not_skip(self, project):
         """ "the *after* state of that same run" """
-        # ASSUMPTION: "that same run" means a recorded run with the same other inputs. The file
-        # matches the after state of the tag=A run, but tag=B has never run on it, so it runs.
         _setup(project)
         assert project.zest("insert_block", "tag=A").ok
         r = project.zest("insert_block", "tag=B")
@@ -330,7 +328,6 @@ class TestForcedRerun:
     it warns that running the task twice isn't the same as running it once." """
 
     def test_warns_when_the_file_changes_again(self, project):
-        # ASSUMPTION: the warning names the task. It is only a warning, so the invocation still succeeds.
         _setup(project)
         assert project.zest("insert_block").ok
         r = project.zest("insert_block", "--rerun")

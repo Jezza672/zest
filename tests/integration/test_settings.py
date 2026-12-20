@@ -168,7 +168,8 @@ class TestEnvironmentNames:
 
     def test_local_resources_from_the_environment(self, project):
         """ "`ZEST_LOCAL_RESOURCES`: `_` in place of `-`\""""
-        # ASSUMPTION: the value of a table setting in the environment is written like the TOML inline table.
+        # ASSUMPTION: a table setting in an environment variable is written as a TOML inline table. Open question
+        # on issue #55.
         project.zestfile(
             ACTIVITY
             + textwrap.dedent("""
@@ -254,7 +255,7 @@ class TestEachSetting:
 
     def test_cpus_default_is_the_machines_cpus(self, project):
         """ "`cpus` ... Default: the number of CPUs on the machine\""""
-        # ASSUMPTION: the machine has at least 2 CPUs, so two tasks can run at once by default.
+        # Needs at least 2 CPUs, which the tests run on.
         project.zestfile(
             ACTIVITY
             + textwrap.dedent("""

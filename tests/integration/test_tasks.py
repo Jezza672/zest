@@ -152,7 +152,6 @@ class TestFailure:
 
     def test_exception_shows_a_traceback(self, project):
         """The contrast with `TaskFailed`, which has "no traceback"."""
-        # ASSUMPTION: an ordinary exception is reported with a Python traceback and its message.
         project.zestfile("""
             def boom():
                 raise RuntimeError("kaboom-detail")

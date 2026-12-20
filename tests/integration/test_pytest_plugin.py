@@ -1,7 +1,7 @@
 """docs/Zestfiles.md, "## Running tests with pytest": the pytest plugin that collects Zestfile.py files.
 
-ASSUMPTION: the plugin registers itself through a pytest entry point when Zest is installed, so
-`pytest` needs no `-p` option. The harness's environment (cache, event log, stand-in tools on PATH)
+The plugin registers itself through a pytest entry point when Zest is installed, so `pytest` needs no
+`-p` option. The harness's environment (cache, event log, stand-in tools on PATH)
 is inherited by the `pytester` runs.
 
 Each test or class docstring quotes the sentence(s) of the guide that it checks.
@@ -106,7 +106,6 @@ class TestCollection:
 
     def test_only_tests_are_collected(self, pytester, project):
         """ "runs the tests of every Zestfile below it" - a task that isn't a `@test` isn't one."""
-        # ASSUMPTION: plain tasks are not collected as pytest tests.
         zestfile(
             pytester,
             """
@@ -267,8 +266,6 @@ class TestOutcomes:
 
     def test_dependency_failure_is_reported_once(self, pytester):
         """ "that dependency's failure is reported only once\""""
-        # ASSUMPTION: with two tests that depend on one failing task, its message appears exactly
-        # once in the whole output.
         zestfile(
             pytester,
             """
@@ -376,7 +373,7 @@ class TestScheduling:
 
     def test_independent_tests_run_in_parallel(self, pytester):
         """ "Zest runs the selected tests with its own scheduling, parallelism and executors\""""
-        # ASSUMPTION: with no options, Zest's default CPU budget allows two one-CPU tests at once.
+        # Needs at least 2 CPUs, which the tests run on.
         zestfile(
             pytester,
             """

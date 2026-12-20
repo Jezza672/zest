@@ -251,7 +251,6 @@ class TestEachArguments:
         assert re.search(r"(?<![\w-])n(?![\w-])", helped.out), helped.out
 
     def test_missing_function_parameter_is_an_error(self, project):
-        # ASSUMPTION: `n` has no default, so it is a required parameter; leaving it out is an error.
         project.zestfile(
             with_summary("""
     def regress(runs=needs(sim, seed=each(lambda n: range(n)))):

@@ -113,7 +113,6 @@ class TestTemplate:
 
     def test_cpus_default_to_one(self, project):
         """ "each task uses one CPU unless it says otherwise" - so `{cpus}` is 1 for a task with no `@uses`."""
-        # ASSUMPTION: the `{cpus}` placeholder expands to the task's CPU count, 1 by default.
         zestfile(
             project,
             """
@@ -200,8 +199,6 @@ class TestTemplate:
 
     def test_result_comes_back_to_a_local_dependant(self, project):
         """ "This needs a filesystem shared between your machine and the farm\""""
-        # ASSUMPTION: a task run through an executor still passes its return value and outputs on to
-        # dependants, as if it had run locally.
         zestfile(
             project,
             FARM

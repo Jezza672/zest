@@ -67,8 +67,6 @@ class TestLocalOutputs:
         assert project.count("sim") == 2
 
     def test_reruns_when_the_local_copy_was_changed(self, project):
-        # ASSUMPTION: "intact" means the content still matches what the task wrote, so an edited
-        # local file counts as not intact.
         project.zestfile(LOCAL)
         assert project.zest("sim").ok
         (project.out_dir("sim") / "waves" / "big.vcd").write_text("tampered")
@@ -162,7 +160,6 @@ class TestCacheFlag:
             assert re.search(rf"\b{name}\b", r.output), r
 
     def test_shows_the_space_each_task_uses(self, project):
-        # ASSUMPTION: each task's line shows its space as a number with a unit such as `49KB`.
         self._setup(project)
         r = project.zest("--cache")
         for name in ["alpha", "beta"]:
@@ -170,7 +167,6 @@ class TestCacheFlag:
             assert re.search(self.SIZE, line), line
 
     def test_shows_the_time_each_task_has_saved(self, project):
-        # ASSUMPTION: each task's line shows the time saved as a duration such as `0.2s` or `1m04s`.
         self._setup(project)
         r = project.zest("--cache")
         for name in ["alpha", "beta"]:

@@ -428,8 +428,6 @@ class TestWhere:
         assert (Path(r.out.strip()) / "netlist.v").read_text() == "soc 16\n"
 
     def test_does_not_run_the_task(self, project):
-        # ASSUMPTION: `--where` only prints the path; it doesn't run (or restore) the task, so it
-        # works before the task has ever run.
         project.zestfile(self.ZESTFILE)
         r = project.zest("synth", "width=16", "--where")
         assert r.ok, r
@@ -448,7 +446,6 @@ class TestWhere:
             r = project.zest("--what", str(target))
             assert r.ok, r
             assert "synth" in r.output and "alu" in r.output and "16" in r.output, r
-            # ASSUMPTION: the rebuild command is shown as `zest synth ...` with the values.
             assert "zest synth" in r.output, r
         assert project.count("synth") == 1, "--what doesn't run anything"
 
@@ -728,8 +725,8 @@ class TestScratch:
 
     def test_task_with_only_scratch_runs_every_time(self, project):
         """ "A `Scratch` directory isn't cached." """
-        # ASSUMPTION: a Scratch directory isn't an output, so a task with only `Scratch` produces
-        # nothing and (per "Which tasks are cached") runs every time.
+        # A Scratch directory isn't an output, so a task with only `Scratch` produces nothing and (per "Which tasks
+        # are cached") runs every time.
         project.zestfile(self.RUN)
         assert project.zest("run").ok
         r = project.zest("run")
@@ -815,7 +812,6 @@ class TestOutputsDeclaredUpFront:
     a task produces without running it." """
 
     def test_help_shows_output_directory_without_running(self, project):
-        # ASSUMPTION: `--help` ("where outputs go") names the task's output directory.
         project.zestfile("""
             from pathlib import Path
             from zest import Out
@@ -833,8 +829,6 @@ class TestOutputsDeclaredUpFront:
         assert project.count("synth") == 0
 
     def test_help_shows_created_path_without_running(self, project):
-        # ASSUMPTION: `--help` ("where outputs go") shows a `@creates` path, either as the template or
-        # filled in with the given parameter values.
         project.zestfile("""
             from zest import creates, sh
             from zest_testing import record
@@ -848,7 +842,7 @@ class TestOutputsDeclaredUpFront:
         r = project.zest("regs", "block=uart", "--help")
         assert r.ok, r
         assert "src/generated/" in r.out
-        assert "_regs.svh" in r.out
+        assert "uart_regs.svh" in r.out
         assert project.count("regs") == 0
 
 
@@ -857,7 +851,7 @@ class TestOneWriterPerFile:
     should write different paths. A task that wants to change another task's output should write a
     new file of its own." """
 
-    # "Zest checks these rules before running anything." ASSUMPTION: the error names the path.
+    # "Zest checks these rules before running anything." The error names the path.
 
     def test_two_tasks_creating_the_same_file_is_an_error(self, project):
         project.zestfile("""
@@ -1322,9 +1316,6 @@ class TestReturnValuesPicklable:
         assert second["text"] == "2 passed\n"
 
     def test_unpicklable_return_value_is_reported(self, project):
-        # ASSUMPTION: a task whose return value can't be pickled fails, with an error that
-        # names the task and says its return value isn't picklable. Its dependants don't run, and
-        # nothing is cached, so the next invocation runs it again.
         project.zestfile("""
             from zest import needs, Out
             from zest_testing import record
@@ -1348,7 +1339,6 @@ class TestReturnValuesPicklable:
 
     def test_uncached_task_return_value_must_be_picklable_too(self, project):
         """ "whether or not the task is cached" - a task with no outputs, which isn't cached."""
-        # ASSUMPTION: same error as for a cached task.
         project.zestfile("""
             from zest import needs
             from zest_testing import record

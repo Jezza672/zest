@@ -60,7 +60,6 @@ class TestNeeds:
         assert project.events("consume")[0]["value"] == {"answer": [1, 2, 3]}
 
     def test_dependency_with_no_return_value_gives_none(self, project):
-        # ASSUMPTION: a task that returns nothing delivers None.
         project.zestfile("""
             from zest import needs
             from zest_testing import record
@@ -310,8 +309,6 @@ class TestDecoratorForm:
         assert project.count("build") == 0
 
     def test_decorator_form_passes_unfixed_parameters_through(self, project):
-        # ASSUMPTION: the decorator form takes fixed parameters and passes the rest through, like the
-        # parameter form ("Any parameter that isn't fixed like this is passed through").
         project.zestfile("""
             from zest import needs
             from zest_testing import record
@@ -432,7 +429,6 @@ class TestChoose:
         assert project.count("fpga_flow") == 0 and project.count("asic_flow") == 0
 
     def test_help_shows_the_parameter_and_both_branches(self, project):
-        # ASSUMPTION: "both branches" are shown by the names of the tasks they lead to.
         project.zestfile(FLOW_ZESTFILE)
         r = project.zest("flow", "--help")
         assert r.ok, r
@@ -563,7 +559,6 @@ class TestDeclaredGraph:
 
     def test_count_is_unknown_when_the_task_is_not_cached_yet(self, project):
         """A task that has to run first - here a cached task that has never run."""
-        # ASSUMPTION: a cached task that hasn't run yet counts as "a task that has to run first".
         project.zestfile(self.ZESTFILE)
         r = project.zest("from_cached", "--plan")
         assert r.ok, r
@@ -671,8 +666,6 @@ class TestWhenADependencyFails:
 
     def test_failed_point_is_not_cached_but_the_others_are(self, project):
         """Each point is cached on its own; a task that raised has no result to restore."""
-        # ASSUMPTION: points that succeeded are cached even when a sibling failed (they produce no files,
-        # so they are marked `@cached`).
         project.zestfile("""
             from zest import needs, each, TaskFailed, cached
             from zest_testing import record

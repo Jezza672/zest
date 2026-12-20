@@ -46,9 +46,8 @@ def _tab_complete(project, line: str) -> subprocess.CompletedProcess:
 
     The candidates are printed one per line on stdout.
     """
-    # ASSUMPTION: the bash script registers its completion with `complete -F <function> zest`
-    # or `complete -C <command> zest`, as bash completion scripts generally do, and finds
-    # `zest` on PATH.
+    # The bash script registers its completion with `complete -F <function> zest` or
+    # `complete -C <command> zest`, and finds `zest` on PATH.
     zest_bin = Path(sys.executable).parent
     env = {**project.env, "PATH": f"{zest_bin}{os.pathsep}{project.env['PATH']}", "ZEST_LINE": line}
     return subprocess.run(
@@ -113,8 +112,6 @@ class TestSourceEvaluatedEveryInvocationNeverCached:
 
     def test_shared_source_evaluated_once_per_invocation(self, project):
         """ "evaluated on every invocation": once, however many tasks in the invocation need it."""
-        # ASSUMPTION: like any shared dependency ("a dependency shared by two of the tasks
-        # runs only once"), a source needed by two tasks is evaluated once per invocation.
         project.zestfile(self.ZESTFILE)
         project.write("settings.txt", "fast\n")
         r = project.zest("build", "check")

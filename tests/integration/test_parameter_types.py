@@ -55,12 +55,8 @@ def _param_line(output: str, name: str) -> str:
 def _complete(project, *words: str, cwd=None) -> set[str]:
     """Tab-completion candidates for `zest WORDS...`, where the last word is the one being completed.
 
-    ASSUMPTION: the doc doesn't say how the completion script gets candidates from Zest. We
-    assume the script runs `zest __complete WORD...` with the words typed after `zest` (the last
-    one possibly empty), and Zest prints one candidate per line, optionally followed by a tab and
-    a description. `__complete` can't clash with a task, because names starting with `_` aren't
-    tasks. A candidate for a `key=value` word may be printed with or without `key=`, so both
-    forms are returned.
+    The completion script runs `zest __complete WORD...` (wiki Details, Command line). A candidate for a
+    `key=value` word may be printed with or without `key=`, so both forms are returned.
     """
     r = project.zest("__complete", *words, cwd=cwd)
     assert r.ok, r
@@ -106,7 +102,6 @@ class TestStr:
         ],
     )
     def test_any_text(self, project, text):
-        # ASSUMPTION: `key=value` splits at the first `=`, so `value=a=b` gives "a=b".
         _write_show(project, "value: str")
         event = _received(project, f"value={text}")
         assert event["value_type"] == "str"
@@ -125,7 +120,6 @@ class TestNumbers:
 
     @pytest.mark.parametrize("raw, expected", [("2.5", 2.5), ("-0.25", -0.25), ("3", 3.0)])
     def test_float(self, project, raw, expected):
-        # ASSUMPTION: a whole number is a valid float, e.g. `value=3` gives 3.0.
         _write_show(project, "value: float")
         event = _received(project, f"value={raw}")
         assert event["value_type"] == "float"
@@ -135,7 +129,7 @@ class TestNumbers:
         "annotation, raw",
         [
             ("int", "abc"),
-            ("int", "2.5"),  # ASSUMPTION: an int isn't silently truncated from a float.
+            ("int", "2.5"),
             ("float", "abc"),
         ],
     )
@@ -248,7 +242,6 @@ class TestEnum:
         assert "best" in output
 
     def test_rejects_a_member_value(self, project):
-        # ASSUMPTION: only names are accepted; a member's value ("ss") isn't an alternative.
         _write_show(project, "value: Corner", preamble=CORNER)
         _rejected(project, "value=ss")
 
@@ -304,7 +297,6 @@ class TestOptional:
         assert event["value_repr"] == "7"
 
     def test_none_for_an_optional_str(self, project):
-        # ASSUMPTION: `none` means None even when X is str.
         _write_show(project, 'value: str | None = "soc"')
         event = _received(project, "value=none")
         assert event["value_repr"] == "None"
@@ -342,7 +334,8 @@ class TestOtherTypes:
     """ "| anything else | needs a `@parameter` to convert it |" """
 
     def test_without_a_parameter_definition_it_is_an_error(self, project):
-        # ASSUMPTION: the error comes when the task is invoked with a value for it.
+        # ASSUMPTION: a type that needs a `@parameter` but has none is an error when a value for it is given, not when
+        # the Zestfile loads. Open question on issue #55.
         _write_show(
             project,
             "value: Board = None",

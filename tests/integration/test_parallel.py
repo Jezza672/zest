@@ -72,7 +72,7 @@ class TestCpuBudget:
 
     def test_by_default_tasks_may_use_all_the_machines_cpus(self, project):
         """ "Local tasks can use all of the machine's CPUs between them\""""
-        # ASSUMPTION: the machine running the tests has at least 2 CPUs (already assumed for the pytest plugin).
+        # Needs at least 2 CPUs, which the tests run on.
         zestfile(
             project,
             """
@@ -252,7 +252,7 @@ class TestUses:
 
     def test_names_other_than_cpus_just_count(self, project):
         """ "Apart from `cpus`, the names mean nothing to Zest; it just counts.\""""
-        # ASSUMPTION: a resource that no `pools(...)` declares (`mem_gb`) doesn't limit or break anything.
+        # A resource that no `pools(...)` declares (`mem_gb`) doesn't limit or break anything.
         zestfile(
             project,
             """
@@ -848,9 +848,6 @@ class TestLiveStatusLine:
     def test_shows_what_is_running(self, project):
         """ "Zest shows a live status line of what is running."  An unnamed dependency's output isn't
         shown, so its name can appear only in the status line (or another progress display)."""
-        # ASSUMPTION: the status line is drawn on a terminal and names each running task, so a
-        # task that is running for a while shows up by name in the terminal output even though its
-        # own output isn't printed.
         zestfile(
             project,
             """
