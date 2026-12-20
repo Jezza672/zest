@@ -23,9 +23,12 @@ _VARKEYWORDS = 0x08
 
 
 class _Missing:
+    """The type of `MISSING`, which stands for a hint or default that isn't there."""
+
     __slots__ = ()
 
     def __repr__(self) -> str:
+        """Show the value as `MISSING`."""
         return "MISSING"
 
 
@@ -42,7 +45,7 @@ class ConvertError(ValueError):
     """
 
     def __init__(self, message: str, choices: list[str] | None = None) -> None:
-        """Records why the text can't be read, and the spellings that would be valid.
+        """Record why the text can't be read, and the spellings that would be valid.
 
         Args:
             message: What is wrong with the text and what to use instead.
@@ -54,7 +57,15 @@ class ConvertError(ValueError):
 
 
 def closest(text: str, choices: list[str]) -> list[str]:
-    """The choices closest in spelling to `text`, best first."""
+    """Find the choices closest in spelling to some text.
+
+    Args:
+        text: The text that isn't a valid choice.
+        choices: The valid choices.
+
+    Returns:
+        Up to `SUGGESTIONS` choices, best first.
+    """
     return difflib.get_close_matches(text, choices, n=SUGGESTIONS)
 
 
@@ -68,7 +79,7 @@ class Converter:
     __slots__ = ("ref",)
 
     def __init__(self, ref: str) -> None:
-        """Creates a converter.
+        """Create a converter.
 
         Args:
             ref: The name of the type in the IR.
@@ -76,11 +87,22 @@ class Converter:
         self.ref = ref
 
     def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-        """The typed value of `text`. Relative paths are taken against `base`. Raises `ConvertError`."""
+        """Read command-line text as a typed value.
+
+        Args:
+            text: The text from the command line.
+            base: The directory relative paths are taken against.
+
+        Returns:
+            The typed value.
+
+        Raises:
+            ConvertError: `text` isn't a valid spelling of the type.
+        """
         raise NotImplementedError
 
     def choices(self) -> list[str] | None:
-        """Returns the valid spellings of a type with a fixed set of values.
+        """Return the valid spellings of a type with a fixed set of values.
 
         Returns:
             The spellings, or None for a type without a fixed set.
@@ -88,7 +110,7 @@ class Converter:
         return None
 
     def shown(self) -> str:
-        """Returns how `--help` writes the type.
+        """Return how `--help` writes the type.
 
         Returns:
             The text shown for the parameter's type.
@@ -96,7 +118,7 @@ class Converter:
         return f"<{self.ref}>"
 
     def is_str(self) -> bool:
-        """Whether the type reads text unchanged.
+        """Say whether the type reads text unchanged.
 
         Returns:
             False, except for `str`.
@@ -110,11 +132,11 @@ class StrType(Converter):
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Creates the converter for `str`."""
+        """Create the converter for `str`."""
         super().__init__("str")
 
     def convert(self, text: str, base: str) -> str:
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -122,14 +144,11 @@ class StrType(Converter):
 
         Returns:
             The text itself.
-
-        Raises:
-            ConvertError: `text` isn't a valid spelling of the type.
         """
         return text
 
     def is_str(self) -> bool:
-        """Whether the type reads text unchanged.
+        """Say whether the type reads text unchanged.
 
         Returns:
             True for `str`.
@@ -143,11 +162,11 @@ class IntType(Converter):
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Creates the converter for `int`."""
+        """Create the converter for `int`."""
         super().__init__("int")
 
     def convert(self, text: str, base: str) -> int:
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -172,11 +191,11 @@ class FloatType(Converter):
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Creates the converter for `float`."""
+        """Create the converter for `float`."""
         super().__init__("float")
 
     def convert(self, text: str, base: str) -> float:
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -210,11 +229,11 @@ class AutoType(Converter):
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Creates the converter for `auto`."""
+        """Create the converter for `auto`."""
         super().__init__("auto")
 
     def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -222,9 +241,6 @@ class AutoType(Converter):
 
         Returns:
             An `int` or a `float` when the text is a number, otherwise the text.
-
-        Raises:
-            ConvertError: `text` isn't a valid spelling of the type.
         """
         for member in (IntType(), FloatType()):
             try:
@@ -234,7 +250,7 @@ class AutoType(Converter):
         return text
 
     def shown(self) -> str:
-        """Returns how `--help` writes the type.
+        """Return how `--help` writes the type.
 
         Returns:
             The text shown for the parameter's type.
@@ -248,11 +264,11 @@ class BoolType(Converter):
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Creates the converter for `bool`."""
+        """Create the converter for `bool`."""
         super().__init__("bool")
 
     def convert(self, text: str, base: str) -> bool:
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -278,11 +294,11 @@ class PathType(Converter):
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Creates the converter for `path`."""
+        """Create the converter for `path`."""
         super().__init__("path")
 
     def convert(self, text: str, base: str) -> Path:
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -305,7 +321,7 @@ class LiteralType(Converter):
     __slots__ = ("values",)
 
     def __init__(self, values: tuple) -> None:
-        """Creates a converter for the listed values.
+        """Create a converter for the listed values.
 
         Args:
             values: The values the type allows.
@@ -314,7 +330,7 @@ class LiteralType(Converter):
         self.values = values
 
     def choices(self) -> list[str]:
-        """Returns the valid spellings.
+        """Return the valid spellings.
 
         Returns:
             The member names or the `str` of each value.
@@ -322,7 +338,7 @@ class LiteralType(Converter):
         return [str(v) for v in self.values]
 
     def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -340,7 +356,7 @@ class LiteralType(Converter):
         raise ConvertError(f"`{text}` isn't one of {_listed(self.choices())}", self.choices())
 
     def shown(self) -> str:
-        """Returns how `--help` writes the type.
+        """Return how `--help` writes the type.
 
         Returns:
             The text shown for the parameter's type.
@@ -354,7 +370,7 @@ class EnumType(Converter):
     __slots__ = ("cls",)
 
     def __init__(self, cls: type[enum.Enum]) -> None:
-        """Creates a converter for the members of an enum.
+        """Create a converter for the members of an enum.
 
         Args:
             cls: The `Enum` class whose member names are accepted.
@@ -363,7 +379,7 @@ class EnumType(Converter):
         self.cls = cls
 
     def choices(self) -> list[str]:
-        """Returns the valid spellings.
+        """Return the valid spellings.
 
         Returns:
             The member names or the `str` of each value.
@@ -371,7 +387,7 @@ class EnumType(Converter):
         return list(self.cls.__members__)
 
     def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -392,7 +408,7 @@ class EnumType(Converter):
         return member
 
     def shown(self) -> str:
-        """Returns how `--help` writes the type.
+        """Return how `--help` writes the type.
 
         Returns:
             The text shown for the parameter's type.
@@ -406,7 +422,7 @@ class ListType(Converter):
     __slots__ = ("item",)
 
     def __init__(self, item: Converter) -> None:
-        """Creates a converter for a list.
+        """Create a converter for a list.
 
         Args:
             item: The converter that reads each comma-separated part.
@@ -415,7 +431,7 @@ class ListType(Converter):
         self.item = item
 
     def convert(self, text: str, base: str) -> list:
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -432,7 +448,7 @@ class ListType(Converter):
         return [self.item.convert(part, base) for part in text.split(",")]
 
     def shown(self) -> str:
-        """Returns how `--help` writes the type.
+        """Return how `--help` writes the type.
 
         Returns:
             The text shown for the parameter's type.
@@ -446,7 +462,7 @@ class UnionType(Converter):
     __slots__ = ("members", "nullable")
 
     def __init__(self, members: list[Converter], nullable: bool) -> None:
-        """Creates a converter for a union.
+        """Create a converter for a union.
 
         Args:
             members: The converters of the non-`None` members, tried in order.
@@ -458,7 +474,7 @@ class UnionType(Converter):
         self.nullable = nullable
 
     def choices(self) -> list[str] | None:
-        """Returns the valid spellings of every member.
+        """Return the valid spellings of every member.
 
         Returns:
             The spellings, or None when any member has no fixed set.
@@ -472,7 +488,7 @@ class UnionType(Converter):
         return found
 
     def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -497,7 +513,7 @@ class UnionType(Converter):
         raise ConvertError(f"`{text}` doesn't fit any of {self.ref}", self.choices())
 
     def shown(self) -> str:
-        """Returns how `--help` writes the type.
+        """Return how `--help` writes the type.
 
         Returns:
             The text shown for the parameter's type.
@@ -511,7 +527,7 @@ class UnsupportedType(Converter):
     __slots__ = ("hint",)
 
     def __init__(self, hint: object) -> None:
-        """Creates a converter that rejects every text.
+        """Create a converter that rejects every text.
 
         Args:
             hint: The type hint that has no command-line form.
@@ -520,7 +536,7 @@ class UnsupportedType(Converter):
         self.hint = hint
 
     def convert(self, text: str, base: str) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-        """Reads `text` as this type.
+        """Read `text` as this type.
 
         Args:
             text: The text from the command line.
@@ -538,7 +554,7 @@ class UnsupportedType(Converter):
         )
 
     def shown(self) -> str:
-        """Returns how `--help` writes the type.
+        """Return how `--help` writes the type.
 
         Returns:
             The text shown for the parameter's type.
@@ -547,11 +563,19 @@ class UnsupportedType(Converter):
 
 
 def _listed(choices: list[str]) -> str:
+    """Join choices into text for a message.
+
+    Args:
+        choices: The choices.
+
+    Returns:
+        Each choice in backticks, separated by commas.
+    """
     return ", ".join(f"`{c}`" for c in choices)
 
 
 def hint_name(hint: object) -> str:
-    """Returns the name of a type hint as shown in messages.
+    """Return the name of a type hint as shown in messages.
 
     Args:
         hint: The type hint.
@@ -574,9 +598,15 @@ _SIMPLE: dict[type, Callable[[], Converter]] = {
 
 
 def evaluate(hint: Any, namespace: dict | None) -> Any:  # noqa: ANN401 -- a type hint from a Zestfile
-    """A string hint evaluated in `namespace`.
+    """Evaluate a string type hint in a namespace.
 
-    Any other hint, and a string that can't be evaluated, is returned as it is.
+    Args:
+        hint: The hint from an annotation.
+        namespace: The names the hint may use, such as the globals of the function it annotates; None for none.
+
+    Returns:
+        The value of the hint when it is a string that evaluates. Any other hint, and a string that can't be
+        evaluated, is returned as it is.
     """
     if not isinstance(hint, str):
         return hint
@@ -587,11 +617,18 @@ def evaluate(hint: Any, namespace: dict | None) -> Any:  # noqa: ANN401 -- a typ
 
 
 def converter_for(hint: Any, namespace: dict | None = None) -> Converter:  # noqa: ANN401 -- a type hint from a Zestfile
-    """The converter for a type hint. A string hint is evaluated in `namespace`.
+    """Find the converter for a type hint.
 
     Supported: `str`, `int`, `float`, `bool`, `Path`, `Literal[...]`, an `Enum`, `list[X]`, `X | None`,
     `Optional[X]` and `X | Y`. Anything else gives a converter that reports the type as needing a
     `@parameter`.
+
+    Args:
+        hint: The type hint. A string hint is evaluated in `namespace`.
+        namespace: The names a string hint may use.
+
+    Returns:
+        The converter.
     """
     if isinstance(hint, str):
         hint = evaluate(hint, namespace)
@@ -622,6 +659,15 @@ def converter_for(hint: Any, namespace: dict | None = None) -> Converter:  # noq
 
 
 def _is_typing(origin: object, name: str) -> bool:
+    """Say whether an origin of a type hint is a given member of `typing`.
+
+    Args:
+        origin: The hint's `__origin__`.
+        name: The member's name, such as `Union` or `Literal`.
+
+    Returns:
+        True when `typing` is loaded and the origin is that member. False when `typing` isn't loaded.
+    """
     typing = sys.modules.get("typing")
     return typing is not None and origin is getattr(typing, name, None)
 
@@ -638,15 +684,26 @@ class Parameter(NamedTuple):
     """One parameter of a task or `@parameter` function, as read from its code object."""
 
     name: str
+    """The parameter's name."""
     kind: ParameterKind
+    """How the parameter is passed."""
     hint: Any
     """The annotation, MISSING when there is none."""
     default: Any
-    """MISSING when there is none."""
+    """The default value, MISSING when there is none."""
 
 
 def read_parameters(fn: types.FunctionType) -> list[Parameter]:
-    """The parameters of `fn` in definition order, without `inspect`. `**kwargs` is left out."""
+    """Read the parameters of a function in definition order, without `inspect`.
+
+    `**kwargs` is left out.
+
+    Args:
+        fn: The function.
+
+    Returns:
+        The positional, keyword-only and `*args` parameters.
+    """
     code = fn.__code__
     annotations = annotations_of(fn)
     names = code.co_varnames
@@ -682,7 +739,7 @@ def read_parameters(fn: types.FunctionType) -> list[Parameter]:
 
 
 def annotations_of(fn: types.FunctionType) -> dict:
-    """Returns a function's annotations, resolved when the function's module allows it.
+    """Return a function's annotations, resolved when the function's module allows it.
 
     Args:
         fn: The function.
@@ -700,23 +757,34 @@ class Info(NamedTuple):
     """What lowering and conversion need to know about one parameter."""
 
     name: str
+    """The parameter's name."""
     role: ir.Role
+    """What the parameter is for: a value, a dependency, an output directory and so on."""
     converter: Converter
+    """Reads command-line text as the parameter's type."""
     default: Any
-    """MISSING when there is none."""
+    """The default value, MISSING when there is none."""
     keyed: bool
+    """Whether the value counts towards the cache key; False for an `Unkeyed` parameter."""
     kind: ParameterKind
+    """How the parameter is passed."""
     template: str | None = None
     """The text of an `Out` template."""
 
 
 def classify(fn: types.FunctionType) -> list[Info]:
-    """Each parameter of the task function `fn` with its role, converter and default.
+    """Work out the role, converter and default of each parameter of a task function.
 
     A parameter whose default is `needs(...)` is a dependency; one annotated `Out` or `Scratch` is an
     output; `Interactive` reads as a `bool`; `*args` collects the arguments after `--`. Without an
     annotation the type is taken from the default, and is `str` when there is none. A default of
     `each(...)` makes the parameter sweep: it has no default value of its own.
+
+    Args:
+        fn: The task function.
+
+    Returns:
+        One `Info` for each parameter, in definition order.
     """
     namespace = fn.__globals__
     infos = []
@@ -753,7 +821,7 @@ def classify(fn: types.FunctionType) -> list[Info]:
 
 
 def inferred(default: Any) -> Converter:  # noqa: ANN401 -- a value from a Zestfile
-    """Returns the converter for a parameter without an annotation, from its default.
+    """Return the converter for a parameter without an annotation, from its default.
 
     Args:
         default: The parameter's default, or `MISSING`.
@@ -770,10 +838,22 @@ def inferred(default: Any) -> Converter:  # noqa: ANN401 -- a value from a Zestf
 
 
 def call_task(fn: types.FunctionType, values: dict[str, Any], args: tuple = ()) -> Any:  # noqa: ANN401 -- a value from a Zestfile
-    """Call `fn` with `values` by parameter name and `args` for its `*args`.
+    """Call a task function with values by parameter name and arguments for its `*args`.
 
     A parameter with no entry in `values` takes its default. When the function has `*args`, every
     positional parameter before it is passed by position, because `*args` can't be reached otherwise.
+
+    Args:
+        fn: The task function.
+        values: The value of each parameter, by name.
+        args: The values for the function's `*args`.
+
+    Returns:
+        What the task returns.
+
+    Raises:
+        TypeError: A positional parameter of a function with `*args` has neither a value nor a default.
+        Exception: Whatever the task raises.
     """
     code = fn.__code__
     if not code.co_flags & _VARARGS:

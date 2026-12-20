@@ -4,6 +4,8 @@ Only inert declaration objects load with it; `sh` and the runtime load on first 
 
 Examples:
     ```python
+    from pathlib import Path
+
     from zest import Out, needs, sh
 
     def generate(*, out: Out) -> Path:

@@ -46,7 +46,7 @@ class TaskDecl:
         fn: The function the Zestfile defined.
         kind: Whether this is a task or a source.
         local: The patterns of `@cached(local=...)`, whose files stay out of the shared cache.
-        version: The number of `@cached(version=...)`, or None.
+        version: The value of `@cached(version=...)`, or None.
         fingerprint: The function `@cached(fingerprint=...)` names, or None.
         creates: The path templates of `@creates`.
         modifies: The patterns of `@modifies`.
@@ -173,12 +173,15 @@ def _task_of(obj: object, what: str) -> TaskDecl:
 
 
 def _implicit(obj: object) -> object:
-    """Make a task of a public top-level function; any other value is returned unchanged.
+    """Make a task of a public top-level function.
 
     The loader wraps every public top-level object of a Zestfile in this call (J9).
 
     Args:
         obj: A value a Zestfile bound at its top level.
+
+    Returns:
+        A task when `obj` is a function; any other value, unchanged.
     """
     if isinstance(obj, types.FunctionType):
         return TaskDecl(obj)
@@ -239,6 +242,9 @@ class _Marker:
 
         Args:
             inner: The type the marker applies to.
+
+        Returns:
+            The type with the marker.
         """
         return Marked(self, inner)
 
@@ -296,7 +302,7 @@ Scratch = _Marker("Scratch")
 
 For tools that leave scratch files in their working directory. A `Scratch` directory isn't cached. It is
 in the temp directory of the machine that runs the task, and is deleted when the task succeeds and kept when it
-fails. The `scratch-dir` setting moves it.
+fails. The `scratch-dir` setting moves it. A `Scratch` parameter can't be given a value on the command line.
 
 Examples:
     ```python
@@ -312,6 +318,8 @@ Unkeyed = _Marker("Unkeyed")
 Changing an `Unkeyed` value doesn't rerun a cached task and doesn't change the output directory. Zest can't
 check that the outputs really don't depend on the value; that is a promise the Zestfile makes.
 
+Two runs in one invocation that differ only in `Unkeyed` values share an output directory, which is an error.
+
 Examples:
     ```python
     def synth(top: str, jobs: Unkeyed[int] = 8, *, out: Out):
@@ -323,9 +331,10 @@ See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#parameters-that
 Interactive = _Marker("Interactive")
 """Annotation for a bool parameter that turns on an interactive run of the task.
 
-With `gui=true` the run has the terminal to itself, isn't cached or restored, and tasks downstream of it run
-without storing results. Without it the task is cached as usual. Use `Interactive` instead of `bool`, because
-a plain `bool` would restore the first session's result instead of opening the UI again.
+When the parameter is true (`gui=true` in the example), the run has the terminal to itself, isn't cached or
+restored, and tasks downstream of it run without storing results. Without it the task is cached as usual. Use
+`Interactive` instead of `bool`, because a plain `bool` would restore the first session's result instead of
+opening the UI again.
 
 Examples:
     ```python
@@ -393,12 +402,15 @@ def needs(target: object, **fixed: object) -> Needs:
     through from the invocation.
 
     Args:
-        target: The task, source or `choose(...)` to depend on. Any expression works, so a task of another
-            Zestfile is `needs(cmodel.build)`.
+        target: The task, source or `choose(...)` to depend on.
         **fixed: Parameters of the target to fix for this link, or to sweep with `each(...)`.
 
     Returns:
         The dependency.
+
+    Raises:
+        UsageError: `target` isn't a task, a source or `choose(...)`, or `fixed` names a parameter that the target
+            doesn't have. Zest reports this when it loads the Zestfile.
 
     Examples:
         ```python
@@ -422,7 +434,9 @@ def needs(target: object, **fixed: object) -> Needs:
 
 
 class EachDecl:
-    """The values a parameter sweeps: an iterable, a function of parameters, or a task or source with an iterable result.
+    """The values a parameter sweeps.
+
+    They are an iterable, a function of parameters, or a task or source with an iterable result.
 
     Attributes:
         arg: What the Zestfile passed to `each`.
@@ -440,7 +454,7 @@ class EachDecl:
         self._values: list | None = None
 
     def values(self) -> list:
-        """The values of an iterable `arg`, read once so that a generator isn't consumed twice."""
+        """Read the values of an iterable `arg` once, so that a generator isn't consumed twice."""
         if self._values is None:
             self._values = list(self.arg)
         return self._values
@@ -515,6 +529,9 @@ def choose(param: str, default: str | None = None, **branches: object) -> Choose
     Returns:
         The choice, for use as the target of `needs`.
 
+    Raises:
+        UsageError: The choice has no branches. Zest reports this when it loads the Zestfile.
+
     Examples:
         ```python
         def flow(impl=needs(choose("target", fpga=fpga_flow, asic=asic_flow, default="fpga"))):
@@ -579,6 +596,14 @@ def _static_source(
     """
 
     def static_source() -> list[Path]:
+        """Find the files of the static source.
+
+        Returns:
+            The files, as `static_paths` lists them.
+
+        Raises:
+            TaskFailed: A name isn't a file, or a glob matches nothing and isn't allowed to.
+        """
         return static_paths(patterns, allow_empty, exclude, owner)
 
     shown = ", ".join(repr(os.fspath(p)) for p in patterns)
@@ -699,6 +724,17 @@ def creates(*paths: str) -> Callable[[object], TaskDecl]:
             raise TypeError(f"@creates takes paths as strings, not {type(path).__name__}")
 
     def apply(fn: object) -> TaskDecl:
+        """Add the paths to a task.
+
+        Args:
+            fn: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `fn` isn't a task function.
+        """
         task = _task_of(fn, "creates")
         task.creates = (*task.creates, *paths)
         return task
@@ -737,6 +773,17 @@ def modifies(*patterns: str) -> Callable[[object], TaskDecl]:
             raise TypeError(f"@modifies takes patterns as strings, not {type(pattern).__name__}")
 
     def apply(fn: object) -> TaskDecl:
+        """Add the patterns to a task.
+
+        Args:
+            fn: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `fn` isn't a task function.
+        """
         task = _task_of(fn, "modifies")
         task.modifies = (*task.modifies, *patterns)
         return task
@@ -847,6 +894,17 @@ def cached(
     """
 
     def apply(f: object) -> TaskDecl:
+        """Mark a task as cached with the decorator's arguments.
+
+        Args:
+            f: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `f` isn't a task function.
+        """
         task = _task_of(f, "cached")
         task.flags |= ir.Flag.CACHED
         task.local = tuple(local)
@@ -916,6 +974,10 @@ def parameter(
 
     Returns:
         The parameter, or a decorator when `fn` is None.
+
+    Raises:
+        UsageError: The function doesn't take exactly one argument. Zest reports this when it first needs the
+            parameter.
 
     Examples:
         ```python

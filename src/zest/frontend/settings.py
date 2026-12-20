@@ -1,4 +1,6 @@
-"""Settings from the five places they can be given, read lazily, with sizes and `ZEST_*` names that take TOML inline tables.
+"""Read settings from the five places they can be given.
 
-This build has no code here.
+Settings are read lazily. Sizes and `ZEST_*` names take TOML inline tables.
+
+This module has no code.
 """

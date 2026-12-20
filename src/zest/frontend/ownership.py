@@ -11,7 +11,15 @@ PREFIX = "zest.zestfiles."
 
 
 def current_owner(depth: int = 1) -> str | None:
-    """The module name of the owning Zestfile, or None. `depth` is how many frames to skip first."""
+    """Find the Zestfile whose top-level code is running.
+
+    Args:
+        depth: How many frames above the caller to skip before looking for a module-level frame; 0 starts at the
+            caller.
+
+    Returns:
+        The module name of the nearest module-level frame when it is a Zestfile's; None otherwise.
+    """
     frame = sys._getframe(depth + 1)
     while frame is not None:
         if frame.f_code.co_name == "<module>":
@@ -22,9 +30,14 @@ def current_owner(depth: int = 1) -> str | None:
 
 
 def current_module(depth: int = 1) -> str | None:
-    """The name of the module whose top-level code is the nearest module-level frame on the stack, or None.
+    """Find the module whose top-level code is running.
 
-    `depth` is how many frames to skip first.
+    Args:
+        depth: How many frames above the caller to skip before looking for a module-level frame; 0 starts at the
+            caller.
+
+    Returns:
+        The name of the module of the nearest module-level frame; None when there is none.
     """
     frame = sys._getframe(depth + 1)
     while frame is not None:

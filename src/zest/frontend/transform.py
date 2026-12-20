@@ -11,6 +11,18 @@ _DECORATOR = ast.parse("__import__('zest.frontend.declarations', fromlist=['_imp
 
 
 def _located(node: ast.expr, line: int, col: int) -> ast.expr:
+    """Copy an expression with every node placed at one position.
+
+    The position is that of the function it decorates, so the Zestfile's line numbers don't change.
+
+    Args:
+        node: The expression.
+        line: The line to give every node.
+        col: The column to give every node.
+
+    Returns:
+        The copy.
+    """
     copy = ast.fix_missing_locations(ast.parse(ast.unparse(node), mode="eval")).body
     for sub in ast.walk(copy):
         if isinstance(sub, (ast.expr, ast.keyword)):
@@ -21,7 +33,7 @@ def _located(node: ast.expr, line: int, col: int) -> ast.expr:
 
 
 def transform(tree: ast.Module) -> ast.Module:
-    """Makes each top-level function whose name doesn't start with `_` a task by decorating it.
+    """Make each top-level function whose name doesn't start with `_` a task by decorating it.
 
     Args:
         tree: The parsed Zestfile. It is changed in place.

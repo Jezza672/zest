@@ -29,7 +29,14 @@ SHOWN = 3  # how many choices a listing shows when there are more than SHOWN + 1
 
 @contextlib.contextmanager
 def in_directory(directory: str) -> Generator[None]:
-    """Run the block with `directory` as the working directory, then go back."""
+    """Run a block with a directory as the working directory, then go back.
+
+    Args:
+        directory: The directory to change to.
+
+    Yields:
+        Nothing. The working directory is restored when the block ends, including when it raises.
+    """
     saved = os.getcwd()
     os.chdir(directory)
     try:
@@ -39,9 +46,18 @@ def in_directory(directory: str) -> Generator[None]:
 
 
 def call_choices(fn: Callable[[], Iterable[object]], directory: str, name: str) -> list[str]:
-    """The choices a `@parameter(choices=fn)` function lists, as text, in the order it gives them.
+    """List the choices a `@parameter(choices=fn)` function gives.
 
-    Raises `UsageError` when the function fails or doesn't return an iterable.
+    Args:
+        fn: The choices function.
+        directory: The directory of the Zestfile that defines the parameter, which `fn` runs in.
+        name: The parameter's name, for the message.
+
+    Returns:
+        The choices as text, in the order the function gives them.
+
+    Raises:
+        UsageError: The function fails or doesn't return an iterable.
     """
     try:
         with in_directory(directory):
@@ -57,9 +73,19 @@ def call_parameter(
     directory: str,
     name: str,
 ) -> Any:  # noqa: ANN401 -- the value a Zestfile's parameter function returns
-    """The value a `@parameter` function gives for `argument`.
+    """Call a `@parameter` function.
 
-    Raises `UsageError` with the function's message when it raises.
+    Args:
+        fn: The parameter's function.
+        argument: The value to give it.
+        directory: The directory of the Zestfile that defines the parameter, which `fn` runs in.
+        name: The parameter's name, for the message.
+
+    Returns:
+        The value the function returns.
+
+    Raises:
+        UsageError: The function raises. The message holds the function's message.
     """
     try:
         with in_directory(directory):
@@ -69,7 +95,14 @@ def call_parameter(
 
 
 def show_choices(choices: list[str]) -> str:
-    """Choices as `a|b|c`. A long list shows its first few and a count: `a|b|c|… (42)`."""
+    """Spell choices for `--help`.
+
+    Args:
+        choices: The choices.
+
+    Returns:
+        The choices as `a|b|c`. A long list shows its first few and a count: `a|b|c|… (42)`.
+    """
     if len(choices) <= SHOWN + 1:
         return "|".join(choices)
     return "|".join(choices[:SHOWN]) + f"|… ({len(choices)})"
@@ -79,6 +112,7 @@ class _Missing:
     __slots__ = ()
 
     def __repr__(self) -> str:
+        """Show the value as `NO_VALUE`."""
         return "NO_VALUE"
 
 
@@ -95,38 +129,68 @@ class ValueTable:
     """
 
     def __init__(self) -> None:
-        """Starts with no values remembered."""
+        """Start with no values remembered."""
         self._python: dict[tuple[str, bytes], object] = {}
         self._defaults: dict[tuple[str, bytes], tuple[Slot, str]] = {}
         self._cache: dict = {}
 
     def encode(self, value: object) -> Encoded:
-        """The encoding of `value`, remembering the value.
+        """Encode a value, remembering the value.
+
+        Args:
+            value: The value.
+
+        Returns:
+            The encoding.
 
         Raises:
-            NotEncodable: the value has no canonical encoding.
+            NotEncodable: The value has no canonical encoding.
         """
         enc = encode(value)
         self._python.setdefault((enc.tag, enc.data), value)
         return enc
 
     def remember(self, enc: Encoded, value: object) -> None:
-        """Record `value` as the one behind `enc`."""
+        """Record the value behind an encoding.
+
+        Args:
+            enc: The encoding.
+            value: The value it was made from.
+        """
         self._python.setdefault((enc.tag, enc.data), value)
 
     def default_of(self, enc: Encoded, slot: Slot, directory: str) -> None:
-        """Record that `enc` is the encoding of the default of `slot`, to be turned into a value on demand."""
+        """Record that an encoding is the encoding of the default of a slot, to be turned into a value on demand.
+
+        Args:
+            enc: The encoding.
+            slot: The parameter whose default it is.
+            directory: The directory of the Zestfile that defines the parameter.
+        """
         self._defaults.setdefault((enc.tag, enc.data), (slot, directory))
 
     def default_slot(self, enc: Encoded) -> tuple[Slot, str] | None:
-        """The slot and Zestfile directory `enc` is the default or fixed value of, or None."""
+        """Find the slot that an encoding stands for the default or fixed value of.
+
+        Args:
+            enc: The encoding.
+
+        Returns:
+            The slot and the Zestfile directory; None when `enc` isn't the encoding of a default.
+        """
         return self._defaults.get((enc.tag, enc.data))
 
     def python(self, enc: Encoded) -> object:
-        """The value that `enc` was made from, or `NO_VALUE` for a default with no encoding.
+        """Find the value that an encoding was made from.
+
+        Args:
+            enc: The encoding.
+
+        Returns:
+            The value; `NO_VALUE` for a default with no encoding.
 
         Raises:
-            UsageError: a `@parameter` function fails for the default.
+            UsageError: A `@parameter` function fails for the default.
         """
         if enc.tag.startswith("unencodable:"):
             return NO_VALUE
@@ -147,7 +211,7 @@ class Callbacks:
     """
 
     def __init__(self, cwd: str | None = None) -> None:
-        """Prepares empty callbacks.
+        """Prepare empty callbacks.
 
         Args:
             cwd: The directory relative paths on the command line start from. The current directory when omitted.
@@ -161,7 +225,16 @@ class Callbacks:
         self._cache: dict = {}
 
     def convert(self, task: TaskId, name: str, raw: str) -> Encoded | CallbackError:
-        """The value of the parameter `name` of `task` from its command-line text, or a `CallbackError`."""
+        """Convert the command-line text of a parameter to its value.
+
+        Args:
+            task: The task the parameter belongs to.
+            name: The parameter's name.
+            raw: The text from the command line.
+
+        Returns:
+            The encoded value, or a `CallbackError` when the text can't be converted.
+        """
         # Deferred because zest.frontend.values imports this module.
         from zest.frontend import values
 
@@ -181,10 +254,17 @@ class Callbacks:
         return enc
 
     def passthrough(self, task: TaskId, texts: tuple[str, ...]) -> list:
-        """The values of the arguments after `--` for the `*args` parameter of `task`.
+        """Convert the arguments after `--` for the `*args` parameter of a task.
+
+        Args:
+            task: The task.
+            texts: The arguments.
+
+        Returns:
+            The values, in order.
 
         Raises:
-            UsageError: a text can't be read as the type of the parameter.
+            UsageError: A text can't be read as the type of the parameter.
         """
         # Deferred because zest.frontend.values imports this module.
         from zest.frontend import values
@@ -194,7 +274,15 @@ class Callbacks:
         return [values.convert_argument(slot, t, self.cwd, decl.name, self._cache) for t in texts]
 
     def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | CallbackError:
-        """The values an `each` function gives for the parameter values `assignment`, or a `CallbackError`."""
+        """Call the function given to an `each` for the values of a parameter.
+
+        Args:
+            callback: The key of the function.
+            assignment: The name and encoding of each parameter value the function can take.
+
+        Returns:
+            The encoded values the function gives, or a `CallbackError` when it fails.
+        """
         fn, directory = self.functions[callback]
         try:
             kwargs = {}
@@ -211,10 +299,19 @@ class Callbacks:
     def result_values(
         self, pickled: bytes | None, task: str = "", producer: str = "", kind: str = "task"
     ) -> list[Encoded] | CallbackError:
-        """The values in the pickled result of a task or source, which `each` sweeps over, in order.
+        """Read the values in the pickled result of a task or source, which `each` sweeps over, in order.
 
-        A list, a tuple or a range is accepted. `task` is the task that fans out, `producer` the task or
-        source whose result it is, and `kind` says which of the two it is, for the message of a `CallbackError`.
+        A list, a tuple or a range is accepted.
+
+        Args:
+            pickled: The pickled result; None when the run kept none.
+            task: The task that fans out, for the message of a `CallbackError`.
+            producer: The task or source whose result it is.
+            kind: Whether the producer is a "task" or a "source", for the message.
+
+        Returns:
+            The encoded values, or a `CallbackError` when the result can't be read, isn't a list, or holds a value that
+            can't be encoded.
         """
         # Kept off the fast path (J45): pickle.
         import pickle
