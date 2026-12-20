@@ -1,4 +1,4 @@
-"""Runs a graph on the local executor: evaluates sources while the graph is built, then executes it.
+"""Runs a graph on the executors: evaluates sources while the graph is built, then executes it.
 
 See wiki Architecture §1, *Lifecycle of an invocation*.
 
@@ -28,7 +28,7 @@ from zest.session.workspace import Workspace
 
 
 class Runner:
-    """Evaluates sources and executes graphs of one invocation on its workspace's executor."""
+    """Evaluates sources on the local executor and executes graphs on the workspace's executors."""
 
     def __init__(
         self, zestfiles: Zestfiles, args: CommandLine, console: Terminal, workspace: Workspace, outcome: Outcome
@@ -39,8 +39,8 @@ class Runner:
             zestfiles: The loaded Zestfiles.
             args: The parsed command line.
             console: Where output, warnings and failures go.
-            workspace: The project's `.zest/` and the executor. The first source or task that has to run starts
-                the executor.
+            workspace: The project's `.zest/` and the executors. The first source or task that has to run starts
+                the local executor.
             outcome: Set to failed when a source or task fails.
         """
         self.zestfiles = zestfiles
@@ -200,7 +200,7 @@ class Runner:
             built.graph,
             specs,
             built.expander,
-            [self.workspace.executor],
+            [self.workspace.executor, *self.workspace.farms(self.zestfiles.executors)],
             planner,
             built.growth,
             events,

@@ -3,6 +3,8 @@
 import pickle
 from typing import NamedTuple
 
+import pytest
+
 from zest.core import ir
 from zest.core.encoding import encode
 from zest.core.errors import UsageError
@@ -902,3 +904,82 @@ def test_only_runs_that_execute_are_announced_as_started():
     )
     assert r.hooks.started_runs == ["runs"]
     assert r.executor.started == ["runs"]
+
+
+# the executors a run may go to, and cancelling what runs --------------------------------------------------------
+
+
+def test_a_run_goes_only_to_the_executors_its_demand_names_in_that_order():
+    one = Capacity({"cpus": 1})
+    placed = place(
+        [spec("t1"), spec("t2")],
+        ["t1", "t2"],
+        [one, one, one],
+        demands={"t1": Demand({"cpus": 1}, {}, ("e2", "e0")), "t2": Demand({"cpus": 1}, {}, ("e2", "e0"))},
+    )
+    first, second, third = placed.executors
+    assert third.started == ["t1"] and first.started == ["t2"] and second.started == []
+
+
+def test_a_run_that_has_no_room_on_its_executors_waits_instead_of_going_to_another():
+    one = Capacity({"cpus": 1})
+    placed = place(
+        [spec("t1"), spec("t2")],
+        ["t1", "t2"],
+        [one, one],
+        demands={"t1": Demand({"cpus": 1}, {}, ("e1",)), "t2": Demand({"cpus": 1}, {}, ("e1",))},
+    )
+    first, second = placed.executors
+    assert first.started == [] and second.started == ["t1", "t2"]
+    assert second.running_at_start == {"t1": 0, "t2": 0}
+
+
+def test_a_large_run_blocks_only_the_executor_it_waits_for():
+    placed = place(
+        [spec("early"), spec("big"), spec("late"), spec("elsewhere")],
+        ["early", "big", "late", "elsewhere"],
+        [Capacity({"cpus": 2}), Capacity({"cpus": 2})],
+        demands={
+            "early": Demand({"cpus": 1}, {}, ("e0",)),
+            "big": Demand({"cpus": 8}, {}, ("e0",)),
+            "late": Demand({"cpus": 1}, {}, ("e0",)),
+            "elsewhere": Demand({"cpus": 1}, {}, ("e1",)),
+        },
+        lag={"early": 3},
+    )
+    first, second = placed.executors
+    assert first.started == ["early", "big", "late"] and first.running_at_start["late"] == 0
+    assert second.started == ["elsewhere"] and second.running_at_start["elsewhere"] == 0
+
+
+class Interrupting(PlacingExecutor):
+    """Raises KeyboardInterrupt when polled once something runs, and notes the handles it was asked to cancel."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cancelled: list[Handle] = []
+
+    def poll(self, timeout):
+        raise KeyboardInterrupt
+
+    def cancel(self, handle):
+        self.cancelled.append(handle)
+
+
+def test_an_interruption_cancels_every_run_that_is_executing():
+    table = {s.id: s for s in [spec("a"), spec("b")]}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id("a"), ir.task_id("b")])
+    executor = Interrupting("e0", Capacity({"cpus": 2}), graph, table)
+    hooks = Fakes(graph, table)
+    with pytest.raises(KeyboardInterrupt):
+        scheduler.Scheduler(graph, table, expander, [executor], *hooks.parts).run()
+    assert sorted(h.id for h in executor.cancelled) == [1, 2]
+
+
+def test_the_message_for_a_job_that_ended_without_a_result_says_job():
+    assert scheduler.died_message(3, "", "job") == "the job exited with status 3 before it reported a result"
+    assert scheduler.died_message(-15, "", "job") == "the job was killed by signal 15"
+    assert scheduler.died_message(None, "boom", "job") == (
+        "the job didn't start or ended before it reported a result\nthe job's error output ended with:\nboom"
+    )

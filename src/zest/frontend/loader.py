@@ -13,11 +13,13 @@ from zest.core.errors import UsageError
 from zest.core.locations import DEFAULT_OUTPUT_DIR
 from zest.frontend import globbing, importhook, locate, ownership, types
 from zest.frontend.declarations import (
+    EXECUTORS,
     POOLS,
     PRESETS,
     SETTINGS,
     ChooseDecl,
     EachDecl,
+    ExecutorDecl,
     Needs,
     ParameterDecl,
     TaskDecl,
@@ -117,6 +119,7 @@ class LoadedZestfile:
         "bound",
         "digest",
         "directory",
+        "executors",
         "handed",
         "included",
         "includes",
@@ -148,6 +151,7 @@ class LoadedZestfile:
         includes: dict[str, Include] | None = None,
         handed: dict[str, TaskDecl] | None = None,
         included: tuple[Include, ...] = (),
+        executors: dict[str, ExecutorDecl] | None = None,
     ) -> None:
         """Gather one Zestfile's module and what it declares.
 
@@ -166,7 +170,9 @@ class LoadedZestfile:
             includes: The Zestfiles it includes, by the name it binds each to.
             handed: The tasks of included Zestfiles that it binds to a name, by that name.
             included: Every `Include` it created, in order.
+            executors: The executors it declares, by name.
         """
+        self.executors: dict[str, ExecutorDecl] = executors or {}
         self.included = included
         self.settings: dict[str, object] = settings or {}
         self.presets: dict[str, dict[str, object]] = presets or {}
@@ -528,15 +534,49 @@ def declared_settings(root: str) -> dict[str, object]:
     Raises:
         UsageError: The Zestfile can't be loaded.
     """
+    module = _root_module(root)
+    return {} if module is None else dict(vars(module).get(SETTINGS, {}))
+
+
+def declared_executors(root: str) -> dict[str, ExecutorDecl]:
+    """Read the executors the Zestfile at the project root declares.
+
+    The Zestfile's top level is executed for its declarations only, as for `declared_settings` (J11).
+
+    Args:
+        root: The project root.
+
+    Returns:
+        The executors by name; empty when the root has no Zestfile or it declares none.
+
+    Raises:
+        UsageError: The Zestfile can't be loaded.
+    """
+    module = _root_module(root)
+    return {} if module is None else dict(vars(module).get(EXECUTORS, {}))
+
+
+def _root_module(root: str) -> ModuleType | None:
+    """Find the executed module of the Zestfile at the project root, executing it when it isn't loaded.
+
+    Args:
+        root: The project root.
+
+    Returns:
+        The module; None when the root has no Zestfile.
+
+    Raises:
+        UsageError: The Zestfile can't be loaded.
+    """
     zestfile = os.path.join(root, locate.ZESTFILE)
     if not os.path.isfile(zestfile):
-        return {}
+        return None
     importhook.install(root)
     name = importhook.module_name(root, zestfile)
     module = sys.modules.get(name) if importhook.is_executed(name) else None
     if module is None:
         module = load(root, zestfile).module
-    return dict(vars(module).get(SETTINGS, {}))
+    return module
 
 
 def read_local(directory: str) -> dict[str, object]:
@@ -607,6 +647,7 @@ def _execute(zestfile: str, found: ZestfileSource) -> LoadedZestfile:
         includes,
         handed,
         tuple(vars(module).get(INCLUDED, ())),
+        dict(vars(module).get(EXECUTORS, {})),
     )
 
 

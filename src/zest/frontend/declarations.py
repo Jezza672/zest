@@ -9,7 +9,7 @@ import sys
 import types
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from zest.core import ir
 from zest.core.errors import UsageError
@@ -26,6 +26,12 @@ SETTINGS = "__zest_settings__"
 
 PRESETS = "__zest_presets__"
 """The attribute of a Zestfile's module that holds the presets it declares."""
+
+EXECUTORS = "__zest_executors__"
+"""The attribute of a Zestfile's module that holds the executors it declares."""
+
+LOCAL_NAME = "local"
+"""The name of the executor that runs tasks on this machine, which every project has."""
 
 
 class TaskFailed(Exception):
@@ -64,6 +70,7 @@ class TaskDecl:
         modifies: The patterns of `@modifies`.
         uses: The (resource, amount) pairs of `@uses`, where an amount is a number or a function of the task's
             parameters.
+        runs_on: The executors of `@runs_on`, in order of preference; empty for a task that runs locally.
         name: The function's name.
         flags: The flags the decorators set.
         fixed: The parameter values that `bind` gave to an alias.
@@ -102,6 +109,7 @@ class TaskDecl:
         self.creates: tuple[str, ...] = ()
         self.modifies: tuple[str, ...] = ()
         self.uses: tuple[tuple[str, int | types.FunctionType], ...] = ()
+        self.runs_on: tuple[str, ...] = ()
         self.name = fn.__name__
         self.flags = flags
         self.fixed: dict = fixed or {}
@@ -163,6 +171,7 @@ class TaskDecl:
         alias.creates = self.creates
         alias.modifies = self.modifies
         alias.uses = self.uses
+        alias.runs_on = self.runs_on
         alias.links = list(self.links)
         alias.static = self.static
         return alias
@@ -928,6 +937,179 @@ def pools(**limits: int) -> None:
     if owner is None:
         raise UsageError("`pools(...)` has to be called at the top level of a Zestfile, which owns the pools")
     vars(sys.modules[owner]).setdefault(POOLS, {}).update(limits)
+
+
+class ExecutorDecl(NamedTuple):
+    """An executor a Zestfile declares with `executor(...)`."""
+
+    name: str
+    """The name tasks and `--on` refer to it by."""
+    submit: str | None
+    """The command template that submits a task and waits for it to end; None for an executor written in Python."""
+    interactive: str | None
+    """The command template for interactive runs; None when the template executor has none."""
+    farm: object | None
+    """The Python object whose `submit` starts a job; None for a template executor."""
+    max_jobs: int | None
+    """The most tasks the executor runs at once; None for no limit of its own."""
+    resources: tuple[tuple[str, int], ...]
+    """What the executor has, as (resource, amount) pairs. A resource that isn't listed is unlimited on it."""
+
+    @property
+    def has_interactive(self) -> bool:
+        """Whether the executor can run an interactive task: it has an interactive template or `submit_interactive`."""
+        if self.farm is None:
+            return self.interactive is not None
+        return callable(getattr(self.farm, "submit_interactive", None))
+
+
+def executor(
+    name: str,
+    farm: object | None = None,
+    *,
+    submit: str | None = None,
+    interactive: str | None = None,
+    max_jobs: int | None = None,
+    **resources: int,
+) -> None:
+    """Declare an executor: a place that runs tasks, such as a compute farm.
+
+    An executor is a command template or an object written in Python. A template has `{command}` for the
+    command that runs the task, and a placeholder for each resource of the task's `@uses`, such as `{cpus}`
+    (1 for a task without `@uses`). Zest runs the submit command, which has to wait until the job has ended,
+    and reads the job's result from the shared filesystem. A Python executor has `submit(command, resources)`,
+    which starts a job and returns an object with `wait()` (blocks until the job ends and returns its exit
+    code) and `cancel()`; it may also have `submit_interactive` and `close()`. Zest calls `wait` from a thread
+    for each job and every other method from one thread. Call it at the top level of the project's Zestfile.
+
+    Args:
+        name: The executor's name, which `@runs_on` and `--on` use. `local` is built in and can't be declared.
+        farm: The object of a Python executor.
+        submit: The command template of a template executor, which submits one job per task and waits for it.
+        interactive: The command template for interactive runs. Without one, interactive runs are local.
+        max_jobs: The most tasks the executor has at once.
+        **resources: What the executor has, such as `cpus=64, mem_gb=256`. Zest only gives it tasks that fit in
+            what is left, and a resource that isn't listed is unlimited on it.
+
+    Raises:
+        TypeError: Both or neither of `farm` and `submit` are given, `farm` has no `submit` method,
+            `interactive` is given with `farm`, or `max_jobs` or an amount isn't a whole number.
+        ValueError: `max_jobs` is less than 1, or an amount is negative.
+        UsageError: The name is `local`, or it is called outside the top level of a Zestfile.
+
+    Examples:
+        ```python
+        executor("farm",
+                 submit="farm-submit --cpus {cpus} --mem {mem_gb}G --wait -- {command}",
+                 interactive="farm-submit --interactive --cpus {cpus} -- {command}",
+                 max_jobs=500)
+        executor("bighost", submit="ssh bighost {command}", cpus=64, mem_gb=256)
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#compute-farms.
+    """
+    if (farm is None) == (submit is None):
+        raise TypeError('executor() takes a command template (`submit="..."`) or a Python object, not both or neither')
+    if farm is not None and not callable(getattr(farm, "submit", None)):
+        raise TypeError("an executor object needs a `submit(command, resources)` method")
+    if farm is not None and interactive is not None:
+        raise TypeError("`interactive=` is a command template; a Python executor has `submit_interactive` instead")
+    if max_jobs is not None and (isinstance(max_jobs, bool) or not isinstance(max_jobs, int)):
+        raise TypeError(f"executor() takes `max_jobs` as a whole number, not {type(max_jobs).__name__}")
+    if max_jobs is not None and max_jobs < 1:
+        raise ValueError(f"executor() takes `max_jobs` as a number of at least 1, not {max_jobs}")
+    for resource, amount in resources.items():
+        if isinstance(amount, bool) or not isinstance(amount, int):
+            raise TypeError(f"executor() takes `{resource}` as a whole number, not {type(amount).__name__}")
+        if amount < 0:
+            raise ValueError(f"executor() takes `{resource}` as a number of at least 0, not {amount}")
+    if name == LOCAL_NAME:
+        raise UsageError(f"`{LOCAL_NAME}` is the executor that runs tasks on this machine, so it can't be declared")
+    owner = ownership.current_owner()
+    if owner is None:
+        raise UsageError("`executor(...)` has to be called at the top level of a Zestfile")
+    declared = ExecutorDecl(name, submit, interactive, farm, max_jobs, tuple(resources.items()))
+    vars(sys.modules[owner]).setdefault(EXECUTORS, {})[name] = declared
+
+
+def runs_on(*names: str, required: bool = False) -> Callable[[object], TaskDecl]:
+    """Set the executors a task runs on by default.
+
+    Tasks run locally unless they say otherwise. The `executor` setting (`--on`) replaces the default for an
+    invocation, unless the task is `required`. A task goes to the first executor in its list that has room for
+    what it uses.
+
+    Args:
+        *names: The executors, in order of preference. At least one.
+        required: Run only on these executors, whatever `--on` says. It is an error before anything runs when
+            none of them is in use.
+
+    Returns:
+        A decorator that sets the task's executors.
+
+    Raises:
+        TypeError: No name is given, a name isn't text, or the decorator is applied to something that isn't a task
+            function.
+
+    Examples:
+        ```python
+        @runs_on("farm")
+        def synth(top: str, *, out: Out): ...
+
+        @runs_on("farm", required=True)
+        def sign_off(): ...
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#compute-farms.
+    """
+    if not names or not all(isinstance(n, str) for n in names):
+        raise TypeError('@runs_on takes the names of executors, such as `@runs_on("farm")`')
+
+    def apply(fn: object) -> TaskDecl:
+        """Set the executors of a task.
+
+        Args:
+            fn: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `fn` isn't a task function.
+        """
+        task = _task_of(fn, "runs_on")
+        task.runs_on = names
+        if required:
+            task.flags |= ir.Flag.REQUIRED
+        return task
+
+    return apply
+
+
+def interactive(fn: object) -> TaskDecl:
+    """Mark a task as interactive: it has the terminal to itself and is always run, never cached.
+
+    Args:
+        fn: The task function.
+
+    Returns:
+        The task, so decorators stack.
+
+    Raises:
+        TypeError: `fn` isn't a task function.
+
+    Examples:
+        ```python
+        @interactive
+        def waves():
+            sh("wave-viewer")
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#interactive-tasks.
+    """
+    task = _task_of(fn, "interactive")
+    task.flags |= ir.Flag.INTERACTIVE
+    return task
 
 
 def settings(**values: object) -> None:

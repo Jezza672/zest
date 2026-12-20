@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
 _LATER = (
-    "on",
     "cache",
     "clear",
     "completions",
@@ -207,11 +206,9 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
             raise UsageError("`--where` needs a task: `zest <task> --where`")
         if args.flag("where"):
             # Imported here because only `--where` checks resources on the fast path (J43).
-            from zest.core.resources import LOCAL_EXECUTOR, Offer
-            from zest.session.demands import local_capacity
+            from zest.session.demands import placement_of
 
-            offers = [Offer(LOCAL_EXECUTOR, local_capacity(zestfiles.settings))]
-            built = build(graphing.Evaluate.SWEEPS, offers)
+            built = build(graphing.Evaluate.SWEEPS, placement_of(zestfiles).offers())
             for run_id in built.graph.requested:
                 console.text(graphing.run_location(zestfiles, built.graph, run_id) + "\n")
             for task, producer in built.evaluation.unknown:

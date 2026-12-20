@@ -4,10 +4,10 @@ A `Budget` holds the capacity of each executor in use, the amounts running work 
 drawn from each pool across the invocation. The scheduler asks it where a run fits and tells it when a run starts and
 ends.
 
-A run goes to the first executor with room for its amounts and under its `max_jobs`. A run that uses more CPUs than
-every executor has runs alone on the first: it waits until nothing else runs there, and it is charged all of that
-executor's CPUs, so nothing else starts beside it. A pool only admits a run when the amount in use after it starts
-stays within the pool's limit.
+A run goes to the first of its candidate executors (all of them unless the caller names some) with room for its amounts
+and under its `max_jobs`. A run that uses more CPUs than every candidate has runs alone on the first: it waits until
+nothing else runs there, and it is charged all of that executor's CPUs, so nothing else starts beside it. A pool only
+admits a run when the amount in use after it starts stays within the pool's limit, whichever executor the run is on.
 """
 
 from collections.abc import Mapping, Sequence
@@ -43,35 +43,44 @@ class Budget:
         self._running = [0 for _ in capacities]
         self._pool_used: dict[str, int] = {}
 
-    def too_large(self, demand: Demand) -> bool:
-        """Say whether a run uses more CPUs than every executor has.
+    def too_large(self, demand: Demand, candidates: Sequence[int] | None = None) -> bool:
+        """Say whether a run uses more CPUs than every executor it may go to has.
 
         Args:
             demand: What the run uses.
+            candidates: The indexes of the executors the run may go to, in order of preference. All of them when
+                None.
 
         Returns:
-            True when each executor limits CPUs and all of them to less than `demand` uses.
+            True when each of the executors limits CPUs and all of them to less than `demand` uses.
         """
-        return all(CPUS in capacity.limits and demand.cpus > capacity.limits[CPUS] for capacity in self._capacities)
+        return all(
+            CPUS in self._capacities[i].limits and demand.cpus > self._capacities[i].limits[CPUS]
+            for i in self._range(candidates)
+        )
 
-    def place(self, demand: Demand, large_waiting: bool = False) -> int | None:
+    def place(self, demand: Demand, large_waiting: bool = False, candidates: Sequence[int] | None = None) -> int | None:
         """Find the executor a run can start on now.
 
         Args:
             demand: What the run uses.
-            large_waiting: Whether a run that is too large for every executor is waiting to start. The first
-                executor then takes no other run, so that it empties and the large run can start.
+            large_waiting: Whether a run that is too large for its executors is waiting to start on the first of
+                `candidates`. That executor then takes no other run, so that it empties and the large run can
+                start.
+            candidates: The indexes of the executors the run may go to, in order of preference. All of them when
+                None.
 
         Returns:
             The index of the first executor with room; None when the run has to wait. A run that is too large
-            for every executor has room on the first executor only when nothing runs there.
+            for every executor has room on the first one only when nothing runs there.
         """
         if not self._pools_fit(demand):
             return None
-        if self.too_large(demand):
-            return 0 if self._running[0] == 0 else None
-        for index in range(len(self._capacities)):
-            if index == 0 and large_waiting:
+        order = self._range(candidates)
+        if self.too_large(demand, candidates):
+            return order[0] if self._running[order[0]] == 0 else None
+        for position, index in enumerate(order):
+            if position == 0 and large_waiting:
                 continue
             if self._fits(index, demand.amounts):
                 return index
@@ -111,6 +120,17 @@ class Budget:
         for name, amount in charge.pools.items():
             self._pool_used[name] -= amount
         self._running[charge.executor] -= 1
+
+    def _range(self, candidates: Sequence[int] | None) -> Sequence[int]:
+        """Say which executors a run may go to.
+
+        Args:
+            candidates: The indexes the caller names, or None for every executor.
+
+        Returns:
+            The indexes, in order of preference.
+        """
+        return range(len(self._capacities)) if candidates is None else candidates
 
     def _fits(self, index: int, amounts: Mapping[str, int]) -> bool:
         """Say whether amounts fit in what is left on an executor, and the executor is under its `max_jobs`.

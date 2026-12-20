@@ -5,13 +5,26 @@ out per run, once the graph is expanded (wiki Architecture §4, *Checks before a
 """
 
 from collections.abc import Sequence
+from functools import cached_property
 
 from zest.core.errors import CallbackError, UsageError
 from zest.core.graph import Graph
-from zest.core.ir import RunId
-from zest.core.resources import CPUS, DEFAULT_CPUS, Capacity, Demand, Offer, Unmet, exceeds_executors, exceeds_pool
+from zest.core.ir import Flag, Role, RunId
+from zest.core.resources import (
+    CPUS,
+    DEFAULT_CPUS,
+    Capacity,
+    Demand,
+    Offer,
+    Unfilled,
+    Unmet,
+    exceeds_executors,
+    exceeds_pool,
+    unfilled_placeholder,
+)
 from zest.frontend.settings import Settings
 from zest.session.loading import Zestfiles
+from zest.session.placement import Placement
 
 
 class Demands:
@@ -29,6 +42,19 @@ class Demands:
         self.graph = graph
         self._found: dict[RunId, Demand] = {}
 
+    @cached_property
+    def placement(self) -> Placement:
+        """Which executors each run may go to, worked out when the first demand is asked for.
+
+        Returns:
+            The placement.
+
+        Raises:
+            UsageError: A setting has the wrong form, or the `executor` setting names an executor that isn't
+                declared.
+        """
+        return placement_of(self.zestfiles)
+
     def of(self, run_id: RunId) -> Demand:
         """Find what a run uses.
 
@@ -36,15 +62,33 @@ class Demands:
             run_id: The run.
 
         Returns:
-            The amount of each resource, with `cpus` as the task gives it or one CPU, and the limit of each
-            pool the run draws from.
+            The amount of each resource, with `cpus` as the task gives it or one CPU, the limit of each
+            pool the run draws from, and the executors the run may go to.
 
         Raises:
-            UsageError: A function that gives an amount fails or doesn't return a whole number.
+            UsageError: A function that gives an amount fails or doesn't return a whole number, or the task's
+                `@runs_on` names an executor that no Zestfile declares.
+            CheckError: A required task has none of its executors in use.
         """
         if run_id not in self._found:
             self._found[run_id] = self._work_out(run_id)
         return self._found[run_id]
+
+    def interactive(self, run_id: RunId) -> bool:
+        """Say whether a run is interactive.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            True when its task is `@interactive`, or an `Interactive` parameter of the run is true.
+        """
+        run = self.graph.runs[run_id]
+        spec = self.zestfiles.specs[run.task]
+        if spec.flags & Flag.INTERACTIVE:
+            return True
+        shown = {name: encoded.text for name, encoded in run.own}
+        return any(slot.role == Role.INTERACTIVE and shown.get(slot.name) == "true" for slot in spec.params)
 
     def unmet(self, run_ids: Sequence[RunId], offers: Sequence[Offer]) -> list[tuple[RunId, Unmet]]:
         """Find the runs that use more of a resource than a pool or every executor can give.
@@ -65,6 +109,26 @@ class Demands:
         for run_id in run_ids:
             demand = self.of(run_id)
             problem = exceeds_pool(demand) or exceeds_executors(demand, offers)
+            if problem is not None:
+                found.append((run_id, problem))
+        return found
+
+    def unfilled(self, run_ids: Sequence[RunId], offers: Sequence[Offer]) -> list[tuple[RunId, Unfilled]]:
+        """Find the runs whose executors have a template placeholder that the run has no amount for.
+
+        Args:
+            run_ids: The runs to check.
+            offers: What each executor in use can give, with the placeholders of its templates.
+
+        Returns:
+            Each such run with the first placeholder it has no amount for.
+
+        Raises:
+            UsageError: A function that gives an amount fails or doesn't return a whole number.
+        """
+        found = []
+        for run_id in run_ids:
+            problem = unfilled_placeholder(self.of(run_id), offers)
             if problem is not None:
                 found.append((run_id, problem))
         return found
@@ -94,7 +158,7 @@ class Demands:
                 raise UsageError(f"`{spec.name}` can't work out how much `{use.name}` it uses: {got.message}")
             amounts[use.name] = got
         pools = self.zestfiles.pools.limits_for(spec.locator.zestfile, amounts)
-        return Demand(amounts, pools)
+        return Demand(amounts, pools, self.placement.names_for(spec, self.interactive(run_id)))
 
 
 def describe(unmet: Unmet, name: str) -> str:
@@ -119,6 +183,23 @@ def describe(unmet: Unmet, name: str) -> str:
     )
 
 
+def describe_unfilled(unfilled: Unfilled, name: str) -> str:
+    """Word the error for a run whose executor's template has a placeholder the run has no amount for.
+
+    Args:
+        unfilled: The executor and the placeholder.
+        name: The run, as an error message shows it.
+
+    Returns:
+        The message, which says what to change.
+    """
+    return (
+        f"{name} can go to `{unfilled.executor}`, whose command template has the placeholder "
+        f"`{{{unfilled.resource}}}`, but the task doesn't use `{unfilled.resource}`\n"
+        f"add `@uses({unfilled.resource}=...)` to the task, or take the placeholder out of the template"
+    )
+
+
 def local_capacity(settings: Settings) -> Capacity:
     """Work out what the local machine can give: its CPUs and the `local-resources` setting.
 
@@ -134,3 +215,19 @@ def local_capacity(settings: Settings) -> Capacity:
     """
     cpus = settings.cpus()
     return Capacity({**settings.local_resources(), CPUS: cpus}, max_jobs=cpus)
+
+
+def placement_of(zestfiles: Zestfiles) -> Placement:
+    """Gather the executors of an invocation and its choice of them.
+
+    Args:
+        zestfiles: The loaded Zestfiles, which declare the executors and hold the settings.
+
+    Returns:
+        The placement.
+
+    Raises:
+        UsageError: A setting has the wrong form, or the `executor` setting names an executor that isn't declared.
+    """
+    settings = zestfiles.settings
+    return Placement(zestfiles.executors, local_capacity(settings), settings.executor())

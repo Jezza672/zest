@@ -723,7 +723,9 @@ class Planner:
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
-        item = self.items.item(run_id, results, self.outputs(run_id))
+        item = self.items.item(run_id, results, self.outputs(run_id))._replace(
+            interactive=self.demands.interactive(run_id)
+        )
         prep = self._prep.pop(run_id, None)
         self._warn_fstrings(spec)
         if prep is None:

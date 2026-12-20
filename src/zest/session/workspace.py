@@ -1,31 +1,39 @@
-"""The project's `.zest/` as one invocation uses it: the file index, the invocation's records and the local executor.
+"""The project's `.zest/` as one invocation uses it: the file index, the invocation's records and the executors.
 
-Closing the workspace cleans up all three (wiki Architecture §1, *Lifecycle of an invocation*).
+Closing the workspace cleans up all of them (wiki Architecture §1, *Lifecycle of an invocation*).
 
-Reading the cache needs only the layout and the file index. The executor is made on first use: making it
-creates `.zest/`, registers the invocation as live and starts the first worker. Whatever was made is cleaned up,
-in reverse order, when the workspace is closed.
+Reading the cache needs only the layout and the file index. The local executor is made on first use: making it
+creates `.zest/`, registers the invocation as live and starts the first worker. The executors that Zestfiles
+declare are made when they first start a run. Whatever was made is cleaned up, in reverse order, when the workspace
+is closed.
 """
 
 import os
 import shutil
+from collections.abc import Mapping
 from contextlib import ExitStack
-from functools import cached_property
+from functools import cached_property, partial
 from types import TracebackType
 from typing import Self
 
 from zest.core.resources import Capacity
 from zest.exec import procs
+from zest.exec.executors.base import Executor
+from zest.exec.executors.lazy import LazyExecutor
 from zest.exec.executors.local import LocalExecutor
+from zest.exec.executors.python import PythonExecutor
+from zest.exec.executors.template import TemplateExecutor
+from zest.frontend.declarations import ExecutorDecl
+from zest.session.placement import capacity_of
 from zest.state import layout, live, usage
 from zest.state.fileindex import FileIndex
 
 
 class Workspace:
-    """The `.zest/` of a project, the file index and the executor of one invocation.
+    """The `.zest/` of a project, the file index and the executors of one invocation.
 
     Use it as a context manager. Leaving it writes the usage record and the file index (when the executor was
-    made), closes the executor, removes the invocation's run directory and drops its live record.
+    made), closes the executors, removes the invocation's run directory and drops its live record.
     """
 
     def __init__(self, root: str, capacity: Capacity) -> None:
@@ -45,6 +53,7 @@ class Workspace:
         self.stored: list[tuple[str, int]] = []
         """The entries this invocation stored, and their sizes."""
         self._stack = ExitStack()
+        self._farms: dict[str, LazyExecutor] = {}
 
     def __enter__(self) -> Self:
         """Return the workspace; leaving the `with` block cleans up whatever was made."""
@@ -104,6 +113,43 @@ class Workspace:
         executor.prestart()
         self._stack.callback(self._write_state)
         return executor
+
+    def farms(self, declared: Mapping[str, ExecutorDecl]) -> list[Executor]:
+        """Give the declared executors other than `local`, each made when it first starts a run.
+
+        Each is closed when the workspace exits, if it was made. The local executor is started first, because
+        the farm executors keep their specs in the run directory that starting it creates.
+
+        Args:
+            declared: The executors the Zestfiles declare, by name.
+
+        Returns:
+            One executor for each declared one, in order of declaration. The same objects come back on every call.
+        """
+        local = self.executor
+        for name, decl in declared.items():
+            if name not in self._farms:
+                lazy = LazyExecutor(name, capacity_of(decl), partial(self._make_farm, decl, local))
+                self._stack.callback(lazy.close)
+                self._farms[name] = lazy
+        return list(self._farms.values())
+
+    def _make_farm(self, decl: ExecutorDecl, local: LocalExecutor) -> Executor:
+        """Make the executor a declaration describes.
+
+        Args:
+            decl: The declared executor.
+            local: The local executor, which gives the interpreter that runs jobs.
+
+        Returns:
+            A template executor when the declaration has a submit template, otherwise a Python executor.
+        """
+        capacity = capacity_of(decl)
+        if decl.submit is not None:
+            return TemplateExecutor(
+                decl.name, decl.submit, decl.interactive, capacity, self.layout, self.id, self.root, local.python
+            )
+        return PythonExecutor(decl.name, decl.farm, capacity, self.layout, self.id, self.root, local.python)
 
     def _write_state(self) -> None:
         """Write the usage record and the file index, which are the invocation's last writes to `.zest/`."""

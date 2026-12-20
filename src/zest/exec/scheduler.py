@@ -3,8 +3,9 @@
 Its events are a run becoming ready, a run finishing, and a deferred fan-out expanding. A run is ready when
 the runs it depends on have finished. Ready runs start longest-chain first: the order is by the typical
 duration of the work still behind a run, then by their order in the graph. Just before a run starts, the planner
-decides it. A run that has to run starts on the first executor that has room for what it uses (see
-`zest.exec.resources`), and waits when there is none. A run that fails marks everything that depends on it as not
+decides it. A run that has to run starts on the first of the executors its demand names that has room for what it
+uses (see `zest.exec.resources`), and waits when there is none. When the scheduler is interrupted or fails, it
+cancels the runs that are executing. A run that fails marks everything that depends on it as not
 run; without `keep_going` nothing new starts after a failure, and runs already started finish.
 
 The scheduler knows nothing of Zestfiles, the cache or the terminal. It is given three interfaces: `Planner`
@@ -285,6 +286,7 @@ class Scheduler:
         self._only = only
         self._done = dict(done or {})
         self._budget = Budget([executor.capacity for executor in executors])
+        self._index = {executor.name: i for i, executor in enumerate(executors)}
         self._status: dict[RunId, RunStatus] = {}
         self._results: dict[RunId, ResultEnvelope] = {}
         self._cause: dict[RunId, RunId] = {}
@@ -296,7 +298,8 @@ class Scheduler:
         self._ready: list[tuple[float, int, RunId]] = []  # (minus the work behind it, rank, run)
         self._queued: set[RunId] = set()
         self._held: list[tuple[float, int, RunId]] = []  # decided to run, and waiting for room
-        self._large: set[RunId] = set()  # held runs that use more CPUs than any executor has
+        self._large: dict[RunId, int] = {}  # held runs that use more CPUs than their executors have, and the executor
+        # each waits to start on
         self._demands: dict[RunId, Demand] = {}  # what each held run uses
         self._rescan = False  # whether the held runs may fit now: a run ended, or a large run left the line
         self._running: dict[Handle, _Started] = {}
@@ -334,8 +337,9 @@ class Scheduler:
                 for future in [f for f in self._restoring if f.done()]:
                     self._restored(future, self._restoring.pop(future))
         finally:
-            for started in self._running.values():
+            for handle, started in self._running.items():
                 self._status[started.run_id] = RunStatus.FAILED
+                started.executor.cancel(handle)
             for run_id in self._restoring.values():
                 self._status[run_id] = RunStatus.FAILED
             self._pool.shutdown(wait=True, cancel_futures=True)
@@ -360,6 +364,31 @@ class Scheduler:
         return ends
 
     # graph -----------------------------------------------------------------------------------------------
+
+    def _candidates(self, demand: Demand) -> list[int] | None:
+        """Find the executors a run may go to.
+
+        Args:
+            demand: What the run uses, which names its executors.
+
+        Returns:
+            Their indexes in order of preference; None when the demand names none, which means every executor.
+        """
+        if not demand.executors:
+            return None
+        return [self._index[name] for name in demand.executors if name in self._index]
+
+    def _blocked(self, candidates: list[int] | None) -> bool:
+        """Say whether a large run is waiting to start on the first executor a run may go to.
+
+        Args:
+            candidates: The indexes of the executors the run may go to, from `_candidates`.
+
+        Returns:
+            True when the first of them takes no other run until a large run has started.
+        """
+        first = 0 if not candidates else candidates[0]
+        return first in self._large.values()
 
     def _may_start(self) -> bool:
         """Say whether a new run may start.
@@ -399,9 +428,11 @@ class Scheduler:
         held, self._held = sorted(self._held), []
         for entry in held:
             run_id = entry[2]
-            if self._may_start() and self._budget.place(self._demands[run_id], bool(self._large)) is not None:
+            demand = self._demands[run_id]
+            candidates = self._candidates(demand)
+            if self._may_start() and self._budget.place(demand, self._blocked(candidates), candidates) is not None:
                 if run_id in self._large:
-                    self._large.discard(run_id)
+                    del self._large[run_id]
                     self._rescan = True
                 del self._demands[run_id]
                 if self._status[run_id] == RunStatus.PENDING:
@@ -417,7 +448,7 @@ class Scheduler:
         held, self._held = sorted(self._held), []
         for _, _, run_id in held:
             demand = self._demands.pop(run_id)
-            self._large.discard(run_id)
+            self._large.pop(run_id, None)
             if self._status[run_id] != RunStatus.PENDING:
                 continue
             name = self.specs[self.graph.runs[run_id].task].name
@@ -661,10 +692,11 @@ class Scheduler:
         except UsageError as e:
             self._complete(run_id, _failed_envelope(run_id, "DemandFailed", e))
             return True
-        index = self._budget.place(demand, bool(self._large))
+        candidates = self._candidates(demand)
+        index = self._budget.place(demand, self._blocked(candidates), candidates)
         if index is None:
-            if self._budget.too_large(demand):
-                self._large.add(run_id)
+            if self._budget.too_large(demand, candidates):
+                self._large[run_id] = 0 if not candidates else candidates[0]
             self._demands[run_id] = demand
             self._held.append(self._priority(run_id))
             return False
@@ -715,7 +747,7 @@ class Scheduler:
             envelope = ResultEnvelope(
                 run=item.run,
                 status=protocol.Status.FAILED,
-                error=ErrorInfo("WorkerDied", died_message(end.status, end.detail), "", True),
+                error=ErrorInfo("WorkerDied", died_message(end.status, end.detail, end.what), "", True),
             )
         if envelope.status == protocol.Status.OK and self.specs[self.graph.runs[run_id].task].kind == Kind.SOURCE:
             problem = self.growth.check_source(run_id, envelope)
@@ -765,20 +797,23 @@ def _failed_envelope(run_id: RunId, kind: str, error: Exception) -> ResultEnvelo
     return ResultEnvelope(run=run_id, status=protocol.Status.FAILED, error=ErrorInfo(kind, str(error), "", True))
 
 
-def died_message(status: int | None, detail: str = "") -> str:
-    """Word what to tell the user when a worker ended without reporting a result.
+def died_message(status: int | None, detail: str = "", what: str = "worker") -> str:
+    """Word what to tell the user when a worker or job ended without reporting a result.
 
     Args:
-        status: The worker's exit status, negative for a signal; None when it isn't known.
-        detail: The end of the worker's error output, shown when there is any.
+        status: The exit status of the process that ran it, negative for a signal; None when it isn't known.
+        detail: The end of that process's error output, shown when there is any.
+        what: What ended: `worker` or `job`.
 
     Returns:
         The message.
     """
     if status is not None and status < 0:
-        text = f"the worker was killed by signal {-status}"
+        text = f"the {what} was killed by signal {-status}"
+    elif status is None:
+        text = f"the {what} didn't start or ended before it reported a result"
     else:
-        text = f"the worker exited with status {status} before it reported a result"
+        text = f"the {what} exited with status {status} before it reported a result"
     if detail:
-        text += f"\nthe worker's error output ended with:\n{detail}"
+        text += f"\nthe {what}'s error output ended with:\n{detail}"
     return text

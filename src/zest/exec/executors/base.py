@@ -26,14 +26,16 @@ class Handle:
 class End(NamedTuple):
     """An item ended.
 
-    `envelope` is its result. When it is None, `status` is the process's exit status and `detail` the tail of its error
-    output.
+    `envelope` is its result. When it is None, `status` is the exit status of the process that ran it and `detail` the
+    tail of that process's error output.
     """
 
     handle: Handle
     envelope: ResultEnvelope | None
     status: int | None = None
     detail: str = ""
+    what: str = "worker"
+    """What ended without a result, in the words of the message about it: `worker`, or `job` for a farm job."""
 
 
 class Executor(Protocol):
