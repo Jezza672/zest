@@ -74,21 +74,33 @@ class Invocation:
         """
         return Workspace(self.project.root, local_capacity(self.args, self.project.root))
 
-    def plan(self) -> list[PlanRow] | None:
-        """Work out what a run would do, for `--plan` (wiki Architecture §1, *Lifecycle of an invocation*).
+    def plan(self, full: bool = False) -> list[PlanRow] | None:
+        """Work out what a run would do, for `--plan` and `--why` (wiki Architecture §1, *Lifecycle of an invocation*).
 
         Sources are evaluated while the graph is built, so that the number of runs is known. A source that
         fails is reported. Without `--keep-going` there is no plan. With it, the plan shows the source as failed
-        and what depends on it as not run, and `outcome.failed` is set.
+        and what depends on it as not run, and `outcome.failed` is set. Every other run is decided by the
+        function execution uses, from the same records (wiki Architecture §5, *One decision function*).
+
+        Args:
+            full: Name every difference between a run's inputs and the earlier run's, instead of the first few.
 
         Returns:
             One row for each task, or None when a source failed and there is no plan to show.
+
+        Raises:
+            UsageError: A value or name no task takes, or a key that can't be built.
+            CheckError: The graph has a structural error or conflicting writes and reads.
         """
         with self._workspace() as workspace:
             zestfiles = self.load()
             runner = Runner(zestfiles, self.args, self.console, workspace, self.outcome)
             built = self._build_unless_failed(zestfiles, runner)
-            return None if built is None else planning.plan_rows(zestfiles, built.graph, built.evaluation)
+            if built is None:
+                return None
+            forecasts = runner.forecast(built)
+            limit = None if full else planning.SUMMARY_CHANGES
+            return planning.plan_rows(zestfiles, built.graph, built.evaluation, forecasts, limit)
 
     def start(self, workspace: Workspace) -> LocalExecutor:
         """Create `.zest/` and start the first worker.

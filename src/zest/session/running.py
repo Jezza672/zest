@@ -19,10 +19,10 @@ from zest.exec.protocol import ErrorInfo
 from zest.exec.scheduler import Scheduler
 from zest.session.demands import Demands
 from zest.session.events import RunEvents
-from zest.session.graphing import Built, Evaluation, FanOut, Growth, Outcome
+from zest.session.graphing import Built, Evaluation, FanOut, Growth, Outcome, SweepNeedsTask
 from zest.session.items import Pickles, WorkItems
 from zest.session.loading import Zestfiles
-from zest.session.planning import Planner
+from zest.session.planning import Forecast, Planner
 from zest.session.ports import CommandLine, Terminal
 from zest.session.workspace import Workspace
 
@@ -68,17 +68,19 @@ class Runner:
             False when the source fails, after reporting it.
 
         Raises:
-            UsageError: The source needs a task, which hasn't run, or its result can't be swept over.
+            SweepNeedsTask: The source needs a task, which hasn't run.
+            UsageError: The source's result can't be swept over.
         """
         graph = expander.graph
         specs = self.zestfiles.specs
         closure = graph.sources_of(waiting.producer, specs)
         name = specs[graph.runs[waiting.producer].task].name
         if closure is None:
-            raise UsageError(
+            raise SweepNeedsTask(
                 f"`{waiting.task}` sweeps `{waiting.param}` over `{name}`, which needs a task, so its values aren't "
                 "known before that task runs. Sweep over a source that needs no task, or give the values to "
-                "`each(...)` on a `needs` link, where they can wait"
+                "`each(...)` on a `needs` link, where they can wait",
+                name,
             )
         if waiting.producer not in evaluation.results:
             planner, events = self._parts(graph, typed, Demands(self.zestfiles, graph))
@@ -208,6 +210,22 @@ class Runner:
         summary = sched.run()
         self._show_sources(built.graph, summary)
         return RunFailed.exit_code if self.outcome.failed else 0
+
+    def forecast(self, built: Built) -> dict[RunId, Forecast]:
+        """Decide every run of a checked graph the way execution would, without running anything.
+
+        Args:
+            built: The checked graph, with the sources evaluated for it.
+
+        Returns:
+            What each run of the graph would do.
+
+        Raises:
+            UsageError: The key of a run can't be built.
+            NotEncodable: A value that counts towards a cache key can't be encoded.
+        """
+        planner, _ = self._parts(built.graph, built.typed, built.growth.demands)
+        return planner.forecast(built.evaluation.results)
 
     def _parts(self, graph: Graph, typed: Mapping[str, str], demands: Demands) -> tuple[Planner, RunEvents]:
         """Make the planner and the event sink for one run of the scheduler over `graph`.

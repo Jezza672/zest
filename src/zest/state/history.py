@@ -108,6 +108,47 @@ def read(layout: Layout, task_id: str, assignment: str) -> RunRecord | None:
     return RunRecord(**raw)
 
 
+def latest(layout: Layout, task_id: str) -> RunRecord | None:
+    """The most recent record of a task, whatever its parameter assignment.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+
+    Returns:
+        The record whose file was written last; None when the task has no records.
+    """
+    try:
+        with os.scandir(layout.sub("history", task_id)) as found:
+            newest = max(found, key=lambda e: e.stat().st_mtime_ns, default=None)
+    except FileNotFoundError, NotADirectoryError:
+        return None
+    return None if newest is None else read(layout, task_id, newest.name)
+
+
+def storing(layout: Layout, task_id: str, entry: str) -> RunRecord | None:
+    """Find the record of the run that stored a cache entry.
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+        entry: The entry's name, as `state.entries.entry_id` gives it.
+
+    Returns:
+        The record, which is the latest of its parameter assignment; None when no record names the entry,
+        because a later run of the same assignment replaced it.
+    """
+    try:
+        names = os.listdir(layout.sub("history", task_id))
+    except FileNotFoundError, NotADirectoryError:
+        return None
+    for name in names:
+        found = read(layout, task_id, name)
+        if found is not None and found.entry == entry:
+            return found
+    return None
+
+
 def listing_path(layout: Layout, digest: str) -> str:
     """Find the stored listing with a digest.
 

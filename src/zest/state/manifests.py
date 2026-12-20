@@ -90,6 +90,44 @@ def path_of(layout: Layout, location: str) -> str:
     return layout.sub("state", "outputs", name)
 
 
+def nearest(layout: Layout, path: str) -> tuple[str, Manifest] | None:
+    """Find the output location that holds a path, by walking up from the path until a manifest is found.
+
+    Args:
+        layout: The project's `.zest/`.
+        path: An absolute path: an output location, or a file or directory below one.
+
+    Returns:
+        The location's absolute path and its manifest; None when no directory from `path` up to the root of
+        the file system has a manifest.
+    """
+    current = os.path.normpath(path)
+    while True:
+        found = read(layout, current)
+        if found is not None:
+            return current, found
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def covers(location: str, manifest: Manifest, path: str) -> bool:
+    """Say whether a manifest lists a path, so that the run that wrote the location wrote that path.
+
+    Args:
+        location: The output location's absolute path.
+        manifest: The location's manifest.
+        path: The absolute path, which is the location or below it.
+
+    Returns:
+        True when the path is the location itself or one of the paths the manifest lists. A directory counts
+        when the manifest lists it.
+    """
+    rel = os.path.relpath(path, location)
+    return rel == "." or rel.replace(os.sep, "/") in manifest.files
+
+
 def scan(location: str) -> dict[str, FileStat]:
     """Read the stat of everything in an output location, by path relative to it.
 
