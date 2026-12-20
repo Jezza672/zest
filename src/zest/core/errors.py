@@ -1,4 +1,4 @@
-"""The exceptions that set zest's exit code, which `surfaces/cli` exits with (J49), and `Error`, which a callback
+"""The exceptions that set zest's exit code, which `surfaces/cli` exits with (J49), and `CallbackError`, which a callback
 returns when it can't give a value."""
 
 from typing import NamedTuple
@@ -28,7 +28,7 @@ class RunFailed(ZestError):
     exit_code = 1
 
 
-class Error(NamedTuple):
+class CallbackError(NamedTuple):
     """What a callback returns when it can't give a value."""
 
     message: str

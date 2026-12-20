@@ -555,14 +555,14 @@ class _Executor:
 
 
 class _Hooks:
-    def cached(self, run, results):
+    def cached(self, run_id, results):
         return None
 
-    def finished(self, run, envelope):
+    def finished(self, run_id, envelope):
         pass
 
-    def item(self, run, results):
-        return protocol.WorkItem("i", run, protocol.TaskRef("", ir.Locator("", "", ""), ()), "/nonexistent/log")
+    def item(self, run_id, results):
+        return protocol.WorkItem("i", run_id, protocol.TaskRef("", ir.Locator("", "", ""), ()), "/nonexistent/log")
 
     def fan_out(self, node, results):
         return {}
@@ -570,13 +570,13 @@ class _Hooks:
     def check_added(self, runs):
         return None
 
-    def check_source(self, run, envelope):
+    def check_source(self, run_id, envelope):
         return None
 
     def record(self, record):
         pass
 
-    def failed(self, run, error):
+    def failed(self, run_id, error):
         raise AssertionError(error)
 
 

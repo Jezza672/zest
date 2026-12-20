@@ -95,25 +95,25 @@ class Hooks:
         self.finished_runs: list[str] = []
         self.given: dict[str, dict] = {}  # run name -> the results `item` was given
 
-    def cached(self, run, results):
-        found = self.cache.get(self.table[self.graph.runs[run].task].name)
+    def cached(self, run_id, results):
+        found = self.cache.get(self.table[self.graph.runs[run_id].task].name)
         if isinstance(found, Exception):
             raise found
         if callable(found):
-            return lambda: _for_run(found(), run)
-        return None if found is None else found._replace(run=run)
+            return lambda: _for_run(found(), run_id)
+        return None if found is None else found._replace(run=run_id)
 
-    def finished(self, run, envelope):
-        name = self.table[self.graph.runs[run].task].name
+    def finished(self, run_id, envelope):
+        name = self.table[self.graph.runs[run_id].task].name
         self.finished_runs.append(name)
         if name in self.finish:
             raise self.finish[name]
 
-    def item(self, run, results):
-        self.given[self.table[self.graph.runs[run].task].name] = dict(results)
+    def item(self, run_id, results):
+        self.given[self.table[self.graph.runs[run_id].task].name] = dict(results)
         return WorkItem(
             "i",
-            run,
+            run_id,
             protocol.TaskRef("", ir.Locator("", "", ""), ()),
             "/nonexistent/log",
         )
@@ -131,14 +131,14 @@ class Hooks:
     def check_added(self, runs):
         return self.added_problem
 
-    def check_source(self, run, envelope):
-        return self.source_problems.get(self.table[self.graph.runs[run].task].name)
+    def check_source(self, run_id, envelope):
+        return self.source_problems.get(self.table[self.graph.runs[run_id].task].name)
 
     def record(self, record):
         pass
 
-    def failed(self, run, error):
-        self.failures.append((self.table[self.graph.runs[run].task].name, error.message))
+    def failed(self, run_id, error):
+        self.failures.append((self.table[self.graph.runs[run_id].task].name, error.message))
 
 
 class Result(NamedTuple):
@@ -524,9 +524,9 @@ def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
     decided = []
 
     class Counting(Hooks):
-        def cached(self, run, results):
-            decided.append(table[graph.runs[run].task].name)
-            return super().cached(run, results)
+        def cached(self, run_id, results):
+            decided.append(table[graph.runs[run_id].task].name)
+            return super().cached(run_id, results)
 
     hooks = Counting(graph, table, cache={"hit": restoring})
     summary = scheduler.Scheduler(graph, table, expander, executor, hooks, max_running=1).run()

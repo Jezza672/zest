@@ -15,7 +15,7 @@ from typing import NamedTuple, Protocol
 
 from zest.core import ir
 from zest.core.encoding import Encoded
-from zest.core.errors import Error, UsageError
+from zest.core.errors import CallbackError, UsageError
 from zest.core.ir import EachKind, Role, RunId, TaskId
 from zest.core.locations import location_hash
 
@@ -101,11 +101,11 @@ class Awaiting(Exception):
 class Callbacks(Protocol):
     """The way out of `expand`. Arguments are ids and encodings, so a compiled core could call it."""
 
-    def convert(self, task: TaskId, name: str, raw: str) -> Encoded | Error:
+    def convert(self, task: TaskId, name: str, raw: str) -> Encoded | CallbackError:
         """The value of the parameter `name` of `task` from its command-line text."""
         ...
 
-    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | Error:
+    def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | CallbackError:
         """The values of an `each` function given the parameters it asks for."""
         ...
 
@@ -317,7 +317,7 @@ class Expander:
         key = (tid, name, text)
         if key not in self._converted:
             got = self.ask.convert(tid, name, text)
-            if isinstance(got, Error):
+            if isinstance(got, CallbackError):
                 raise UsageError(got.message)
             self._converted[key] = got
         return self._converted[key]
@@ -328,7 +328,7 @@ class Expander:
         assignment = tuple((a, vals[a]) for a in each.args if a in vals)
         assert each.callback is not None, "an `each` over a function names it"
         got = self.ask.each(each.callback, assignment)
-        if isinstance(got, Error):
+        if isinstance(got, CallbackError):
             raise UsageError(got.message)
         return list(got)
 

@@ -1139,7 +1139,7 @@ class _Hooks:
         self._prepared[rid] = (tuple(found), args)
         return self._prepared[rid]
 
-    def item(self, run, results):
+    def item(self, run_id, results):
         import pickle
 
         from zest.core import ir, keys
@@ -1148,16 +1148,15 @@ class _Hooks:
 
         inv = self.inv
         assert inv.layout is not None and inv.id is not None and inv.callbacks is not None
-        rid = run
-        run = self.graph.runs[rid]
+        run = self.graph.runs[run_id]
         spec = self.specs[run.task]
         loaded = inv.loaded(spec.locator.zestfile)
         layout.store_snapshot(inv.layout, loaded.digest, loaded.source)
         snapshot = protocol.Snapshot(loaded.module_name, loaded.path, loaded.digest)
         python = inv.callbacks.values.python
-        values, args = self._values(rid)
+        values, args = self._values(run_id)
         inputs = {}
-        for edge in self.graph.edges[rid]:
+        for edge in self.graph.edges[run_id]:
             if edge.param is None:
                 continue
             if edge.swept:
@@ -1168,9 +1167,9 @@ class _Hooks:
                 inputs[edge.param] = ("many", edge.swept, pairs)
             else:
                 inputs[edge.param] = ("one", results[edge.producers[0]].value)
-        outs, creates, keyed = self._outputs(rid)
+        outs, creates, keyed = self._outputs(run_id)
         scratch = tuple(s.name for s in spec.params if s.role == ir.Role.SCRATCH)
-        prep = self._prep.pop(rid, None)
+        prep = self._prep.pop(run_id, None)
         self._warn_fstrings(spec)
         extra: dict = {}
         if prep is not None:
@@ -1178,7 +1177,7 @@ class _Hooks:
                 history.store_listing(inv.layout, digest, data)
             extra = {
                 "cached": True,
-                "replace": inv.rerun_for(spec) or rid in self._stale,
+                "replace": inv.rerun_for(spec) or run_id in self._stale,
                 "key": prep.key.hex(),
                 "components": tuple(sorted(prep.components.items())),
                 "listings": tuple(prep.listings),
@@ -1192,9 +1191,9 @@ class _Hooks:
             extra["values_text"] = tuple((n, e.text) for n, e in run.assignment if n in run.keyed)
         return protocol.WorkItem(
             invocation=inv.id,
-            run=rid,
+            run=run_id,
             task=protocol.TaskRef(spec.full_path, spec.locator, (snapshot,)),
-            log=os.path.join(inv.layout.run_dir(inv.id), f"{rid}.log"),
+            log=os.path.join(inv.layout.run_dir(inv.id), f"{run_id}.log"),
             values=values,
             args=args,
             outs=outs,
@@ -1262,7 +1261,7 @@ class _Hooks:
                 'The values aren\'t quoted; use a t-string instead, as in sh(t"tool {value}")'
             )
 
-    def cached(self, run, results):
+    def cached(self, run_id, results):
         """Decide the run just before it would start (wiki Architecture §5). Returns the envelope of a run that is
         up to date, a function that restores the run's outputs and then returns its envelope (None when the entry
         can't be used), or None when the run has to run. `finished` prints the "restored" line."""
@@ -1273,20 +1272,19 @@ class _Hooks:
         if self.planner is None:
             return None
         assert inv.layout is not None
-        rid = run
-        run = self.graph.runs[rid]
+        run = self.graph.runs[run_id]
         spec = self.specs[run.task]
         flags = spec.flags
         rerun = inv.rerun_for(spec)
-        prep = self.planner.prepare(rid, results) if self._cacheable(spec) else None
+        prep = self.planner.prepare(run_id, results) if self._cacheable(spec) else None
         header = None
         states: tuple[str, ...] = ()
-        outs, creates, keyed = self._outputs(rid)
+        outs, creates, keyed = self._outputs(run_id)
         locations = [p for _, p in outs] + [p for _, p in creates]
         read = {location: manifests.read(inv.layout, location) for location in locations}
         self._warn_clashes(spec, keyed, read)
         if prep is not None:
-            self._prep[rid] = prep
+            self._prep[run_id] = prep
             if not rerun:
                 header, states = self.planner.entry_facts(spec, prep.key, locations, keyed, read=read)
         facts = decide.Facts(
@@ -1313,11 +1311,11 @@ class _Hooks:
             return None
         if decision.outcome == decide.Outcome.UP_TO_DATE:
             if not restore.local_intact(entry, inv.index):
-                self._stale.add(rid)
+                self._stale.add(run_id)
                 return None
             entries.touch(inv.layout, spec.id, key)
-            self._prep.pop(rid, None)
-            return self._cached_envelope(rid, entry, name)
+            self._prep.pop(run_id, None)
+            return self._cached_envelope(run_id, entry, name)
 
         def restoring():
             """Put the entry's outputs in place. None when the entry can't be used: it was evicted meanwhile or
@@ -1327,11 +1325,11 @@ class _Hooks:
             if stored is None:
                 return None
             if not restore.local_intact(stored, inv.index):
-                self._stale.add(rid)
+                self._stale.add(run_id)
                 return None
             try:
                 restore.restore(
-                    inv.layout, stored, rid, name, dict(keyed), inv.index, force=bool(inv.args.flag("force"))
+                    inv.layout, stored, run_id, name, dict(keyed), inv.index, force=bool(inv.args.flag("force"))
                 )
             except entries.EntryGone:
                 return None
@@ -1344,8 +1342,8 @@ class _Hooks:
                     "free the file it names, or run the task again with `--rerun`"
                 ) from e
             entries.touch(inv.layout, spec.id, key)
-            self._prep.pop(rid, None)
-            return self._cached_envelope(rid, stored, name)
+            self._prep.pop(run_id, None)
+            return self._cached_envelope(run_id, stored, name)
 
         return restoring
 
@@ -1365,7 +1363,7 @@ class _Hooks:
             duration=entry.header.duration,
         )
 
-    def known_result(self, run, results):
+    def known_result(self, run_id, results):
         """The result of a cached run that needs nothing but the sources in `results`, when an entry for its key
         exists, so that a fan-out over it can be expanded before anything runs. None when it isn't known."""
         from zest.exec import protocol
@@ -1373,23 +1371,23 @@ class _Hooks:
 
         inv = self.inv
         planner = self.planner
-        spec = self.specs[self.graph.runs[run].task]
+        spec = self.specs[self.graph.runs[run_id].task]
         if planner is None or inv.layout is None or not self._cacheable(spec) or inv.rerun_for(spec):
             return None
-        for edge in self.graph.edges.get(run, ()):
+        for edge in self.graph.edges.get(run_id, ()):
             if edge.node is not None or any(
                 p not in results or results[p].status != protocol.Status.OK for p in edge.producers
             ):
                 return None
-        prep = planner.prepare(run, results)
-        _, _, keyed = self._outputs(run)
+        prep = planner.prepare(run_id, results)
+        _, _, keyed = self._outputs(run_id)
         key = prep.key.hex()
         header = facts.lookup(inv.layout, spec.id, spec.full_path, key, keyed)
         entry = entries.read(inv.layout, spec.id, key, with_data=False) if header is not None else None
         if header is None or entry is None:
             return None
         return protocol.ResultEnvelope(
-            run=run,
+            run=run_id,
             status=protocol.Status.OK,
             value=entry.value,
             result_digest=header.result,
@@ -1402,7 +1400,7 @@ class _Hooks:
     def assume(self, results: dict) -> None:
         """Remember the results a fan-out was expanded from, so that a run that ends with another result is
         noticed."""
-        self._assumed.update({run: env.result_digest for run, env in results.items()})
+        self._assumed.update({run_id: env.result_digest for run_id, env in results.items()})
 
     @staticmethod
     def _cacheable(spec: TaskSpec) -> bool:
@@ -1417,7 +1415,7 @@ class _Hooks:
             and not spec.outputs.modifies
         )
 
-    def finished(self, run, envelope) -> None:
+    def finished(self, run_id, envelope) -> None:
         """A run finished, by running or by being restored: take what it learned about files, count what it
         stored, and drop the memo of content that its writes may have changed."""
         from zest.exec import protocol
@@ -1426,16 +1424,16 @@ class _Hooks:
         if inv.index is not None and envelope.outputs:
             inv.index.merge(envelope.outputs)
         if envelope.restored and envelope.status == protocol.Status.OK and envelope.entry:
-            made = self.graph.runs[run]
+            made = self.graph.runs[run_id]
             inv.used.append((envelope.entry, envelope.duration))
             inv.console.restored(_run_label(self.specs[made.task].name, made.own), envelope.started, envelope.duration)
         if envelope.stored and envelope.entry:
             inv.stored.append((envelope.entry, envelope.size))
         if self.planner is not None:
-            self.planner.forget(run)
-        assumed = self._assumed.pop(run, None)
+            self.planner.forget(run_id)
+        assumed = self._assumed.pop(run_id, None)
         if assumed is not None and envelope.status == protocol.Status.OK and envelope.result_digest != assumed:
-            name = self.specs[self.graph.runs[run].task].name
+            name = self.specs[self.graph.runs[run_id].task].name
             raise UsageError(
                 f"the result of `{name}` is not the one its fan-out was planned from, because its inputs changed "
                 "while zest was working\nrun zest again"
@@ -1461,12 +1459,12 @@ class _Hooks:
             return format_errors(errors)
         return None
 
-    def check_source(self, run, envelope) -> str | None:
+    def check_source(self, run_id, envelope) -> str | None:
         """The error for a source that finished and lists a path another run writes without being ordered
         against it, or None."""
         from zest.core.check import format_errors
 
-        errors = self.inv._source_errors(run, envelope)
+        errors = self.inv._source_errors(run_id, envelope)
         return format_errors(errors) if errors else None
 
     def fan_out(self, node, results):
@@ -1498,7 +1496,7 @@ class _Hooks:
                 self._local_warned.add(text)
         self.inv.console.record(record)
 
-    def failed(self, run, error) -> None:
+    def failed(self, run_id, error) -> None:
         """Report a failed run: the chain from the first requested task that needs it and the rerun command,
         then the other requested tasks that couldn't run."""
         inv = self.inv
@@ -1506,13 +1504,13 @@ class _Hooks:
             self.check_failures.append(error.message)
             return
         inv.mark_failed()
-        chains = self._chains(run)
+        chains = self._chains(run_id)
         first, *rest = chains
-        failed_run = self.graph.runs[run]
+        failed_run = self.graph.runs[run_id]
         spec = self.specs[failed_run.task]
         given = tuple(f"{name}={enc.text}" for name, enc in failed_run.own)
         label = spec.name + (f" ({' '.join(given)})" if given else "")
-        inv.console.failure(self._text(first, label), error, self._again(run))
+        inv.console.failure(self._text(first, label), error, self._again(run_id))
         for chain in rest[:_NOT_RUN_SHOWN]:
             inv.console.not_run(self._text(chain, label))
         if len(rest) > _NOT_RUN_SHOWN:

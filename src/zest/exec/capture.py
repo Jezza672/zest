@@ -10,6 +10,7 @@ import os
 import selectors
 import sys
 import threading
+from typing import Self
 
 from zest.state import logs
 
@@ -31,13 +32,23 @@ def warn(text: str) -> None:
 
 
 class Capture:
-    def __init__(self, log_path: str):
+    """Records the stdout and stderr of a task into the log file at `log_path` while the `with` block runs.
+
+    File descriptors 1 and 2 are redirected, so output from child processes and C code is recorded too. At most one
+    `Capture` is active at a time; `warn` adds its warnings to the active one.
+    """
+
+    def __init__(self, log_path: str) -> None:
+        """
+        Args:
+            log_path: The file the log records are written to.
+        """
         self.log_path = log_path
         self.writer = logs.LogWriter(log_path)
         self.warnings: list[str] = []
         self._saved: tuple[int, int] | None = None
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         global _current
         _current = self
         sys.stdout.flush()
@@ -61,7 +72,7 @@ class Capture:
                 reconfigure(line_buffering=True)
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         global _current
         try:
             sys.stdout.flush()
@@ -79,7 +90,6 @@ class Capture:
             os.close(fd)
         self.writer.close()
         _current = None
-        return False
 
     def _pump(self) -> None:
         sel = selectors.DefaultSelector()
