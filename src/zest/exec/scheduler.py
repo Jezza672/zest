@@ -321,7 +321,8 @@ class Scheduler:
                     if deciding:
                         continue
                     if self._held and self._may_start():
-                        self._fail_held()
+                        if not self._rescan:  # a run placed since the last scan may have made room
+                            self._fail_held()
                         continue
                     break
                 pause = 0 if deciding else 0.05
