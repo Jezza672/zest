@@ -75,3 +75,19 @@ def read(path: str) -> UsageRecord | None:
         tuple(Used(e, s) for e, s in raw["used"]),
         tuple((e, int(n)) for e, n in raw["stored"]),
     )
+
+
+def typical_duration(layout: Layout, task_id: str) -> float:
+    """Read how long a task usually takes, from its per-task totals.
+
+    The scheduler orders the runs that are ready by this (wiki Architecture §7, *Scheduler*).
+
+    Args:
+        layout: The project's `.zest/`.
+        task_id: The task's id.
+
+    Returns:
+        The typical duration in seconds; 0 when the task has no totals.
+    """
+    raw = records.read_json(layout.sub("state", "tasks", task_id), FORMAT)
+    return 0.0 if raw is None else float(raw["typical_duration"])

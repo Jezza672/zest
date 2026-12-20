@@ -38,8 +38,10 @@ from zest.frontend.declarations import (
     modifies,
     needs,
     parameter,
+    pools,
     source,
     test,
+    uses,
 )
 
 __all__ = [
@@ -58,9 +60,11 @@ __all__ = [
     "modifies",
     "needs",
     "parameter",
+    "pools",
     "sh",
     "source",
     "test",
+    "uses",
 ]
 
 

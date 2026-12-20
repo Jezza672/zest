@@ -1,9 +1,11 @@
 """The scheduler: an event loop on the invoker's main thread (wiki Architecture §7).
 
 Its events are a run becoming ready, a run finishing, and a deferred fan-out expanding. A run is ready when
-the runs it depends on have finished. Just before a run starts, the planner decides it. A run that fails
-marks everything that depends on it as not run; without `keep_going` nothing new starts after a failure, and
-runs already started finish.
+the runs it depends on have finished. Ready runs start longest-chain first: the order is by the typical
+duration of the work still behind a run, then by their order in the graph. Just before a run starts, the planner
+decides it. A run that has to run starts on the first executor that has room for what it uses (see
+`zest.exec.resources`), and waits when there is none. A run that fails marks everything that depends on it as not
+run; without `keep_going` nothing new starts after a failure, and runs already started finish.
 
 The scheduler knows nothing of Zestfiles, the cache or the terminal. It is given three interfaces: `Planner`
 (what to do with each run), `GraphGrowth` (fan-outs that expand while it runs) and `Events` (log records,
@@ -21,10 +23,12 @@ from zest.core.errors import UsageError
 from zest.core.expand import Expander
 from zest.core.graph import Deferred, Graph
 from zest.core.ir import Kind, RunId, TaskSpec
+from zest.core.resources import Demand
 from zest.exec import protocol
-from zest.exec.executors.base import End, Executor
+from zest.exec.executors.base import End, Executor, Handle
 from zest.exec.follow import Follower
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
+from zest.exec.resources import Budget, Charge
 from zest.state.logs import LogRecord
 
 
@@ -98,6 +102,28 @@ class Planner(Protocol):
         """
         ...
 
+    def demand(self, run_id: RunId, /) -> Demand:
+        """Find what a run uses, which decides where and when it can start.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The amount of each resource the run uses, and the limits of the pools it draws from.
+        """
+        ...
+
+    def typical_duration(self, run_id: RunId, /) -> float:
+        """Find how long a run of the same task usually takes, which orders the runs that are ready.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The seconds; 0 when nothing is known about the task.
+        """
+        ...
+
     def item(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], start: Start, /) -> WorkItem:
         """Build the work item for a run that has to run, when a slot is free for it.
 
@@ -158,10 +184,21 @@ class GraphGrowth(Protocol):
 class Events(Protocol):
     """Where the scheduler reports what happens to runs."""
 
-    def record(self, record: LogRecord) -> None:
+    def started(self, run_id: RunId) -> None:
+        """Take in a run that begins to execute on an executor.
+
+        A run that is up to date or is restored doesn't begin to execute.
+
+        Args:
+            run_id: The run.
+        """
+        ...
+
+    def record(self, run_id: RunId, record: LogRecord) -> None:
         """Show a log record of a run.
 
         Args:
+            run_id: The run that wrote the record.
             record: The record, which is shown as it arrives.
         """
         ...
@@ -189,8 +226,20 @@ class Events(Protocol):
         ...
 
 
+class _Started(NamedTuple):
+    """A run that is executing."""
+
+    run_id: RunId
+    follower: Follower
+    """Reads what the run writes to its log."""
+    item: WorkItem
+    charge: Charge
+    """What the run takes of its executor and pools."""
+    executor: Executor
+
+
 class Scheduler:
-    """Runs a graph on an executor, one run at a time unless `max_running` says more.
+    """Runs a graph on executors, as many runs at once as their resources allow.
 
     `only` limits the scheduler to some runs of the graph, which must not wait for any other run or for a
     fan-out. `done` holds the envelopes of runs that already finished, such as sources evaluated before the
@@ -203,12 +252,11 @@ class Scheduler:
         graph: Graph,
         specs: Mapping[str, TaskSpec],
         expander: Expander,
-        executor: Executor,
+        executors: Sequence[Executor],
         planner: Planner,
         growth: GraphGrowth,
         events: Events,
         keep_going: bool = False,
-        max_running: int = 1,
         only: Collection[RunId] | None = None,
         done: Mapping[RunId, ResultEnvelope] | None = None,
     ) -> None:
@@ -218,26 +266,25 @@ class Scheduler:
             graph: The graph of runs to execute. Fan-outs add runs to it.
             specs: The spec of each task, by task key.
             expander: Turns requests into runs and expands each run's parameters.
-            executor: Runs the work items.
+            executors: Run the work items. A run goes to the first executor that has room for it.
             planner: Decides each run.
             growth: Expands fan-outs and checks the runs they add.
             events: Receives what happens to runs.
             keep_going: Run what doesn't depend on a failed run, instead of stopping at the first failure.
-            max_running: The most runs executing at once.
             only: The runs to execute. All of them when None.
             done: The envelopes of runs that already finished.
         """
         self.graph = graph
         self.specs = specs
         self.expander = expander
-        self.executor = executor
+        self.executors = executors
         self.planner = planner
         self.growth = growth
         self.events = events
         self.keep_going = keep_going
-        self.max_running = max_running
         self._only = only
         self._done = dict(done or {})
+        self._budget = Budget([executor.capacity for executor in executors])
         self._status: dict[RunId, RunStatus] = {}
         self._results: dict[RunId, ResultEnvelope] = {}
         self._cause: dict[RunId, RunId] = {}
@@ -245,10 +292,12 @@ class Scheduler:
         self._waiters: dict[str, list[str]] = {}  # run or node -> the runs and nodes waiting for it
         self._nodes: dict[str, Deferred] = {}
         self._rank: dict[RunId, int] = {}
-        self._ready: list[tuple[int, RunId]] = []
+        self._behind: dict[RunId, float] = {}  # run -> seconds of typical work from the run to the end of its chain
+        self._ready: list[tuple[float, int, RunId]] = []  # (minus the work behind it, rank, run)
         self._queued: set[RunId] = set()
-        self._held: list[tuple[int, RunId]] = []  # decided to run, and waiting for a slot
-        self._running: dict[object, tuple[RunId, Follower, WorkItem]] = {}
+        self._held: list[tuple[float, int, RunId]] = []  # decided to run, and waiting for room
+        self._large: set[RunId] = set()  # held runs that use more CPUs than any executor has
+        self._running: dict[Handle, _Started] = {}
         self._restoring: dict[Future, RunId] = {}
         self._missed: dict[RunId, Start] = {}  # runs whose restoration found nothing to restore, with its answer
         self._pool = ThreadPoolExecutor(
@@ -272,23 +321,37 @@ class Scheduler:
                     break
                 pause = 0 if deciding else 0.05
                 if self._running:
-                    ends = self.executor.poll(pause)
-                    for _, follower, _ in list(self._running.values()):
-                        for record in follower.poll():
-                            self.events.record(record)
-                    for end in ends:
+                    for end in self._poll(pause):
                         self._finish(end)
                 else:
                     wait(self._restoring, timeout=pause, return_when=FIRST_COMPLETED)
                 for future in [f for f in self._restoring if f.done()]:
                     self._restored(future, self._restoring.pop(future))
         finally:
-            for run_id, _, _ in self._running.values():
-                self._status[run_id] = RunStatus.FAILED
+            for started in self._running.values():
+                self._status[started.run_id] = RunStatus.FAILED
             for run_id in self._restoring.values():
                 self._status[run_id] = RunStatus.FAILED
             self._pool.shutdown(wait=True, cancel_futures=True)
         return Summary(self._status, self._results, self._cause)
+
+    def _poll(self, pause: float) -> list[End]:
+        """Follow the logs of the running runs and find the ones that ended.
+
+        Args:
+            pause: The longest time to wait for an end, in seconds, shared between the executors that have runs.
+
+        Returns:
+            The ends, whose runs' last records haven't been shown yet.
+        """
+        busy = {id(started.executor): started.executor for started in self._running.values()}.values()
+        ends: list[End] = []
+        for executor in busy:
+            ends.extend(executor.poll(pause / len(busy)))
+        for started in list(self._running.values()):
+            for record in started.follower.poll():
+                self.events.record(started.run_id, record)
+        return ends
 
     # graph -----------------------------------------------------------------------------------------------
 
@@ -301,27 +364,54 @@ class Scheduler:
         return self.keep_going or not self._failed
 
     def _start_ready(self) -> bool:
-        """Decide ready runs, and start the ones there is room for.
+        """Start the held runs that now have room, then decide ready runs and start the ones there is room for.
 
-        A run that is up to date or is restored takes no slot, so runs are decided while the slots are full
+        A run that is up to date or is restored takes no room, so runs are decided while nothing more can start
         too: one per call, so that the running ones are still followed.
 
         Returns:
             True when more runs are waiting to be decided.
         """
         while self._may_start():
-            full = len(self._running) >= self.max_running
-            if self._held and not full and (not self._ready or self._held[0] < self._ready[0]):
-                run_id = heapq.heappop(self._held)[1]  # decided again, just before it starts
-            elif self._ready:
-                run_id = heapq.heappop(self._ready)[1]
-            else:
-                break
-            if self._status[run_id] == RunStatus.PENDING:
-                self._start(run_id)
-            if full:
+            self._start_held()
+            if not self._ready:
+                return False
+            run_id = heapq.heappop(self._ready)[2]
+            if self._status[run_id] == RunStatus.PENDING and not self._start(run_id):
                 return bool(self._ready)
         return False
+
+    def _start_held(self) -> None:
+        """Start the held runs that have room now, the ones that are first in the order first."""
+        held, self._held = sorted(self._held), []
+        for entry in held:
+            run_id = entry[2]
+            if self._may_start() and self._budget.place(self.planner.demand(run_id), bool(self._large)) is not None:
+                self._large.discard(run_id)
+                if self._status[run_id] == RunStatus.PENDING:
+                    self._start(run_id)  # decided again, just before it starts
+            else:
+                self._held.append(entry)
+
+    def _priority(self, run_id: RunId) -> tuple[float, int, RunId]:
+        """Order a run among the ones waiting: the most work behind it first, then the order of the graph.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The entry for the run's heap.
+        """
+        return (-self._behind.get(run_id, 0.0), self._rank[run_id], run_id)
+
+    def _measure_chains(self) -> None:
+        """Work out, for each run of the graph, the typical duration of the work from it to the end of its chain."""
+        consumers = self.graph.consumers()
+        behind: dict[RunId, float] = {}
+        for run_id in reversed(self.graph.order):
+            after = max((behind[c] for c in consumers.get(run_id, ()) if c in behind), default=0.0)
+            behind[run_id] = self.planner.typical_duration(run_id) + after
+        self._behind = behind
 
     def _add(self, runs: list[RunId]) -> None:
         """Take new runs into account: what each waits for, and which are ready.
@@ -347,6 +437,7 @@ class Scheduler:
                 )
                 self._failed = self._failed or self._status[run_id] == RunStatus.FAILED
         runs = [r for r in runs if self._status[r] == RunStatus.PENDING]
+        self._measure_chains()
         doomed: list[tuple[RunId, RunId]] = []
         nodes: list[str] = []
         for run_id in runs:
@@ -416,7 +507,7 @@ class Scheduler:
             self._expand(self._nodes.pop(who))
         elif self._status.get(who) == RunStatus.PENDING and who not in self._queued:
             self._queued.add(who)
-            heapq.heappush(self._ready, (self._rank[who], who))
+            heapq.heappush(self._ready, self._priority(who))
 
     def _expand(self, node: Deferred) -> None:
         """Expand a deferred fan-out whose producers have finished.
@@ -482,13 +573,16 @@ class Scheduler:
 
     # runs ------------------------------------------------------------------------------------------------
 
-    def _start(self, run_id: RunId) -> None:
+    def _start(self, run_id: RunId) -> bool:
         """Decide a run and start it, complete it or send it to be restored.
 
-        The run is held for a free slot when it has to run and none is free.
+        The run is held for room when it has to run and no executor has room for it.
 
         Args:
             run_id: The ready run.
+
+        Returns:
+            False when the run was held; True otherwise.
         """
         action: Start | UpToDate | Restore
         if run_id in self._missed:
@@ -498,21 +592,28 @@ class Scheduler:
                 action = self.planner.plan(run_id, self._results)
             except (UsageError, OSError) as e:
                 self._complete(run_id, _failed_envelope(run_id, "CacheFailed", e))
-                return
+                return True
         if isinstance(action, UpToDate):
             self._complete(run_id, action.envelope)
-            return
+            return True
         if isinstance(action, Restore):
             self._status[run_id] = RunStatus.RUNNING
             self._restoring[self._pool.submit(action.job)] = run_id
-            return
-        if len(self._running) >= self.max_running:
-            heapq.heappush(self._held, (self._rank[run_id], run_id))
-            return
+            return True
+        demand = self.planner.demand(run_id)
+        index = self._budget.place(demand, bool(self._large))
+        if index is None:
+            if self._budget.too_large(demand):
+                self._large.add(run_id)
+            self._held.append(self._priority(run_id))
+            return False
         item = self.planner.item(run_id, self._results, action)
-        handle = self.executor.start(item, {})
+        executor = self.executors[index]
+        handle = executor.start(item, demand.amounts)
         self._status[run_id] = RunStatus.RUNNING
-        self._running[handle] = (run_id, Follower(item.log), item)
+        self._running[handle] = _Started(run_id, Follower(item.log), item, self._budget.take(index, demand), executor)
+        self.events.started(run_id)
+        return True
 
     def _restored(self, future: Future, run_id: RunId) -> None:
         """Take in a restoration that ended.
@@ -533,7 +634,7 @@ class Scheduler:
             return
         self._missed[run_id] = envelope
         self._status[run_id] = RunStatus.PENDING
-        heapq.heappush(self._ready, (self._rank[run_id], run_id))
+        heapq.heappush(self._ready, self._priority(run_id))
 
     def _finish(self, end: End) -> None:
         """Take in a run that a worker ended.
@@ -543,9 +644,10 @@ class Scheduler:
         Args:
             end: How the run ended.
         """
-        run_id, follower, item = self._running.pop(end.handle)
+        run_id, follower, item, charge, _ = self._running.pop(end.handle)
+        self._budget.give_back(charge)
         for record in follower.poll():
-            self.events.record(record)
+            self.events.record(run_id, record)
         envelope = end.envelope
         if envelope is None:
             envelope = ResultEnvelope(

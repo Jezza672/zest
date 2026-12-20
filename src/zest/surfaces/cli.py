@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 _LATER = (
     "why",
     "what",
-    "jobs",
     "on",
     "preset",
     "cache",
@@ -76,11 +75,32 @@ def _run(argv: list[str]) -> int:
     """
     # Imported here so that `__complete` doesn't pay for them (J43).
     from zest.surfaces import args as argmod
-    from zest.surfaces import reports
     from zest.surfaces.console import Console
 
     args = argmod.parse(argv)
     console = Console()
+    with contextlib.closing(console):
+        return _command(args, console)
+
+
+def _command(args: Args, console: Console) -> int:
+    """Run a parsed command line other than `__complete`.
+
+    Args:
+        args: The parsed command line.
+        console: Where output goes. The caller closes it.
+
+    Returns:
+        The exit code.
+
+    Raises:
+        UsageError: The command line or a Zestfile is wrong. `main` reports it and returns its exit code. The
+            same holds for the other errors of Zest that have an exit code.
+    """
+    # Imported here so that `__complete` doesn't pay for them (J43).
+    from zest.surfaces import args as argmod
+    from zest.surfaces import reports
+
     if args.flag("version"):
         console.text(f"zest {__version__}\n")
         return 0
@@ -145,9 +165,10 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
             """Start the worker that evaluates sources, on the first call."""
             # A sweep over a source needs a worker, which the fast path keeps out. This is called only then (J45).
             from zest.session.running import Runner
-            from zest.session.workspace import Workspace
+            from zest.session.workspace import Workspace, local_capacity
 
-            workspace = cleanup.enter_context(Workspace(zestfiles.project.root))
+            root = zestfiles.project.root
+            workspace = cleanup.enter_context(Workspace(root, local_capacity(args, root)))
             return Runner(zestfiles, args, console, workspace, outcome)
 
         def build(evaluate: graphing.Evaluate) -> graphing.Built:

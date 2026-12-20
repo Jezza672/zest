@@ -95,7 +95,7 @@ def module_level_imports(path: Path) -> set[str]:
 
 
 # The session modules that the fast-path commands (the task list, `--help`, `--where`, completion) load.
-FAST_PATH_SESSION = ["ports", "loading", "graphing", "fastpath"]
+FAST_PATH_SESSION = ["ports", "loading", "demands", "graphing", "fastpath"]
 # Layers and modules that the fast path keeps off (J45).
 HEAVY_PREFIXES = ("zest.exec.", "zest.state.")
 # Session modules that run tasks or read the cache, and so import the executor or the state layer.

@@ -111,6 +111,19 @@ class Each(NamedTuple):
         return () if self.target is None else (self.target,)
 
 
+class Use(NamedTuple):
+    """The amount of one resource a task uses, from `@uses`."""
+
+    name: str
+    """The resource's name. Only `cpus` means something to Zest; the others are counted."""
+    amount: int = 0
+    """The amount, for a fixed one."""
+    callback: str | None = None
+    """Names the function that works out the amount from the run's parameters; None for a fixed amount."""
+    args: tuple[str, ...] = ()
+    """The parameters the callback takes."""
+
+
 class Choose(NamedTuple):
     """A dependency picked by the value of the parameter `param`."""
 
@@ -202,7 +215,7 @@ class TaskSpec(NamedTuple):
     params: tuple[ParamSlot, ...] = ()
     links: tuple[Link, ...] = ()
     outputs: Outputs = Outputs()
-    uses: tuple[str, ...] = ()
+    uses: tuple[Use, ...] = ()
     runs_on: tuple[str, ...] = ()
     version: str | None = None
     marks: tuple[str, ...] = ()

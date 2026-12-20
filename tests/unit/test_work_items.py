@@ -241,10 +241,10 @@ MODES = """
         return lambda: name
 
     def build(mode: Mode, tool=None, width: int = 1):
-        print("BUILD", mode.name, tool())
+        return f"BUILD {mode.name} {tool()}"
 
     def sim(b=needs(build, mode=Mode.release, tool="y")):
-        print("SIM")
+        print("SIM", b)
 """
 
 
@@ -252,7 +252,7 @@ def test_a_value_fixed_by_a_link_reaches_a_worker_that_converts_again(project):
     (project / "Zestfile.py").write_text(textwrap.dedent(MODES))
     done = zest(project, "sim")
     assert done.returncode == 0, done.stderr
-    assert "BUILD release y" in done.stdout and "SIM" in done.stdout
+    assert "SIM BUILD release y" in done.stdout
 
 
 def test_a_failed_dependency_suggests_rerunning_just_that_task_with_its_values(project):

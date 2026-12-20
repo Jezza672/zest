@@ -302,6 +302,7 @@ def _spec(
             local=tuple(str(p) for p in task.local),
             fingerprint=None if task.fingerprint is None else task.fingerprint.__name__,
         ),
+        uses=_uses(task, key, loaded.directory, cb),
         version=None if task.version is None else str(task.version),
         key=key,
         named=named and not name.startswith("_"),
@@ -309,6 +310,30 @@ def _spec(
     if task.kind == ir.Kind.SOURCE:
         _check_source(spec, task)
     return spec
+
+
+def _uses(task: decl.TaskDecl, key: ir.TaskId, directory: str, cb: Callbacks) -> tuple[ir.Use, ...]:
+    """Lower what a task declares with `@uses`.
+
+    Args:
+        task: The task.
+        key: The task's key, which names its callbacks.
+        directory: The directory of the Zestfile, which the functions of amounts run in.
+        cb: Receives the functions that work out amounts.
+
+    Returns:
+        One entry for each resource, in the order the decorators gave them.
+    """
+    lowered = []
+    for name, amount in task.uses:
+        if not isinstance(amount, int):
+            cid = f"{key}#uses.{name}"
+            cb.functions[cid] = (amount, directory)
+            args = tuple(i.name for i in types.classify(amount) if i.role != ir.Role.ARGS)
+            lowered.append(ir.Use(name, callback=cid, args=args))
+        else:
+            lowered.append(ir.Use(name, amount))
+    return tuple(lowered)
 
 
 def _flags(task: decl.TaskDecl, params: tuple[ir.ParamSlot, ...]) -> ir.Flag:

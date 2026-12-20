@@ -10,6 +10,7 @@ answer after loading and need neither (the task list, `--help`, `--where`, compl
 """
 
 from zest.core.errors import RunFailed
+from zest.core.resources import Offer
 from zest.exec.executors.local import LocalExecutor
 from zest.session import graphing, loading, planning
 from zest.session.graphing import Built, Evaluate, Outcome
@@ -17,7 +18,7 @@ from zest.session.loading import Project, Zestfiles
 from zest.session.planning import PlanRow
 from zest.session.ports import CommandLine, Terminal
 from zest.session.running import Runner
-from zest.session.workspace import Workspace
+from zest.session.workspace import Workspace, local_capacity
 
 
 class Invocation:
@@ -54,12 +55,23 @@ class Invocation:
             UsageError: A value or name no task takes, or a check that fails before anything runs.
             CheckError: The graph has a structural error or conflicting writes and reads.
         """
-        with Workspace(self.project.root) as workspace:
+        with self._workspace() as workspace:
             self.start(workspace)
             zestfiles = self.load()
             runner = Runner(zestfiles, self.args, self.console, workspace, self.outcome)
             built = self._build_unless_failed(zestfiles, runner)
             return RunFailed.exit_code if built is None else runner.execute(built)
+
+    def _workspace(self) -> Workspace:
+        """Describe the project's `.zest/` and the local executor.
+
+        Returns:
+            The workspace, which the caller enters. The settings for the local executor are read now.
+
+        Raises:
+            UsageError: A setting has the wrong form.
+        """
+        return Workspace(self.project.root, local_capacity(self.args, self.project.root))
 
     def plan(self) -> list[PlanRow] | None:
         """Work out what a run would do, for `--plan` (wiki Architecture §1, *Lifecycle of an invocation*).
@@ -71,7 +83,7 @@ class Invocation:
         Returns:
             One row for each task, or None when a source failed and there is no plan to show.
         """
-        with Workspace(self.project.root) as workspace:
+        with self._workspace() as workspace:
             zestfiles = self.load()
             runner = Runner(zestfiles, self.args, self.console, workspace, self.outcome)
             built = self._build_unless_failed(zestfiles, runner)
@@ -116,9 +128,13 @@ class Invocation:
         Raises:
             RunFailed: A source that a sweep needs fails.
             UsageError: A value or name that no task takes.
-            CheckError: A structural error in the graph, or a failed output or read check.
+            CheckError: A structural error in the graph, a failed output or read check, or a run that uses more of
+                a resource than a pool or every executor can give.
         """
-        return graphing.expand_graph(zestfiles, self.args, self.console, self.outcome, Evaluate.ALL, lambda: runner)
+        offers = [Offer(LocalExecutor.name, runner.workspace.capacity)]
+        return graphing.expand_graph(
+            zestfiles, self.args, self.console, self.outcome, Evaluate.ALL, lambda: runner, offers
+        )
 
     def _build_unless_failed(self, zestfiles: Zestfiles, runner: Runner) -> Built | None:
         """Build the graph, and report whether the invocation can go on.

@@ -5,15 +5,20 @@ importing a Zestfile stays cheap. The loader and the planner read the records la
 """
 
 import os
+import sys
 import types
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from zest.core import ir
+from zest.core.errors import UsageError
 from zest.frontend import globbing, ownership
 
 _NO_FLAGS = ir.Flag(0)
+
+POOLS = "__zest_pools__"
+"""The attribute of a Zestfile's module that holds the pools it declares."""
 
 
 class TaskFailed(Exception):
@@ -50,6 +55,8 @@ class TaskDecl:
         fingerprint: The function `@cached(fingerprint=...)` names, or None.
         creates: The path templates of `@creates`.
         modifies: The patterns of `@modifies`.
+        uses: The (resource, amount) pairs of `@uses`, where an amount is a number or a function of the task's
+            parameters.
         name: The function's name.
         flags: The flags the decorators set.
         fixed: The parameter values that `bind` gave to an alias.
@@ -87,6 +94,7 @@ class TaskDecl:
         self.fingerprint: types.FunctionType | None = None
         self.creates: tuple[str, ...] = ()
         self.modifies: tuple[str, ...] = ()
+        self.uses: tuple[tuple[str, int | types.FunctionType], ...] = ()
         self.name = fn.__name__
         self.flags = flags
         self.fixed: dict = fixed or {}
@@ -147,6 +155,7 @@ class TaskDecl:
         alias.fingerprint = self.fingerprint
         alias.creates = self.creates
         alias.modifies = self.modifies
+        alias.uses = self.uses
         alias.links = list(self.links)
         alias.static = self.static
         return alias
@@ -789,6 +798,106 @@ def modifies(*patterns: str) -> Callable[[object], TaskDecl]:
         return task
 
     return apply
+
+
+def uses(**amounts: int | types.FunctionType) -> Callable[[object], TaskDecl]:
+    """Declare what a task uses while it runs, so that Zest only runs as many tasks at once as there is room for.
+
+    Each task uses one CPU unless it says otherwise. `cpus` is counted against the CPUs the local machine
+    gives (the `cpus` setting) and against the executor that runs the task. Every other name means nothing to
+    Zest and is only counted: against a pool declared with `pools(...)`, and against what an executor or the
+    `local-resources` setting lists. A task that uses more CPUs than an executor has runs alone on it. A
+    task that uses more of any other resource than every executor in use can give is an error before anything
+    runs.
+
+    An amount can be a function of the task's parameters, which Zest calls once the parameters are known.
+    Several uses of the decorator add resources; the last amount given for a name wins.
+
+    Args:
+        **amounts: The amount of each resource, as a whole number of at least 0 or a function. A function takes
+            parameters of the task by name and returns a whole number.
+
+    Returns:
+        A decorator that adds the amounts to a task function.
+
+    Raises:
+        TypeError: An amount isn't a whole number or a function, or the decorator is applied to something that
+            isn't a task function.
+        ValueError: An amount is negative.
+
+    Examples:
+        ```python
+        @uses(cpus=8, mem_gb=32, licence_a=1)
+        def place_and_route(...):
+            ...
+
+        @uses(cpus=lambda jobs: jobs)
+        def synth(top: str, jobs: Unkeyed[int] = 8, *, out: Out):
+            ...
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#parallel-jobs.
+    """
+    for name, amount in amounts.items():
+        if isinstance(amount, types.FunctionType):
+            continue
+        if isinstance(amount, bool) or not isinstance(amount, int):
+            raise TypeError(f"@uses takes `{name}` as a whole number or a function, not {type(amount).__name__}")
+        if amount < 0:
+            raise ValueError(f"@uses takes `{name}` as a number of at least 0, not {amount}")
+
+    def apply(fn: object) -> TaskDecl:
+        """Add the amounts to a task.
+
+        Args:
+            fn: The task function or task.
+
+        Returns:
+            The task.
+
+        Raises:
+            TypeError: `fn` isn't a task function.
+        """
+        task = _task_of(fn, "uses")
+        task.uses = (*(u for u in task.uses if u[0] not in amounts), *amounts.items())
+        return task
+
+    return apply
+
+
+def pools(**limits: int) -> None:
+    """Declare limited resources that every executor shares, such as a tool licence.
+
+    The limit applies to the tasks of the Zestfile that declares the pool, and the amount in use is counted
+    across the whole invocation: a task that uses the pool (`@uses(licence_a=1)`) only starts if that keeps
+    the amount in use at or below the limit. A task of an included Zestfile that uses a pool its own
+    Zestfile doesn't declare takes the limit from the Zestfile that includes it. Call it at the top level of a
+    Zestfile.
+
+    Args:
+        **limits: The limit of each pool, as a whole number of at least 0.
+
+    Raises:
+        TypeError: A limit isn't a whole number.
+        ValueError: A limit is negative.
+        UsageError: It is called outside the top level of a Zestfile.
+
+    Examples:
+        ```python
+        pools(licence_a=4)
+        ```
+
+    See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#parallel-jobs.
+    """
+    for name, limit in limits.items():
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError(f"pools() takes `{name}` as a whole number, not {type(limit).__name__}")
+        if limit < 0:
+            raise ValueError(f"pools() takes `{name}` as a number of at least 0, not {limit}")
+    owner = ownership.current_owner()
+    if owner is None:
+        raise UsageError("`pools(...)` has to be called at the top level of a Zestfile, which owns the pools")
+    vars(sys.modules[owner]).setdefault(POOLS, {}).update(limits)
 
 
 def always(fn: object) -> TaskDecl:

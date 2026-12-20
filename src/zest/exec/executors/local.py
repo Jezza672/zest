@@ -6,7 +6,9 @@ import pickle
 import selectors
 import subprocess
 import sys
+from collections.abc import Mapping
 
+from zest.core.resources import Capacity
 from zest.exec import procs, protocol
 from zest.exec.executors.base import End, Handle
 from zest.exec.protocol import WorkItem
@@ -39,15 +41,22 @@ class LocalExecutor:
 
     name = "local"
 
-    def __init__(self, layout: Layout, invocation: str, root: str, python: str | None = None) -> None:
+    def __init__(
+        self, layout: Layout, invocation: str, root: str, capacity: Capacity, python: str | None = None
+    ) -> None:
         """Prepare the executor without starting a worker.
+
+        Workers start when an item has none idle to run on. The scheduler gives the executor no more items at a
+        time than `capacity` has room for, which bounds the workers by the `cpus` setting.
 
         Args:
             layout: The `.zest/` layout, which gives the directory for worker error output.
             invocation: The id of the invocation, used to name that directory.
             root: The project root, which workers run in.
+            capacity: What the machine can give: its CPUs and the `local-resources` setting.
             python: The interpreter that runs workers. The one running Zest when omitted.
         """
+        self.capacity = capacity
         self.layout = layout
         self.invocation = invocation
         self.root = root
@@ -112,7 +121,7 @@ class LocalExecutor:
             # that with another errno. The caller finds out from the worker's exit.
             return False
 
-    def start(self, item: WorkItem, amounts: dict | None = None) -> Handle:
+    def start(self, item: WorkItem, amounts: Mapping[str, int]) -> Handle:
         """Send an item to an idle worker, starting a worker when none is idle.
 
         Args:

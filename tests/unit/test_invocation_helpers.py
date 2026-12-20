@@ -5,12 +5,15 @@ import os
 import pytest
 
 from zest.core.ir import Locator
+from zest.core.resources import CPUS, Capacity
 from zest.exec import protocol
 from zest.exec.runtime import Runtime
 from zest.session.events import RunEvents
 from zest.state import layout
 from zest.surfaces import args as argmod
 from zest.surfaces import reports
+
+ONE_CPU = Capacity({CPUS: 1})
 
 
 def rerun(argv, typed, given=(), passthrough=False):
@@ -108,7 +111,7 @@ def test_closing_the_workspace_stops_processes_left_behind_after_the_executor_cl
     monkeypatch.setattr(session_workspace, "LocalExecutor", fake_executor(events, stops))
     monkeypatch.setattr(procs, "subreap", lambda: False)
     monkeypatch.setattr(procs, "stop_orphans", lambda *a: events.append("orphans"))
-    with session_workspace.Workspace(str(tmp_path)) as workspace:
+    with session_workspace.Workspace(str(tmp_path), ONE_CPU) as workspace:
         workspace.executor  # noqa: B018 -- starts the executor
     assert events == ["close", "orphans"]
     assert stops == [False]
@@ -122,7 +125,7 @@ def test_an_interrupted_workspace_tells_the_executor_to_stop_busy_workers(monkey
     monkeypatch.setattr(session_workspace, "LocalExecutor", fake_executor(events, stops))
     monkeypatch.setattr(procs, "subreap", lambda: False)
     monkeypatch.setattr(procs, "stop_orphans", lambda *a: events.append("orphans"))
-    with pytest.raises(KeyboardInterrupt), session_workspace.Workspace(str(tmp_path)) as workspace:
+    with pytest.raises(KeyboardInterrupt), session_workspace.Workspace(str(tmp_path), ONE_CPU) as workspace:
         workspace.executor  # noqa: B018 -- starts the executor
         raise KeyboardInterrupt
     assert stops == [True]

@@ -543,7 +543,7 @@ KEEP_GOING_FAN_OUTS = """
 
     @creates("gen/shared.h")
     def clash(prop: str):
-        print("clash ran")
+        Path("gen/clash-ran").write_text("x")
 
     def top(r=needs(clash, prop=each(props))):
         print("top ran")
@@ -551,7 +551,6 @@ KEEP_GOING_FAN_OUTS = """
     @creates("gen/shared.h")
     def lone(prop: str):
         Path("gen/shared.h").write_text("h")
-        print("lone ran")
 
     def later(r=needs(lone, prop=each(props2))):
         print("later ran")
@@ -562,15 +561,15 @@ def test_points_a_check_rejects_leave_no_writes_behind_for_later_fan_outs(projec
     write_zestfile(project, KEEP_GOING_FAN_OUTS)
     r = zest(project, "--keep-going", "top", "later")
     assert "gen/shared.h" in r.stderr
-    assert "clash ran" not in r.stdout and "top ran" not in r.stdout
-    assert "lone ran" in r.stdout and "later ran" in r.stdout
+    assert not (project / "gen" / "clash-ran").exists() and "top ran" not in r.stdout
+    assert (project / "gen" / "shared.h").read_text() == "h" and "later ran" in r.stdout
 
 
 # the access set of an invocation -------------------------------------------------------------------------
 
 
 def _zestfiles(specs):
-    files = {"/z": SimpleNamespace(directory="/proj")}
+    files = {"/z": SimpleNamespace(directory="/proj", pools={})}
     return Zestfiles(Project("/proj", "/z", "/proj"), None, files, {"/z": {s.name: s for s in specs}}, {})  # ty: ignore[invalid-argument-type]
 
 
@@ -711,11 +710,11 @@ def test_two_runs_of_a_task_give_one_unmatched_local_warning():
     from zest.state import logs
 
     shown = []
-    console = SimpleNamespace(record=shown.append)
+    console = SimpleNamespace(record=lambda run_id, record: shown.append(record))
     events = RunEvents(None, None, None, console, None, None, None, {})  # ty: ignore[invalid-argument-type]
     warning = logs.LogRecord(logs.LogKind.WARNING, 0.0, _unmatched_local_warning("sim", ["wave/**"]).encode())
     other = logs.LogRecord(logs.LogKind.WARNING, 0.0, _unmatched_local_warning("sim2", ["wave/**"]).encode())
     plain = logs.LogRecord(logs.LogKind.WARNING, 0.0, b"something else")
     for record in (warning, warning, other, plain, plain):
-        events.record(record)
+        events.record("run", record)
     assert shown == [warning, other, plain, plain]

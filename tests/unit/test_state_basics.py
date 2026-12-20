@@ -1,11 +1,12 @@
 """Publishing helpers, the filesystem probe, `.zest/` creation and log framing."""
 
+import json
 import os
 from pathlib import Path
 
 import pytest
 
-from zest.state import atomic, fsprobe, layout, logs
+from zest.state import atomic, fsprobe, layout, logs, usage
 from zest.state.errors import StateError
 
 
@@ -121,3 +122,13 @@ def test_empty_writes_leave_no_record(tmp_path):
     writer.write(logs.LogKind.STDOUT, b"")
     writer.close()
     assert logs.read_all(str(tmp_path / "log")) == []
+
+
+def test_the_typical_duration_comes_from_the_tasks_totals_and_is_zero_without_them(tmp_path):
+    found = layout.Layout(str(tmp_path))
+    assert usage.typical_duration(found, "task") == 0.0
+    path = found.sub("state", "tasks", "task")
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w") as f:
+        json.dump({"format": usage.FORMAT, "typical_duration": 12.5}, f)
+    assert usage.typical_duration(found, "task") == 12.5

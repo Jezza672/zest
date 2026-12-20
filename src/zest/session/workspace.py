@@ -14,10 +14,31 @@ from functools import cached_property
 from types import TracebackType
 from typing import Self
 
+from zest.core.resources import CPUS, Capacity
 from zest.exec import procs
 from zest.exec.executors.local import LocalExecutor
+from zest.frontend.settings import Settings
+from zest.session.ports import CommandLine
 from zest.state import layout, live, usage
 from zest.state.fileindex import FileIndex
+
+
+def local_capacity(args: CommandLine, root: str) -> Capacity:
+    """Work out what the local machine can give: its CPUs and the `local-resources` setting.
+
+    Args:
+        args: The parsed command line, whose `-j` sets the CPUs.
+        root: The project root, where the settings files are.
+
+    Returns:
+        The capacity of the local executor.
+
+    Raises:
+        UsageError: A setting has the wrong form.
+    """
+    jobs = args.value("jobs")
+    settings = Settings(root, {} if jobs is None else {"cpus": jobs}, os.environ)
+    return Capacity({**settings.local_resources(), CPUS: settings.cpus()})
 
 
 class Workspace:
@@ -27,13 +48,15 @@ class Workspace:
     made), closes the executor, removes the invocation's run directory and drops its live record.
     """
 
-    def __init__(self, root: str) -> None:
+    def __init__(self, root: str, capacity: Capacity) -> None:
         """Describe the `.zest/` of a project without creating anything.
 
         Args:
             root: The project root.
+            capacity: What the local executor can give, which it is made with.
         """
         self.root = root
+        self.capacity = capacity
         self.layout = layout.Layout(root)
         self.index = FileIndex(self.layout)
         self.id = layout.new_invocation_id()
@@ -83,7 +106,7 @@ class Workspace:
         os.makedirs(run_dir, exist_ok=True)
         self._stack.callback(shutil.rmtree, run_dir, ignore_errors=True)
         procs.subreap()
-        executor = LocalExecutor(self.layout, self.id, self.root)
+        executor = LocalExecutor(self.layout, self.id, self.root, self.capacity)
         self._stack.callback(procs.stop_orphans)
 
         def close_executor(exc_type: type[BaseException] | None, *_: object) -> None:
