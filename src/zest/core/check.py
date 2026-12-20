@@ -2,27 +2,42 @@
 that read what another run writes without being ordered after it."""
 
 import os
-from collections import namedtuple
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from enum import IntEnum
+from typing import Any, NamedTuple
 
 from zest.core.errors import CheckError
 from zest.core.expand import Graph
-from zest.core.ir import VALUE, WRITE_CREATES, WRITE_MODIFIES, WRITE_OUT, RunId, TaskId, TaskSpec, Write
+from zest.core.ir import Role, RunId, TaskId, TaskSpec, Write, WriteKind
 from zest.core.pathtrie import PathTrie
 
-# RunPaths.kind: what reads
-READER_TASK = 0
-READER_SOURCE = 1  # a source that is a function
-READER_STATIC = 2  # `source("a.toml", "dir/*.yaml")`
-
-RunPaths = namedtuple("RunPaths", "run label name task writes reads kind values", defaults=((), (), READER_TASK, ()))
 ERRORS_SHOWN = 5  # check errors listed together
 
-RunPaths.__doc__ = """What a run writes and reads, as plain data. `label` names the run in messages (its name and
-values), `name` is the task's name, `task` is its key, `writes` are `ir.Write`s and `reads` absolute paths.
-`values` holds the keyed values behind the run's parameters as (name, bytes) pairs, which tell a hash clash from
-two runs that differ only in `Unkeyed` values."""
+
+class Reader(IntEnum):
+    """What reads the paths of a `RunPaths`."""
+
+    TASK = 0
+    SOURCE = 1  # a source that is a function
+    STATIC = 2  # `source("a.toml", "dir/*.yaml")`
+
+
+class RunPaths(NamedTuple):
+    """What a run writes and reads, as plain data."""
+
+    run: RunId
+    label: str
+    """Names the run in messages: its name and values."""
+    name: str
+    """The task's name."""
+    task: TaskId
+    """The task's key."""
+    writes: tuple[Write, ...] = ()
+    reads: tuple[str, ...] = ()
+    """Absolute paths."""
+    kind: Reader = Reader.TASK
+    values: tuple[tuple[str, bytes], ...] = ()
+    """The keyed values behind the run's parameters; they tell a hash clash from two runs that differ only in `Unkeyed` values."""
 
 
 def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
@@ -38,7 +53,8 @@ def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]:
             targets = [t for _, t in link.choose.branches] if link.choose else [link.target]
             names = [name for name, _ in link.fixed] + [e.param for e in link.each]
             for target in targets:
-                taken = {s.name for s in specs[target].params if s.role == VALUE}
+                assert target is not None, "a link has a target or a choice"
+                taken = {s.name for s in specs[target].params if s.role == Role.VALUE}
                 for name in names:
                     if name not in taken:
                         errors.append(
@@ -152,7 +168,7 @@ def format_errors(errors: Sequence[CheckError]) -> str:
 
 
 def _verb(write: Write) -> str:
-    return {WRITE_CREATES: "creates", WRITE_MODIFIES: "modifies"}.get(write.kind, "writes")
+    return {WriteKind.CREATES: "creates", WriteKind.MODIFIES: "modifies"}.get(write.kind, "writes")
 
 
 _ONE_WRITER = (
@@ -191,7 +207,7 @@ def _directory(path: str) -> str:
 
 def _shown(write: Write) -> str:
     """A written path as a message names it: an output directory ends in `/`."""
-    return _directory(write.path) if write.kind == WRITE_OUT else write.path
+    return _directory(write.path) if write.kind == WriteKind.OUT else write.path
 
 
 def _relative(path: str, base: str) -> str:
@@ -213,7 +229,7 @@ def _read_conflict(reader: RunPaths, path: str, writer: RunPaths, write: Write) 
     verb = _verb(write)
     label = f"`{reader.label}`"
     made = f"`{writer.label}` {verb}"
-    reads = "returns" if reader.kind == READER_SOURCE else "reads"
+    reads = "returns" if reader.kind == Reader.SOURCE else "reads"
     if _contains(path, write.path) and path != write.path:
         return CheckError(
             f"{label} {reads} the directory `{path}`, which contains `{_shown(write)}`, which {made}, and neither "
@@ -244,7 +260,7 @@ def static_source_conflict(
     label = f"`{source.label}`"
     shown = _relative(path, base)
     verb = _verb(write)
-    if write.kind == WRITE_OUT:
+    if write.kind == WriteKind.OUT:
         leave = _directory(shown)
         return CheckError(
             f"{label} could list files in `{_directory(path)}`, which `{writer.label}` writes: its pattern "
@@ -252,7 +268,7 @@ def static_source_conflict(
             f"narrow the pattern so it doesn't reach `{leave}`, or leave the directory out with "
             f'`exclude=["{leave}**"]`'
         )
-    if write.kind == WRITE_MODIFIES:
+    if write.kind == WriteKind.MODIFIES:
         return CheckError(
             f"{label} could list files in `{_directory(path)}`, which `{writer.label}` {verb}: its pattern "
             f"`{pattern}` goes inside it, and a static source isn't ordered after any task\n"

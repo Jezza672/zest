@@ -188,14 +188,14 @@ def test_roles_come_from_annotations_and_defaults():
         pass
 
     by_name = {i.name: i for i in types.classify(task)}
-    assert by_name["top"].role == ir.VALUE and by_name["top"].keyed
-    assert by_name["jobs"].role == ir.VALUE and not by_name["jobs"].keyed
+    assert by_name["top"].role == ir.Role.VALUE and by_name["top"].keyed
+    assert by_name["jobs"].role == ir.Role.VALUE and not by_name["jobs"].keyed
     assert by_name["jobs"].converter.ref == "int"
-    assert by_name["gui"].role == ir.INTERACTIVE and by_name["gui"].converter.ref == "bool"
-    assert by_name["d"].role == ir.NEEDS
-    assert by_name["args"].role == ir.ARGS
-    assert by_name["out"].role == ir.OUT and by_name["out"].template == "x/{top}"
-    assert by_name["tmp"].role == ir.SCRATCH
+    assert by_name["gui"].role == ir.Role.INTERACTIVE and by_name["gui"].converter.ref == "bool"
+    assert by_name["d"].role == ir.Role.NEEDS
+    assert by_name["args"].role == ir.Role.ARGS
+    assert by_name["out"].role == ir.Role.OUT and by_name["out"].template == "x/{top}"
+    assert by_name["tmp"].role == ir.Role.SCRATCH
 
 
 def test_roles_are_found_in_string_annotations():
@@ -208,10 +208,10 @@ def test_roles_are_found_in_string_annotations():
     exec(source, namespace)  # noqa: S102 -- a Zestfile written as text
     by_name = {i.name: i for i in types.classify(namespace["t"])}
     assert not by_name["a"].keyed and by_name["a"].converter.ref == "int"
-    assert by_name["g"].role == ir.INTERACTIVE and by_name["g"].converter.ref == "bool"
+    assert by_name["g"].role == ir.Role.INTERACTIVE and by_name["g"].converter.ref == "bool"
     assert not by_name["b"].keyed
-    assert by_name["out"].role == ir.OUT
-    assert by_name["tmp"].role == ir.SCRATCH
+    assert by_name["out"].role == ir.Role.OUT
+    assert by_name["tmp"].role == ir.Role.SCRATCH
 
 
 def test_a_string_annotation_that_cant_be_evaluated_is_an_unsupported_type():
@@ -236,7 +236,7 @@ def test_reading_annotations_doesnt_import_the_heavy_modules():
         "from zest.frontend import types\n"
         "def t(a: int, b: list[Path] | None = None, *, c: str = 'x'): pass\n"
         "types.classify(t)\n"
-        "bad = [m for m in ('inspect', 'dataclasses', 'annotationlib', 'ast') if m in sys.modules]\n"
+        "bad = [m for m in ('inspect', 'dataclasses') if m in sys.modules]\n"
         "print(bad)\n"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)

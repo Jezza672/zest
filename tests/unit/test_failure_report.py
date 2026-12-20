@@ -11,17 +11,17 @@ from zest.surfaces import args as argmod
 
 def spec(name, params=(), links=()):
     return TaskSpec(
-        id=ir.task_id(name), full_path=name, locator=ir.Locator("/z/Zestfile.py", "m", name), kind=ir.TASK, flags=0,
+        id=ir.task_id(name), full_path=name, locator=ir.Locator("/z/Zestfile.py", "m", name), kind=ir.Kind.TASK, flags=ir.Flag(0),
         name=name, params=tuple(params), links=tuple(links),
     )  # fmt: skip
 
 
 def needs(name):
-    return ParamSlot(name, ir.NEEDS, "", None, True, False)
+    return ParamSlot(name, ir.Role.NEEDS, "", None, True, False)
 
 
 def value(name, default=None):
-    return ParamSlot(name, ir.VALUE, "", None if default is None else encode(default))
+    return ParamSlot(name, ir.Role.VALUE, "", None if default is None else encode(default))
 
 
 class Ask:

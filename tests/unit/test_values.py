@@ -80,9 +80,9 @@ def test_values_come_from_the_command_line_then_the_default(project):
     loaded = load(project, ZESTFILE)
     [run] = resolve(loaded, "synth", [("width", "16")])
     got = by_name(run)
-    assert got["width"].typed == 16 and got["width"].origin == values.COMMAND_LINE
+    assert got["width"].typed == 16 and got["width"].origin == values.Origin.COMMAND_LINE
     assert got["width"].raw == "16"
-    assert got["jobs"].typed == 8 and got["jobs"].origin == values.DEFAULT
+    assert got["jobs"].typed == 8 and got["jobs"].origin == values.Origin.DEFAULT
 
 
 def test_a_parameter_definition_converts_and_its_function_gives_the_value(project):
@@ -145,7 +145,7 @@ def test_a_bound_parameter_cant_be_set_and_has_the_bound_value(project):
     with pytest.raises(UsageError, match="fixed by `bind`"):
         resolve(loaded, "small", [("width", "16")])
     [run] = resolve(loaded, "small")
-    assert by_name(run)["width"].typed == 8 and by_name(run)["width"].origin == values.BOUND
+    assert by_name(run)["width"].typed == 8 and by_name(run)["width"].origin == values.Origin.BOUND
 
 
 def test_a_value_given_to_a_task_that_has_a_bound_parameter_still_reaches_the_others(
@@ -280,7 +280,7 @@ def test_a_parameter_function_is_called_once_per_distinct_argument(project):
 def test_a_type_with_no_parameter_definition_is_an_error_only_when_given(project):
     loaded = load(project, "class B: pass\ndef t(b: B = None): pass\n")
     [run] = resolve(loaded, "t")
-    assert by_name(run)["b"].origin == values.DEFAULT
+    assert by_name(run)["b"].origin == values.Origin.DEFAULT
     with pytest.raises(UsageError, match="@parameter"):
         resolve(loaded, "t", [("b", "x")])
 
@@ -331,14 +331,24 @@ def test_the_same_definition_in_two_zestfiles_doesnt_warn(project):
 def test_lowering_records_roles_defaults_and_flags(project):
     loaded = load(project, ZESTFILE)
     slots = {p.name: p for p in lower.lower(loaded).public["synth"].params}
-    assert slots["width"].role == ir.VALUE and slots["width"].default.text == "32" and slots["width"].settable
+    assert (
+        slots["width"].role == ir.Role.VALUE
+        and slots["width"].default is not None
+        and slots["width"].default.text == "32"
+        and slots["width"].settable
+    )
     assert slots["jobs"].keyed is False
-    assert slots["d"].role == ir.NEEDS and not slots["d"].settable
-    assert slots["out"].role == ir.OUT and not slots["out"].settable
+    assert slots["d"].role == ir.Role.NEEDS and not slots["d"].settable
+    assert slots["out"].role == ir.Role.OUT and not slots["out"].settable
     assert slots["top"].shared and slots["top"].type_ref.endswith("::top")
-    assert lower.lower(loaded).public["sim"].params[-1].role == ir.ARGS
+    assert lower.lower(loaded).public["sim"].params[-1].role == ir.Role.ARGS
     small = {p.name: p for p in lower.lower(loaded).public["small"].params}
-    assert small["width"].fixed and not small["width"].settable and small["width"].default.text == "8"
+    assert (
+        small["width"].fixed
+        and not small["width"].settable
+        and small["width"].default is not None
+        and small["width"].default.text == "8"
+    )
 
 
 def test_an_alias_is_a_task_of_its_own_whose_runs_are_runs_of_the_original(project):
@@ -351,7 +361,7 @@ def test_an_alias_is_a_task_of_its_own_whose_runs_are_runs_of_the_original(proje
 
 def location(loaded, name, given=()):
     [run] = resolve(loaded, name, given, allow_missing=True)
-    template = next((s.template for s in run.slots if s.role == ir.OUT), None)
+    template = next((s.template for s in run.slots if s.role == ir.Role.OUT), None)
     return locations.run_location(
         loaded.directory,
         run.request.spec.full_path.rpartition(":")[2],

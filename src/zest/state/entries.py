@@ -18,6 +18,7 @@ import struct
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from enum import StrEnum
 from typing import NamedTuple
 
 from zest.platform import adapter
@@ -31,9 +32,23 @@ PREFIX = struct.Struct(">4sHI")  # magic, format version, length of the header
 LARGE = 1 << 20  # an output file at least this big is kept apart from the entry file
 BLOCK = 4096  # what an entry is charged per started block
 
-FILE = "file"
-LINK = "link"
-DIR = "dir"
+
+class FileKind(StrEnum):
+    """What an output path is, as recorded in manifests and entries."""
+
+    FILE = "file"
+    LINK = "link"
+    DIR = "dir"
+
+
+class Storage(StrEnum):
+    """Where an entry keeps a file's content: not at all (`@cached(local=...)`), in a separate large file, or
+    inline in the entry's data section. The codes are written into the entry."""
+
+    LOCAL = "x"
+    LARGE = "l"
+    INLINE = "i"
+
 
 Values = tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...]
 """For each output location, the (name, tag, text) triples behind its hash."""
@@ -61,15 +76,18 @@ class OutFile(NamedTuple):
     bits and size, the digests recorded for it and, for a file, where to read it from now."""
 
     rel: str
-    kind: str
+    kind: FileKind
     mode: int
     size: int = 0
     digest: bytes | None = None
     fingerprint: bytes | None = None
     source: str = ""
-    target: str = ""  # what a link holds
-    seen: tuple | None = None  # the `StatKey` the file had when it was hashed
-    local: bool = False  # kept in the output location only: its digest is stored, not its content
+    target: str = ""
+    """What a link holds."""
+    seen: tuple | None = None
+    """The `StatKey` the file had when it was hashed."""
+    local: bool = False
+    """Kept in the output location only: its digest is stored, not its content."""
 
 
 class OutLocation(NamedTuple):
@@ -115,15 +133,18 @@ class Entry(NamedTuple):
 
 class StoredFile(NamedTuple):
     rel: str
-    kind: str
+    kind: FileKind
     mode: int
     size: int
     digest: bytes | None
     fingerprint: bytes | None
     target: str
-    inline: tuple[int, int] | None  # offset and length in the entry's data
-    large: int | None  # number of the file in `large/`
-    local: bool = False  # kept in the output location only; `digest` says what it has to hold
+    inline: tuple[int, int] | None
+    """Offset and length in the entry's data."""
+    large: int | None
+    """Number of the file in `large/`."""
+    local: bool = False
+    """Kept in the output location only; `digest` says what it has to hold."""
 
 
 class SourceChanged(OSError):
@@ -180,17 +201,17 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
         files = []
         for f in location.files:
             where: list | None = None
-            if f.kind == FILE and f.local:
+            if f.kind == FileKind.FILE and f.local:
                 _check_seen(f, os.stat(f.source))
-                where = ["x"]
-            elif f.kind == FILE and f.size >= LARGE:
-                where = ["l", len(larges)]
+                where = [Storage.LOCAL]
+            elif f.kind == FileKind.FILE and f.size >= LARGE:
+                where = [Storage.LARGE, len(larges)]
                 larges.append(f.source)
-            elif f.kind == FILE:
+            elif f.kind == FileKind.FILE:
                 with open(f.source, "rb") as src:
                     _check_seen(f, os.fstat(src.fileno()))
                     data = src.read()
-                where = ["i", len(inline), len(data)]
+                where = [Storage.INLINE, len(inline), len(data)]
                 inline += data
             files.append([f.rel, f.kind, f.mode, f.size, _hex(f.digest), _hex(f.fingerprint), f.target, where])
         out_index.append({"path": location.path, "files": files})
@@ -243,7 +264,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
             for n, source in enumerate(larges):
                 adapter.clone_file(source, os.path.join(scratch, "large", str(n)))
             for f in (f for location in new.outputs for f in location.files):
-                if f.kind == FILE and f.size >= LARGE:
+                if f.kind == FileKind.FILE and f.size >= LARGE:
                     _check_seen(f, os.stat(f.source))
             published = _publish(layout, scratch, final, True, replace)
         else:
@@ -360,10 +381,12 @@ def read(layout: Layout, task_id: str, key: str, with_data: bool = True) -> Entr
     for loc in meta["outputs"]:
         files = []
         for rel, kind, mode, size, digest, fp, target, where in loc["files"]:
-            inline = (where[1], where[2]) if where and where[0] == "i" else None
-            large = where[1] if where and where[0] == "l" else None
-            local = bool(where) and where[0] == "x"
-            files.append(StoredFile(rel, kind, mode, size, _unhex(digest), _unhex(fp), target, inline, large, local))
+            inline = (where[1], where[2]) if where and where[0] == Storage.INLINE else None
+            large = where[1] if where and where[0] == Storage.LARGE else None
+            local = bool(where) and where[0] == Storage.LOCAL
+            files.append(
+                StoredFile(rel, FileKind(kind), mode, size, _unhex(digest), _unhex(fp), target, inline, large, local)
+            )
         outputs.append((loc["path"], tuple(files)))
     components = {n: bytes.fromhex(v) for n, v in meta["components"].items()}
     return Entry(header, value, tuple(meta["paths"]), components, tuple(outputs), path, data)

@@ -5,7 +5,7 @@ served from this module by `__getattr__`, so a key pickles like any other value 
 a later invocation.
 """
 
-import collections
+from typing import Any, NamedTuple
 
 _PREFIX = "Key"
 
@@ -28,7 +28,9 @@ def key_class(fields: tuple[str, ...]) -> type:
 
 def __getattr__(name: str):
     if name.startswith(_PREFIX + "_s"):
-        cls = collections.namedtuple(name, _fields(name), module=__name__)
+        # The field names are known only at run time, which the checker can't follow.
+        cls = NamedTuple(name, [(field, Any) for field in _fields(name)])  # ty: ignore[invalid-named-tuple]
+        cls.__module__ = __name__
         globals()[name] = cls
         return cls
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

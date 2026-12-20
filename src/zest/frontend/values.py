@@ -9,10 +9,10 @@ the same choice lists that `--help` and completion use.
 """
 
 import os
-from collections import namedtuple
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from enum import StrEnum
 from pathlib import PurePath
-from typing import Any
+from typing import Any, NamedTuple
 
 from zest.core import ir
 from zest.core.encoding import Encoded, NotEncodable, encode, encode_param, unencodable
@@ -28,12 +28,15 @@ from zest.frontend.declarations import (
 from zest.frontend.loader import LoadedZestfile
 from zest.frontend.types import MISSING, Converter, ConvertError
 
-# Where a value came from
-COMMAND_LINE = "command line"
-DEFAULT = "default"
-BOUND = "bind"
-LINKED = "link"
-REQUIRED = "required"
+
+class Origin(StrEnum):
+    """Where a parameter's value came from."""
+
+    COMMAND_LINE = "command line"
+    DEFAULT = "default"
+    BOUND = "bind"
+    LINKED = "link"
+    REQUIRED = "required"
 
 
 class Definition:
@@ -51,7 +54,7 @@ class Definition:
 
     def __init__(self, decl: ParameterDecl, owner: str, directory: str):
         found = types.read_parameters(decl.fn)
-        if len(found) != 1 or found[0].kind == "varargs":
+        if len(found) != 1 or found[0].kind == types.ParameterKind.VARARGS:
             raise UsageError(
                 f"the `@parameter` function `{decl.name}` must take exactly one argument, "
                 f"which Zest reads from the command line"
@@ -122,10 +125,20 @@ def encode_value(value: Any, directory: str) -> Encoded:
         return unencodable(type(value).__name__)
 
 
-class Slot(namedtuple("Slot", "name role converter shared default keyed template fixed settable")):
+class Slot(NamedTuple):
     """One parameter of a task, ready to resolve: its role, converter, definition and default."""
 
-    __slots__ = ()
+    name: str
+    role: ir.Role
+    converter: Converter
+    shared: Definition | None
+    """The `@parameter` that defines it."""
+    default: Any
+    keyed: bool
+    template: str | None
+    fixed: Origin | None
+    """Origin.BOUND when `bind` gave the value, Origin.LINKED when the `needs` link that reaches the task did."""
+    settable: bool
 
 
 def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
@@ -143,12 +156,12 @@ def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
             return
         declared = {p.name: p for p in types.read_parameters(each.arg)}
         for info in types.classify(each.arg):
-            if info.role != ir.ARGS:
+            if info.role != ir.Role.ARGS:
                 bare = declared[info.name].hint is MISSING and info.default is MISSING
                 add(
                     Slot(
                         info.name,
-                        ir.VALUE,
+                        ir.Role.VALUE,
                         types.AutoType() if bare else info.converter,
                         None,
                         info.default,
@@ -173,7 +186,7 @@ def _implicit(decl: TaskDecl, taken: set[str]) -> list[Slot]:
             add(
                 Slot(
                     target.param,
-                    ir.VALUE,
+                    ir.Role.VALUE,
                     types.LiteralType(tuple(target.branches)),
                     None,
                     default,
@@ -213,14 +226,14 @@ def slots(loaded: LoadedZestfile, decl: TaskDecl, link_fixed: Mapping[str, Any] 
             raise UsageError(f"the value fixed for `{key}` of `{decl.name}`: {e}") from e
     found = []
     for info in infos:
-        uses_definitions = decl.owner is not None and info.role in (ir.VALUE, ir.INTERACTIVE)
+        uses_definitions = decl.owner is not None and info.role in (ir.Role.VALUE, ir.Role.INTERACTIVE)
         shared = definition(loaded, info.name) if uses_definitions else None
-        fixed = "link" if info.name in (link_fixed or {}) else "bind" if info.name in decl.fixed else None
+        fixed = Origin.LINKED if info.name in (link_fixed or {}) else Origin.BOUND if info.name in decl.fixed else None
         default = fixed_values[info.name] if fixed else info.default
         if shared is not None and not fixed:
             default = shared.default
         converter = info.converter if shared is None else shared.converter
-        settable = info.role in (ir.VALUE, ir.INTERACTIVE) and not fixed
+        settable = info.role in (ir.Role.VALUE, ir.Role.INTERACTIVE) and not fixed
         found.append(
             Slot(
                 info.name,
@@ -245,9 +258,9 @@ def type_ref(slot: Slot) -> str:
 
 def default_encoding(slot: Slot, directory: str) -> Encoded | None:
     """The encoding of a slot's default, or None when the parameter has none (it's required)."""
-    if slot.role == ir.OUT:
+    if slot.role == ir.Role.OUT:
         return None if slot.template is None else encode(slot.template)
-    if slot.default is MISSING or slot.role in (ir.NEEDS, ir.SCRATCH, ir.ARGS):
+    if slot.default is MISSING or slot.role in (ir.Role.NEEDS, ir.Role.SCRATCH, ir.Role.ARGS):
         return None
     if slot.shared is not None:
         try:
@@ -257,13 +270,17 @@ def default_encoding(slot: Slot, directory: str) -> Encoded | None:
     return encode_value(slot.default, directory)
 
 
-class Request(namedtuple("Request", "spec loaded decl fixed", defaults=(None,))):
-    """A task to resolve values for. `fixed` holds the values the `needs` link that reaches it fixes."""
+class Request(NamedTuple):
+    """A task to resolve values for."""
 
-    __slots__ = ()
+    spec: ir.TaskSpec
+    loaded: LoadedZestfile
+    decl: TaskDecl
+    fixed: Mapping[str, Any] | None = None
+    """The values the `needs` link that reaches the task fixes."""
 
 
-class Value(namedtuple("Value", "name role typed encoded raw origin keyed")):
+class Value(NamedTuple):
     """The value a task receives for one parameter.
 
     `typed` is what the task gets (`MISSING` for a default with no encoding, which the task takes from its
@@ -271,33 +288,55 @@ class Value(namedtuple("Value", "name role typed encoded raw origin keyed")):
     the command-line text it was converted from, and `origin` says where it came from.
     """
 
-    __slots__ = ()
+    name: str
+    role: ir.Role
+    typed: Any
+    encoded: Encoded | None
+    raw: str | None
+    origin: Origin
+    keyed: bool
 
 
-class Resolved(namedtuple("Resolved", "request values args arg_texts slots")):
+class Resolved(NamedTuple):
     """The values of one requested task."""
 
-    __slots__ = ()
+    request: Request
+    values: tuple[Value, ...]
+    args: tuple[Any, ...]
+    """The converted arguments after `--`."""
+    arg_texts: tuple[str, ...]
+    slots: tuple[Slot, ...]
 
     def missing(self) -> list[str]:
         """The names of required parameters that have no value."""
-        return [v.name for v in self.values if v.origin == REQUIRED]
+        return [v.name for v in self.values if v.origin == Origin.REQUIRED]
 
     def assignment(self) -> dict[str, Encoded]:
         """Every settable value the run receives, by name. Output and dependency slots aren't values."""
         return {
-            v.name: v.encoded for v in self.values if v.encoded is not None and v.role in (ir.VALUE, ir.INTERACTIVE)
+            v.name: v.encoded
+            for v in self.values
+            if v.encoded is not None and v.role in (ir.Role.VALUE, ir.Role.INTERACTIVE)
         }
 
     def keyed(self) -> list[str]:
         """The names in the assignment that count towards the output location: all but `Unkeyed` ones."""
         return [
-            v.name for v in self.values if v.encoded is not None and v.keyed and v.role in (ir.VALUE, ir.INTERACTIVE)
+            v.name
+            for v in self.values
+            if v.encoded is not None and v.keyed and v.role in (ir.Role.VALUE, ir.Role.INTERACTIVE)
         ]
 
 
-class _Raw(namedtuple("_Raw", "prefix name text given")):
-    __slots__ = ()
+class _Raw(NamedTuple):
+    """One `key=value` pair of the command line."""
+
+    prefix: str | None
+    """The task the value is for, when the key has a `task.` prefix."""
+    name: str
+    text: str
+    given: str
+    """The key as it was written."""
 
 
 def _split(values: Sequence[tuple[str, str]]) -> list[_Raw]:
@@ -309,15 +348,15 @@ def _split(values: Sequence[tuple[str, str]]) -> list[_Raw]:
 
 
 def _why_not_settable(slot: Slot, task: str) -> str:
-    if slot.fixed == "link":
+    if slot.fixed == Origin.LINKED:
         return f"`{slot.name}` of `{task}` is fixed by the `needs` link that reaches it, so it can't be set from the command line"
     if slot.fixed:
         return f"`{slot.name}` of `{task}` is fixed by `bind`, so it can't be set from the command line"
-    if slot.role == ir.NEEDS:
+    if slot.role == ir.Role.NEEDS:
         return f"`{slot.name}` of `{task}` is a dependency, so it can't be set from the command line"
-    if slot.role == ir.OUT:
+    if slot.role == ir.Role.OUT:
         return f"`{slot.name}` of `{task}` is an output directory, so it can't be set from the command line"
-    if slot.role == ir.SCRATCH:
+    if slot.role == ir.Role.SCRATCH:
         return f"`{slot.name}` of `{task}` is a scratch directory, so it can't be set from the command line"
     return f"`{slot.name}` of `{task}` collects the arguments after `--`, so it can't be set with `key=value`"
 
@@ -441,7 +480,7 @@ def resolve(
     _check_names(requests, table, raws)
     if warn is not None:
         _warn_conflicts(requests, warn)
-    if passthrough and not any(s.role == ir.ARGS for i in table for s in table[i]):
+    if passthrough and not any(s.role == ir.Role.ARGS for i in table for s in table[i]):
         raise UsageError(
             "nothing in this invocation takes arguments after `--`\nadd a `*args` parameter to a task that should take them"
         )
@@ -454,17 +493,17 @@ def resolve(
         arg_values: list[Any] = []
         arg_texts: list[str] = []
         for slot in table[index]:
-            if slot.role in (ir.NEEDS, ir.SCRATCH):
-                found.append(Value(slot.name, slot.role, MISSING, None, None, DEFAULT, slot.keyed))
+            if slot.role in (ir.Role.NEEDS, ir.Role.SCRATCH):
+                found.append(Value(slot.name, slot.role, MISSING, None, None, Origin.DEFAULT, slot.keyed))
                 continue
-            if slot.role == ir.OUT:
-                found.append(Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False))
+            if slot.role == ir.Role.OUT:
+                found.append(Value(slot.name, slot.role, MISSING, None, None, Origin.DEFAULT, False))
                 continue
-            if slot.role == ir.ARGS:
+            if slot.role == ir.Role.ARGS:
                 for text in passthrough:
                     arg_values.append(_convert_text(slot, text, cwd, task, cache))
                     arg_texts.append(text)
-                found.append(Value(slot.name, slot.role, MISSING, None, None, DEFAULT, False))
+                found.append(Value(slot.name, slot.role, MISSING, None, None, Origin.DEFAULT, False))
                 continue
             raw = _pick(raws, task, slot.name) if slot.settable else None
             if raw is not None:
@@ -477,16 +516,16 @@ def resolve(
                         value,
                         encoded,
                         raw.text,
-                        COMMAND_LINE,
+                        Origin.COMMAND_LINE,
                         slot.keyed,
                     )
                 )
             elif slot.default is MISSING:
                 if not allow_missing:
                     raise UsageError(_missing(slot, task))
-                found.append(Value(slot.name, slot.role, MISSING, None, None, REQUIRED, slot.keyed))
+                found.append(Value(slot.name, slot.role, MISSING, None, None, Origin.REQUIRED, slot.keyed))
             else:
-                origin = (LINKED if slot.fixed == "link" else BOUND) if slot.fixed else DEFAULT
+                origin = slot.fixed or Origin.DEFAULT
                 value, encoded = _finish(slot, slot.default, directory, cache)
                 if slot.shared is None and not slot.fixed and encoded.tag.startswith("unencodable:"):
                     value = MISSING  # the task takes this default from its own signature
@@ -544,11 +583,14 @@ def warn_conflicts(loaded_files: Iterable[LoadedZestfile], warn: Callable[[str],
             warn(f"`{name}` is defined with different types in the Zestfiles of this invocation\n{lines}")
 
 
-class Row(namedtuple("Row", "name shown doc status")):
+class Row(NamedTuple):
     """One parameter as `--help` and the task list show it: the name, the type or choices, the
     description, and where the value comes from."""
 
-    __slots__ = ()
+    name: str
+    shown: str
+    doc: str
+    status: str
 
 
 def _first_line(doc: str | None) -> str:
@@ -571,13 +613,13 @@ def _shown(slot: Slot, listed: list[str] | None = None, known: bool = False) -> 
 
 def _status(value: Value) -> str:
     text = value.encoded.text if value.encoded is not None else ""
-    if value.origin == REQUIRED:
+    if value.origin == Origin.REQUIRED:
         return "required"
-    if value.origin == DEFAULT:
+    if value.origin == Origin.DEFAULT:
         return f"default {text}"
-    if value.origin == BOUND:
+    if value.origin == Origin.BOUND:
         return f"fixed by bind: {text}"
-    if value.origin == LINKED:
+    if value.origin == Origin.LINKED:
         return f"fixed by the task that needs it: {text}"
     return f"from {value.origin}: {text}"
 
@@ -586,7 +628,7 @@ def help_rows(resolved: Resolved) -> list[Row]:
     """A row for each parameter of a task that a command-line value can reach, in definition order."""
     rows = []
     for slot, value in zip(resolved.slots, resolved.values, strict=True):
-        if slot.role not in (ir.VALUE, ir.INTERACTIVE):
+        if slot.role not in (ir.Role.VALUE, ir.Role.INTERACTIVE):
             continue
         doc = _first_line(slot.shared.decl.fn.__doc__ or slot.shared.decl.__doc__) if slot.shared else ""
         rows.append(Row(slot.name, _shown(slot), doc, _status(value)))
@@ -611,7 +653,7 @@ def shared_rows(loaded: LoadedZestfile) -> list[Row]:
 
 def args_names(resolved: Resolved) -> list[str]:
     """The names of the `*args` parameters of a task."""
-    return [s.name for s in resolved.slots if s.role == ir.ARGS]
+    return [s.name for s in resolved.slots if s.role == ir.Role.ARGS]
 
 
 def reconvert(
@@ -633,10 +675,13 @@ def reconvert(
     return value
 
 
-class Completable(namedtuple("Completable", "name choices is_path shown")):
+class Completable(NamedTuple):
     """A parameter a command-line value can reach, as completion sees it."""
 
-    __slots__ = ()
+    name: str
+    choices: list[str] | None
+    is_path: bool
+    shown: str
 
 
 def completable(

@@ -2,6 +2,7 @@
 
 import os
 import struct
+from enum import IntEnum
 from typing import NamedTuple
 
 from zest._version import __version__
@@ -10,11 +11,15 @@ from zest.core.ir import Locator
 PROTOCOL = 1
 MARKER = b"ZEST"
 
-# ResultEnvelope.status
-OK = 0
-FAILED = 1
-CANCELLED = 2
-NOT_STORED = 3
+
+class Status(IntEnum):
+    """How a run ended, as `ResultEnvelope.status` reports it."""
+
+    OK = 0
+    FAILED = 1
+    CANCELLED = 2
+    NOT_STORED = 3
+
 
 # The words that mark a run's warning about `local=` patterns that match nothing; the invoker shows it once per task.
 UNMATCHED_LOCAL = "` has `local=` pattern"
@@ -53,7 +58,8 @@ class Snapshot(NamedTuple):
 class TaskRef(NamedTuple):
     full_path: str
     locator: Locator
-    snapshots: tuple  # of Snapshot, the Zestfile and anything it includes
+    snapshots: tuple
+    """The Zestfile and the files it includes."""
 
 
 class WorkItem(NamedTuple):
@@ -79,7 +85,8 @@ class WorkItem(NamedTuple):
     invocation: str
     run: str
     task: TaskRef
-    log: str  # absolute path of the run's live log
+    log: str
+    """Absolute path of the run's live log."""
     interactive: bool = False
     values: tuple = ()
     args: tuple = ()
@@ -109,9 +116,11 @@ class WorkItem(NamedTuple):
 class ErrorInfo(NamedTuple):
     type: str
     message: str
-    traceback: str  # empty when only the message is to be shown
+    traceback: str
+    """Empty when only the message is to be shown."""
     task_failed: bool
-    notes: tuple[str, ...] = ()  # lines shown after the failure, such as where a `Scratch` directory was kept
+    notes: tuple[str, ...] = ()
+    """Lines shown after the failure, such as where a `Scratch` directory was kept."""
 
 
 class ResultEnvelope(NamedTuple):
@@ -121,8 +130,9 @@ class ResultEnvelope(NamedTuple):
     found up to date or restored."""
 
     run: str
-    status: int
-    value: bytes | None = None  # the pickled return value
+    status: Status
+    value: bytes | None = None
+    """The pickled return value."""
     result_digest: bytes | None = None
     paths: tuple = ()
     outputs: dict | None = None

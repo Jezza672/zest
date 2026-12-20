@@ -8,6 +8,7 @@ unchanged files aren't read again. The facts then go to `core.decide`, which mak
 import json
 import os
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import TYPE_CHECKING, NamedTuple
 
 from zest.core import decide, ir, keys
@@ -21,12 +22,20 @@ if TYPE_CHECKING:
     from zest.session.invocation import Invocation
 
 
+class ContentKind(StrEnum):
+    """What a `Path` given to a run turned out to be. The words are hashed into content components."""
+
+    MISSING = "missing"
+    FILE = "file"
+    DIR = "dir"
+
+
 class Content(NamedTuple):
     """What a `Path` stands for as an input: a file's digest, a directory's listing digest and the digest of
     each file in it, or nothing when it doesn't exist. `watch` is what the job checks after the run: the stat
     of a file, or the listing of a directory with each file's stat."""
 
-    kind: str
+    kind: ContentKind
     digest: bytes
     files: tuple[tuple[str, bytes], ...]
     watch: tuple | None
@@ -132,14 +141,16 @@ class Planner:
         try:
             info = os.stat(path)
         except OSError:
-            return Content("missing", b"", (), (path, None))
+            return Content(ContentKind.MISSING, b"", (), (path, None))
         if not os.path.isdir(path):
             digest = self.index.digest(path, info)
-            return Content("file", digest, (), (path, hashing.stat_key(info)))
+            return Content(ContentKind.FILE, digest, (), (path, hashing.stat_key(info)))
         listing = hashing.walk_tree(path, {*skip, self.inv.layout.zest if self.inv.layout else ""})
         per_file = {f.rel: self.index.digest(f.path, f.stat) for f in listing}
         digest = hashing.tree_digest(listing, lambda f: per_file[f.rel])
-        return Content("dir", digest, tuple(per_file.items()), (path, tuple((f.rel, f.stat) for f in listing)))
+        return Content(
+            ContentKind.DIR, digest, tuple(per_file.items()), (path, tuple((f.rel, f.stat) for f in listing))
+        )
 
     # keys ------------------------------------------------------------------------------------------------
 
@@ -161,16 +172,16 @@ class Planner:
         for name, enc in run.own:
             if name in run.keyed:
                 comps[f"param:{name}"] = enc.data
-        if inv.args.passthrough and any(s.role == ir.ARGS for s in spec.params):
+        if inv.args.passthrough and any(s.role == ir.Role.ARGS for s in spec.params):
             comps["args"] = hashing.frame(*(a.encode("utf-8", "surrogateescape") for a in inv.args.passthrough))
         if spec.outputs.local:
             # An entry holds no content for these files, so another policy needs another entry.
             comps["local"] = hashing.frame(*(str(x).encode() for x in sorted(spec.outputs.local)))
         writes = self.writes(rid)
         for w in writes:
-            if w.kind == ir.WRITE_OUT:
+            if w.kind == ir.WriteKind.OUT:
                 comps["location:out"] = w.path.encode()
-            elif w.kind == ir.WRITE_CREATES:
+            elif w.kind == ir.WriteKind.CREATES:
                 comps[f"location:creates:{w.path}"] = w.path.encode()
         skip = (inv.layout.zest, *(w.path for w in writes))
 
@@ -194,7 +205,7 @@ class Planner:
                         groups.setdefault(label, []).append(path)
                 for w in produced:
                     manifest = manifests.read(inv.layout, w.path)
-                    if manifest is not None and manifest.state == manifests.WRITTEN:
+                    if manifest is not None and manifest.state == manifests.ManifestState.WRITTEN:
                         watch_locations.append((w.path, manifest.identity))
             comps[f"result:{label}"] = keys.combine(parts)
         listings: dict[str, bytes] = {}
@@ -208,7 +219,7 @@ class Planner:
                 digests.append(hashing.frame(path.encode("utf-8", "surrogateescape"), c.kind.encode(), c.digest))
                 shown.append([path, c.kind, c.digest.hex(), [[rel, d.hex()] for rel, d in c.files]])
                 if c.watch is not None:
-                    (watch_dirs if c.kind == "dir" else watch_files).append(c.watch)
+                    (watch_dirs if c.kind == ContentKind.DIR else watch_files).append(c.watch)
             digest = keys.combine(digests)
             comps[f"content:{label}"] = digest
             listings[digest.hex()] = json.dumps(shown).encode()
@@ -230,12 +241,12 @@ class Planner:
         key: bytes,
         locations: list[str],
         keyed: entries.Values,
-        phase: str = decide.EXECUTE,
+        phase: decide.Phase = decide.Phase.EXECUTE,
         read: Mapping[str, manifests.Manifest | None] | None = None,
     ) -> tuple[entries.Header | None, tuple[str, ...]]:
         """The entry header for `key`, when there is one for this task and these values, and the state of each
-        output location against it: by its manifest alone when `phase` is `decide.PLAN`, and by every file's
-        stat when it is `decide.EXECUTE`. A location in `read` isn't read again: the mapping holds its manifest,
+        output location against it: by its manifest alone when `phase` is `decide.Phase.PLAN`, and by every file's
+        stat when it is `decide.Phase.EXECUTE`. A location in `read` isn't read again: the mapping holds its manifest,
         None when it has none."""
         layout = self.inv.layout
         assert layout is not None
@@ -243,4 +254,4 @@ class Planner:
         if header is None:
             return None, ()
         name = entries.entry_id(spec.id, key.hex())
-        return header, facts.location_states(layout, locations, name, phase != decide.PLAN, read)
+        return header, facts.location_states(layout, locations, name, phase != decide.Phase.PLAN, read)

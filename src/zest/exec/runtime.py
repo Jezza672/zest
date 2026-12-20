@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from zest.core import ir, keys
 from zest.exec import capture
-from zest.exec.protocol import FAILED, OK, UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, WorkItem
+from zest.exec.protocol import UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, Status, WorkItem
 from zest.frontend import loader, points, walk
 from zest.frontend.declarations import TaskFailed
 from zest.state import entries, hashing, history, logs, manifests, restore
@@ -213,7 +213,7 @@ class Runtime:
                 digest = None
                 fp = None
                 seen = None
-                if info.kind == manifests.FILE:
+                if info.kind == entries.FileKind.FILE:
                     seen = hashing.stat_key(os.stat(path))
                     raw = self.index.raw_digest(path, seen)
                     digest = raw
@@ -221,26 +221,23 @@ class Runtime:
                         fp = hashing.digest_bytes(_fingerprint_bytes(fingerprint(Path(path))))
                         self.index.record(path, seen, raw, fp)
                     paths.append(path)
-                kind = {manifests.FILE: entries.FILE, manifests.LINK: entries.LINK, manifests.DIR: entries.DIR}[
-                    info.kind
-                ]
                 files.append(
                     entries.OutFile(
                         rel,
-                        kind,
+                        info.kind,
                         info.mode,
                         info.size,
                         digest,
                         fp,
-                        path if kind == entries.FILE else "",
+                        path if info.kind == entries.FileKind.FILE else "",
                         info.target,
                         seen,
-                        kind == entries.FILE and bool(rel) and entries.is_local(rel, kept),
+                        info.kind == entries.FileKind.FILE and bool(rel) and entries.is_local(rel, kept),
                     )
                 )
                 h.append(
                     hashing.frame(
-                        str(number).encode(), rel.encode(), kind.encode(), fp or digest or info.target.encode()
+                        str(number).encode(), rel.encode(), info.kind.encode(), fp or digest or info.target.encode()
                     )
                 )
             locations.append(entries.OutLocation(location, tuple(files)))
@@ -360,7 +357,7 @@ class Runtime:
         if error is not None and scratch:
             kept = tuple(f"the `Scratch` directory `{name}` was kept at {path}" for name, path in scratch.items())
             error = error._replace(notes=(*error.notes, *kept))
-        status = OK if error is None else FAILED
+        status = Status.OK if error is None else Status.FAILED
         return ResultEnvelope(
             run=item.run,
             status=status,
@@ -405,7 +402,7 @@ class Runtime:
                     ir.task_id(item.task.full_path),
                     item.assignment,
                     tuple(item.values_text),
-                    history.OK if ok else history.FAILED,
+                    history.Outcome.OK if ok else history.Outcome.FAILED,
                     started,
                     duration,
                     item.key or None,
@@ -461,7 +458,9 @@ def _unmatched_local(
     """The `local=` patterns that match no file in the `Out` directories `outs` among `locations`."""
     if not patterns:
         return []
-    rels = [f.rel for loc in locations if loc.path in outs for f in loc.files if f.kind == entries.FILE and f.rel]
+    rels = [
+        f.rel for loc in locations if loc.path in outs for f in loc.files if f.kind == entries.FileKind.FILE and f.rel
+    ]
     return [pattern for pattern in patterns if not any(entries.is_local(rel, [pattern]) for rel in rels)]
 
 
@@ -495,7 +494,7 @@ def _late(item: WorkItem, text: str) -> str:
     """Add a warning to the run's live log after capture has ended, and return it."""
     writer = logs.LogWriter(item.log)
     try:
-        writer.write(logs.WARNING, text.encode())
+        writer.write(logs.LogKind.WARNING, text.encode())
     finally:
         writer.close()
     return text

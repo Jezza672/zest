@@ -136,7 +136,7 @@ _SHOWN_PATTERNS = 2
 
 # What a source can't declare: it has no output directory, no cache entry, no test or interactive run and no
 # executor of its own. `Scratch`, `@uses` and `needs` are fine.
-_SOURCE_FLAGS = (ir.CACHED, ir.INTERACTIVE_FLAG, ir.TEST)
+_SOURCE_FLAGS = (ir.Flag.CACHED, ir.Flag.INTERACTIVE, ir.Flag.TEST)
 
 
 def lower(loaded: LoadedZestfile, callbacks: Callbacks | None = None, root: str | None = None) -> LoweredSpecs:
@@ -209,25 +209,25 @@ def _spec(
         key=key,
         named=named and not name.startswith("_"),
     )
-    if task.kind == ir.SOURCE:
+    if task.kind == ir.Kind.SOURCE:
         _check_source(spec, task)
     return spec
 
 
-def _flags(task: decl.TaskDecl, params: tuple[ir.ParamSlot, ...]) -> int:
+def _flags(task: decl.TaskDecl, params: tuple[ir.ParamSlot, ...]) -> ir.Flag:
     """The task's flags with `CACHED` added for a task that produces files: one that takes `out`, or uses
     `@creates` or `@modifies`, unless it is `@always`."""
     flags = task.flags
-    produces = any(p.role == ir.OUT for p in params) or task.creates or task.modifies
-    if task.kind == ir.TASK and not flags & ir.ALWAYS and produces:
-        flags |= ir.CACHED
+    produces = any(p.role == ir.Role.OUT for p in params) or task.creates or task.modifies
+    if task.kind == ir.Kind.TASK and not flags & ir.Flag.ALWAYS and produces:
+        flags |= ir.Flag.CACHED
     return flags
 
 
 def _template(params: tuple[ir.ParamSlot, ...]) -> str | None:
     """The text of the first `Out` template among the parameters, or None when there is none."""
     for p in params:
-        if p.role == ir.OUT and p.default is not None:
+        if p.role == ir.Role.OUT and p.default is not None:
             return p.default.text
     return None
 
@@ -242,15 +242,15 @@ def _check_source(spec: ir.TaskSpec, task: decl.TaskDecl) -> None:
     from zest.frontend import globbing
 
     refused = []
-    if any(p.role == ir.OUT for p in spec.params):
+    if any(p.role == ir.Role.OUT for p in spec.params):
         refused.append("an `Out` parameter")
-    if any(p.role == ir.INTERACTIVE for p in spec.params):
+    if any(p.role == ir.Role.INTERACTIVE for p in spec.params):
         refused.append("an `Interactive` parameter")
-    if spec.flags & ir.CACHED:
+    if spec.flags & ir.Flag.CACHED:
         refused.append("`@cached`")
-    if spec.flags & ir.INTERACTIVE_FLAG:
+    if spec.flags & ir.Flag.INTERACTIVE:
         refused.append("`@interactive`")
-    if spec.flags & ir.TEST:
+    if spec.flags & ir.Flag.TEST:
         refused.append("`@test`")
     if spec.outputs.creates:
         refused.append("`@creates`")
@@ -278,7 +278,7 @@ def _key(loaded: LoadedZestfile, name: str) -> ir.TaskId:
 def _ir_param(slot: values.Slot, directory: str, cb: Callbacks) -> ir.ParamSlot:
     """The spec of a parameter, remembering how to turn its default into a value."""
     default = values.default_encoding(slot, directory)
-    if default is not None and slot.role in (ir.VALUE, ir.INTERACTIVE):
+    if default is not None and slot.role in (ir.Role.VALUE, ir.Role.INTERACTIVE):
         cb.values.default_of(default, slot, directory)
     return ir.ParamSlot(
         name=slot.name,
@@ -327,17 +327,17 @@ def _signature(
     def lower_each(param: str, e: decl.EachDecl, what: str, reached: list[decl.TaskDecl], link: str) -> ir.Each:
         arg = e.arg
         if isinstance(arg, decl.TaskDecl):
-            return ir.Each(param, ir.EACH_TASK, target=targets.key(arg, what, here, link))
+            return ir.Each(param, ir.EachKind.TASK, target=targets.key(arg, what, here, link))
         if hasattr(arg, "__code__"):
             cid = f"{key}#{len(cb.functions)}"
             cb.functions[cid] = (arg, directory)
-            names = tuple(i.name for i in types.classify(arg) if i.role != ir.ARGS)
-            return ir.Each(param, ir.EACH_CALLBACK, callback=cid, args=names)
+            names = tuple(i.name for i in types.classify(arg) if i.role != ir.Role.ARGS)
+            return ir.Each(param, ir.EachKind.CALLBACK, callback=cid, args=names)
         try:
             encoded = tuple(fixed_value(reached, param, v, what) for v in e.values())
         except (UsageError, TypeError) as err:
             raise UsageError(f"`each` in {what} can't use its values: {err}") from None
-        return ir.Each(param, ir.EACH_LIST, values=encoded)
+        return ir.Each(param, ir.EachKind.LIST, values=encoded)
 
     def lower_link(param: str | None, n: decl.Needs, link: str) -> ir.Link:
         what = f"needs(...) of `{task.name}`"

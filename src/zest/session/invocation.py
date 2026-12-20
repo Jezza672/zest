@@ -1,8 +1,8 @@
 """One invocation: lifecycle steps 2 to 9, wiring the layers below together (wiki Architecture §1)."""
 
 import os
-from collections import namedtuple
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, NamedTuple
 
 from zest.core.errors import UsageError
 from zest.core.ir import TaskSpec
@@ -53,9 +53,13 @@ class Plan:
         return closure(self.after, index)
 
 
-_StaticSource = namedtuple("_StaticSource", "covering base")
-_StaticSource.__doc__ = """What a static source lists, for the check against writes: `covering(path, directory)`
-(see `globbing.coverage`) and the directory its patterns start from."""
+class _StaticSource(NamedTuple):
+    """What a static source lists, for the check against writes."""
+
+    covering: Callable[[str, bool], str | None]
+    """`covering(path, directory)`, see `globbing.coverage`."""
+    base: str
+    """The directory its patterns start from."""
 
 
 class Invocation:
@@ -367,7 +371,7 @@ class Invocation:
             if self._failed and not self.args.flag("keep_going"):
                 return expander, graph, wanted
         used = [specs[run.task] for run in graph.runs.values()]
-        if self.args.passthrough and not any(s.role == ir.ARGS for spec in used for s in spec.params):
+        if self.args.passthrough and not any(s.role == ir.Role.ARGS for spec in used for s in spec.params):
             raise UsageError(
                 "nothing in this invocation takes arguments after `--`\n"
                 "add a `*args` parameter to a task that should take them"
@@ -387,7 +391,7 @@ class Invocation:
             UsageError: a `@creates` path or an output template names a value the task doesn't have.
         """
         from zest.core import ir, locations
-        from zest.core.check import READER_TASK, RunPaths
+        from zest.core.check import Reader, RunPaths
         from zest.core.encoding import paths_in
 
         specs = self.all_specs()
@@ -396,23 +400,23 @@ class Invocation:
             run = graph.runs[rid]
             spec = specs[run.task]
             writes = []
-            if spec.kind != ir.SOURCE:
+            if spec.kind != ir.Kind.SOURCE:
                 directory = self._loaded[spec.locator.zestfile].directory
                 assignment = dict(run.assignment)
-                if any(p.role == ir.OUT for p in spec.params):
+                if any(p.role == ir.Role.OUT for p in spec.params):
                     template = spec.outputs.template
                     hashed = template is None or "{hash}" in template
-                    writes.append(ir.Write(self.run_location(graph, rid), ir.WRITE_OUT, hashed))
+                    writes.append(ir.Write(self.run_location(graph, rid), ir.WriteKind.OUT, hashed))
                 for template in spec.outputs.creates:
                     rendered = locations.render_template(template, assignment, run.keyed)
-                    writes.append(ir.Write(locations.templated_location(directory, rendered), ir.WRITE_CREATES))
+                    writes.append(ir.Write(locations.templated_location(directory, rendered), ir.WriteKind.CREATES))
             read = [p for _, enc in run.own for p in paths_in(enc)] if reads else []
-            if spec.kind == ir.SOURCE and not read:
+            if spec.kind == ir.Kind.SOURCE and not read:
                 continue
             keyed = tuple((n, e.data) for n, e in run.assignment if n in run.keyed)
             found.append(
                 RunPaths(
-                    rid, _label(spec.name, run.own), spec.name, run.task, tuple(writes), tuple(read), READER_TASK, keyed
+                    rid, _label(spec.name, run.own), spec.name, run.task, tuple(writes), tuple(read), Reader.TASK, keyed
                 )
             )
         return found
@@ -446,7 +450,7 @@ class Invocation:
         or not the file exists yet. Records the writes it saw, for static sources that are added later.
         """
         from zest.core import ir
-        from zest.core.check import READER_STATIC, RunPaths, static_source_conflict
+        from zest.core.check import Reader, RunPaths, static_source_conflict
         from zest.frontend import globbing, loader
 
         assert self.callbacks is not None
@@ -455,11 +459,11 @@ class Invocation:
         for rid in rids:
             run = graph.runs[rid]
             decl = self.callbacks.tasks[run.task][1]
-            if decl.static is None or specs[run.task].kind != ir.SOURCE:
+            if decl.static is None or specs[run.task].kind != ir.Kind.SOURCE:
                 continue
             spec = specs[run.task]
             base = spec.locator.directory or os.path.dirname(spec.locator.zestfile)
-            label = RunPaths(rid, spec.name, spec.name, run.task, (), (), READER_STATIC)
+            label = RunPaths(rid, spec.name, spec.name, run.task, (), (), Reader.STATIC)
             skip = loader.owner_locations(decl.owner)
             covering = globbing.coverage(decl.static[0], base, decl.static[2], skip)
             added.append((rid, label, _StaticSource(covering, base)))
@@ -469,7 +473,7 @@ class Invocation:
         def conflicts(label: RunPaths, source: _StaticSource, writes) -> list[CheckError]:
             found = []
             for r, w in writes:
-                pattern = source.covering(w.path, w.kind != ir.WRITE_CREATES)
+                pattern = source.covering(w.path, w.kind != ir.WriteKind.CREATES)
                 if pattern is not None:
                     found.append(static_source_conflict(label, w.path, r, w, pattern, source.base))
             return found
@@ -487,7 +491,7 @@ class Invocation:
         """The errors for a source function that finished and returns a path another run writes without being
         ordered against it. The returned paths are recorded as reads of the source. A static source isn't
         recorded: the check against what it could list covers the paths it lists (`_static_errors`)."""
-        from zest.core.check import READER_SOURCE, RunPaths
+        from zest.core.check import Reader, RunPaths
 
         access = self._access
         if access is None or not envelope.paths:
@@ -499,7 +503,7 @@ class Invocation:
         if decl.static is not None:
             return []
         paths = tuple(envelope.paths)
-        return access.add_reads(RunPaths(rid, spec.name, spec.name, found.task, (), paths, READER_SOURCE))
+        return access.add_reads(RunPaths(rid, spec.name, spec.name, found.task, (), paths, Reader.SOURCE))
 
     def failed(self) -> bool:
         """Whether a task or source has failed in this invocation."""
@@ -514,7 +518,7 @@ class Invocation:
         directory = self._loaded[spec.locator.zestfile].directory
         task = spec.full_path.rpartition(":")[2]
         template = next(
-            (s.default.text for s in spec.params if s.role == ir.OUT and s.default is not None),
+            (s.default.text for s in spec.params if s.role == ir.Role.OUT and s.default is not None),
             None,
         )
         if template is None:
@@ -530,9 +534,9 @@ class Invocation:
         for r in graph.requested:
             if graph.runs[r].task != key:
                 continue
-            if any(p.role == ir.OUT for p in spec.params):
+            if any(p.role == ir.Role.OUT for p in spec.params):
                 found.append(self.run_location(graph, r))
-            found.extend(w.path for w in self.run_paths(graph, [r], False)[0].writes if w.kind == ir.WRITE_CREATES)
+            found.extend(w.path for w in self.run_paths(graph, [r], False)[0].writes if w.kind == ir.WriteKind.CREATES)
         return found
 
     def plan(self) -> list[tuple[str, str, str, str]] | None:
@@ -559,7 +563,7 @@ class Invocation:
         specs = self.all_specs()
         found = [rid]
         for known in found:
-            if specs[graph.runs[known].task].kind != ir.SOURCE:
+            if specs[graph.runs[known].task].kind != ir.Kind.SOURCE:
                 return None
             for edge in graph.edges.get(known, ()):
                 if edge.node is not None:
@@ -593,7 +597,7 @@ class Invocation:
             hooks.prepare()
             self._run_sources(expander, graph, hooks, closure - self._evaluated.keys(), False)
         found = self._evaluated.get(waiting.producer)
-        if found is None or found.status != protocol.OK:
+        if found is None or found.status != protocol.Status.OK:
             return False
         assert self.callbacks is not None
         got = self.callbacks.result_values(found.value, waiting.task, name, "source")
@@ -631,9 +635,9 @@ class Invocation:
         if hooks.check_failures:
             raise CheckError("\n".join(hooks.check_failures))
         for rid, status in summary.status.items():
-            if rid in summary.results and status in (scheduler.DONE, scheduler.FAILED):
+            if rid in summary.results and status in (scheduler.RunStatus.DONE, scheduler.RunStatus.FAILED):
                 self._evaluated[rid] = summary.results[rid]
-            if status != scheduler.DONE:
+            if status != scheduler.RunStatus.DONE:
                 self._unusable.add(rid)
 
     def _evaluate_sources(self, expander, graph: Graph, hooks: _Hooks) -> None:
@@ -658,7 +662,7 @@ class Invocation:
         while True:
             todo: set[str] = set()
             for rid in graph.order:
-                if specs[graph.runs[rid].task].kind == ir.SOURCE and rid not in self._evaluated:
+                if specs[graph.runs[rid].task].kind == ir.Kind.SOURCE and rid not in self._evaluated:
                     todo.update(self._sources_of(graph, rid) or ())
             todo -= self._evaluated.keys()
             todo -= self._unusable
@@ -687,7 +691,7 @@ class Invocation:
                     self._unusable.add(node.consumer)
                     error = ErrorInfo("FanOutFailed", str(e), "", True)
                     self._evaluated[node.consumer] = protocol.ResultEnvelope(
-                        node.consumer, protocol.FAILED, error=error
+                        node.consumer, protocol.Status.FAILED, error=error
                     )
                     hooks.failed(node.consumer, error)
                     if not keep_going:
@@ -704,7 +708,7 @@ class Invocation:
         from zest.exec import protocol
 
         found = self._evaluated.get(rid)
-        return found is not None and found.status == protocol.OK
+        return found is not None and found.status == protocol.Status.OK
 
     def _plan_rows(self, graph: Graph) -> list[tuple[str, str, str, str]]:
         """(task, count, outcome, reason) for each task in the graph, in the order its first run is needed.
@@ -717,9 +721,9 @@ class Invocation:
         specs = self.all_specs()
         order: dict[str, list] = {}
         waiting: set[str] = set()
-        broken = {r: e for r, e in self._evaluated.items() if e.status != protocol.OK and r in graph.runs}
+        broken = {r: e for r, e in self._evaluated.items() if e.status != protocol.Status.OK and r in graph.runs}
         label = {
-            r: f"{'source' if specs[graph.runs[r].task].kind == ir.SOURCE else 'task'} {specs[graph.runs[r].task].name}"
+            r: f"{'source' if specs[graph.runs[r].task].kind == ir.Kind.SOURCE else 'task'} {specs[graph.runs[r].task].name}"
             for r in broken
         }
         blocked: dict[str, str] = {}  # run -> what it waits for that failed
@@ -763,7 +767,7 @@ class Invocation:
                 rows.append((spec.name, "?" if tid in waiting else str(len(runs)), "not run", f"{culprit} failed"))
                 continue
             pending = _pending_run(graph, runs)
-            facts = decide.Facts(phase=decide.PLAN, kind=spec.kind, flags=spec.flags, pending=pending)
+            facts = decide.Facts(phase=decide.Phase.PLAN, kind=spec.kind, flags=spec.flags, pending=pending)
             decision = decide.decide(facts)
             count = "?" if tid in waiting else str(len(runs))
             rows.append((spec.name, count, decision.outcome, _reason(decision, graph, specs)))
@@ -820,7 +824,10 @@ class Invocation:
         specs = self.all_specs()
         for rid in graph.requested:
             envelope = summary.results.get(rid)
-            if specs[graph.runs[rid].task].kind != ir.SOURCE or summary.status.get(rid) != scheduler.DONE:
+            if (
+                specs[graph.runs[rid].task].kind != ir.Kind.SOURCE
+                or summary.status.get(rid) != scheduler.RunStatus.DONE
+            ):
                 continue
             assert envelope is not None
             result = pickle.loads(envelope.value) if envelope.value is not None else None
@@ -1100,6 +1107,7 @@ class _Hooks:
 
         from zest.core import ir
         from zest.frontend.callbacks import NO_VALUE
+        from zest.frontend.values import Origin
 
         if rid in self._prepared:
             return self._prepared[rid]
@@ -1120,11 +1128,11 @@ class _Hooks:
             text = self.graph.given.get((run.task, name))
             origin = table.default_slot(enc)
             fixed = {}
-            if text is None and origin is not None and origin[0].fixed == "link":
+            if text is None and origin is not None and origin[0].fixed == Origin.LINKED:
                 fixed = {name: origin[0].default}
             found.append(inv.again_entry(name, text, fixed, spec.name))
         args = ()
-        if inv.args.passthrough and any(s.role == ir.ARGS for s in spec.params):
+        if inv.args.passthrough and any(s.role == ir.Role.ARGS for s in spec.params):
             texts = tuple(inv.args.passthrough)
             args = tuple(pickle.dumps(a) for a in inv.callbacks.passthrough(run.task, texts))
         self._prepared[rid] = (tuple(found), args)
@@ -1160,7 +1168,7 @@ class _Hooks:
             else:
                 inputs[edge.param] = ("one", results[edge.producers[0]].value)
         outs, creates, keyed = self._outputs(rid)
-        scratch = tuple(s.name for s in spec.params if s.role == ir.SCRATCH)
+        scratch = tuple(s.name for s in spec.params if s.role == ir.Role.SCRATCH)
         prep = self._prep.pop(rid, None)
         self._warn_fstrings(spec)
         extra: dict = {}
@@ -1178,7 +1186,7 @@ class _Hooks:
                 "watch_locations": prep.watch_locations,
                 "skip": prep.skip,
             }
-        if spec.kind != ir.SOURCE:
+        if spec.kind != ir.Kind.SOURCE:
             extra["assignment"] = keys.assignment_digest(run.assignment, run.keyed)
             extra["values_text"] = tuple((n, e.text) for n, e in run.assignment if n in run.keyed)
         return protocol.WorkItem(
@@ -1208,13 +1216,17 @@ class _Hooks:
         inv = self.inv
         run = self.graph.runs[rid]
         spec = self.specs[run.task]
-        outs = tuple((s.name, inv.run_location(self.graph, rid)) for s in spec.params if s.role == ir.OUT)
-        made = inv.run_paths(self.graph, [rid], False)[0].writes if spec.kind != ir.SOURCE else ()
+        outs = tuple((s.name, inv.run_location(self.graph, rid)) for s in spec.params if s.role == ir.Role.OUT)
+        made = inv.run_paths(self.graph, [rid], False)[0].writes if spec.kind != ir.Kind.SOURCE else ()
         creates = tuple(
             (template, w.path)
-            for template, w in zip(spec.outputs.creates, (w for w in made if w.kind == ir.WRITE_CREATES), strict=True)
+            for template, w in zip(
+                spec.outputs.creates, (w for w in made if w.kind == ir.WriteKind.CREATES), strict=True
+            )
         )
-        out_template = next((s.default.text for s in spec.params if s.role == ir.OUT and s.default is not None), None)
+        out_template = next(
+            (s.default.text for s in spec.params if s.role == ir.Role.OUT and s.default is not None), None
+        )
         keyed = tuple(
             (path, _values_behind(run, template))
             for template, path in [(out_template, p) for _, p in outs] + list(creates)
@@ -1277,7 +1289,7 @@ class _Hooks:
             if not rerun:
                 header, states = self.planner.entry_facts(spec, prep.key, locations, keyed, read=read)
         facts = decide.Facts(
-            phase=decide.EXECUTE,
+            phase=decide.Phase.EXECUTE,
             kind=spec.kind,
             flags=flags,
             rerun=rerun,
@@ -1287,14 +1299,18 @@ class _Hooks:
             modifies=True if spec.outputs.modifies else None,
         )
         decision = decide.decide(facts)
-        if decision.outcome not in (decide.UP_TO_DATE, decide.RESTORE) or prep is None or header is None:
+        if (
+            decision.outcome not in (decide.Outcome.UP_TO_DATE, decide.Outcome.RESTORE)
+            or prep is None
+            or header is None
+        ):
             return None
         key = prep.key.hex()
         name = entries.entry_id(spec.id, key)
         entry = entries.read(inv.layout, spec.id, key, with_data=False)
         if entry is None:
             return None
-        if decision.outcome == decide.UP_TO_DATE:
+        if decision.outcome == decide.Outcome.UP_TO_DATE:
             if not restore.local_intact(entry, inv.index):
                 self._stale.add(rid)
                 return None
@@ -1338,7 +1354,7 @@ class _Hooks:
 
         return protocol.ResultEnvelope(
             run=rid,
-            status=protocol.OK,
+            status=protocol.Status.OK,
             value=entry.value,
             result_digest=entry.header.result,
             paths=entry.paths,
@@ -1361,7 +1377,7 @@ class _Hooks:
             return None
         for edge in self.graph.edges.get(run, ()):
             if edge.node is not None or any(
-                p not in results or results[p].status != protocol.OK for p in edge.producers
+                p not in results or results[p].status != protocol.Status.OK for p in edge.producers
             ):
                 return None
         prep = planner.prepare(run, results)
@@ -1373,7 +1389,7 @@ class _Hooks:
             return None
         return protocol.ResultEnvelope(
             run=run,
-            status=protocol.OK,
+            status=protocol.Status.OK,
             value=entry.value,
             result_digest=header.result,
             paths=entry.paths,
@@ -1394,9 +1410,9 @@ class _Hooks:
 
         flags = spec.flags
         return bool(
-            spec.kind != ir.SOURCE
-            and flags & ir.CACHED
-            and not flags & (ir.ALWAYS | ir.INTERACTIVE_FLAG)
+            spec.kind != ir.Kind.SOURCE
+            and flags & ir.Flag.CACHED
+            and not flags & (ir.Flag.ALWAYS | ir.Flag.INTERACTIVE)
             and not spec.outputs.modifies
         )
 
@@ -1408,7 +1424,7 @@ class _Hooks:
         inv = self.inv
         if inv.index is not None and envelope.outputs:
             inv.index.merge(envelope.outputs)
-        if envelope.restored and envelope.status == protocol.OK and envelope.entry:
+        if envelope.restored and envelope.status == protocol.Status.OK and envelope.entry:
             made = self.graph.runs[run]
             inv.used.append((envelope.entry, envelope.duration))
             inv.console.restored(_run_label(self.specs[made.task].name, made.own), envelope.started, envelope.duration)
@@ -1417,7 +1433,7 @@ class _Hooks:
         if self.planner is not None:
             self.planner.forget(run)
         assumed = self._assumed.pop(run, None)
-        if assumed is not None and envelope.status == protocol.OK and envelope.result_digest != assumed:
+        if assumed is not None and envelope.status == protocol.Status.OK and envelope.result_digest != assumed:
             name = self.specs[self.graph.runs[run].task].name
             raise UsageError(
                 f"the result of `{name}` is not the one its fan-out was planned from, because its inputs changed "
@@ -1460,7 +1476,7 @@ class _Hooks:
         found = {}
         for param, producer in node.awaiting:
             made = self.specs[self.graph.runs[producer].task]
-            kind = "source" if made.kind == ir.SOURCE else "task"
+            kind = "source" if made.kind == ir.Kind.SOURCE else "task"
             got = inv.callbacks.result_values(results[producer].value, self.specs[node.task].name, made.name, kind)
             if not isinstance(got, list):
                 raise UsageError(got.message)
@@ -1473,7 +1489,7 @@ class _Hooks:
         from zest.exec import protocol
         from zest.state import logs
 
-        if record.kind == logs.WARNING:
+        if record.kind == logs.LogKind.WARNING:
             text = record.data.decode(errors="replace")
             if protocol.UNMATCHED_LOCAL in text:
                 if text in self._local_warned:
@@ -1595,7 +1611,7 @@ class _Hooks:
                 if (
                     name in linked
                     and slot is not None
-                    and slot.role in (ir.VALUE, ir.INTERACTIVE)
+                    and slot.role in (ir.Role.VALUE, ir.Role.INTERACTIVE)
                     and not values.reads_back_text(slot, enc, directory, spec.name, inv.cwd)
                 ):
                     return self._again(self._index()[rid][0])
@@ -1623,7 +1639,7 @@ class _Hooks:
             return any(found.get(name) == text and (not dot or spec.name == owner) for spec, found in owners)
 
         given = tuple(f"{key}={text}" for key, text in self.graph.raw.items() if taken(key, text))
-        passthrough = any(s.role == ir.ARGS for spec, _ in owners for s in spec.params)
+        passthrough = any(s.role == ir.Role.ARGS for spec, _ in owners for s in spec.params)
         run = self.graph.runs[rid]
         typed = self.typed.get(run.task) or inv.typed_name(self.specs[run.task])
         return inv.rerun_command(typed, given, passthrough)

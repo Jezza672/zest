@@ -173,7 +173,7 @@ class Callbacks:
         from zest.frontend import values
 
         _, decl = self.tasks[task]
-        slot = next(s for s in self.slots[task].values() if s.role == ir.ARGS)
+        slot = next(s for s in self.slots[task].values() if s.role == ir.Role.ARGS)
         return [values.convert_argument(slot, t, self.cwd, decl.name, self._cache) for t in texts]
 
     def each(self, callback: str, assignment: tuple[tuple[str, Encoded], ...]) -> list[Encoded] | Error:

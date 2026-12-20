@@ -20,11 +20,11 @@ def layout(tmp_path):
 
 def stored(layout, tmp_path, location, files, key="ab" * 32):
     """Store an entry holding `files`, a mapping from a relative path to content, in `location`; return it as read."""
-    out = [entries.OutFile("", entries.DIR, 0o755)]
+    out = [entries.OutFile("", entries.FileKind.DIR, 0o755)]
     for rel, data in files.items():
         src = tmp_path / ("src-" + rel.replace("/", "_"))
         src.write_bytes(data)
-        out.append(entries.OutFile(rel, entries.FILE, 0o644, len(data), b"d" * 32, None, str(src)))
+        out.append(entries.OutFile(rel, entries.FileKind.FILE, 0o644, len(data), b"d" * 32, None, str(src)))
     new = entries.NewEntry(
         "t",
         "tid",
@@ -164,8 +164,13 @@ def test_a_restore_writes_a_complete_manifest_naming_the_entry(layout, tmp_path)
     restore.restore(layout, entry, "run-1", NAME, {out: behind})
     manifest = manifests.read(layout, out)
     assert manifest is not None
-    assert (manifest.state, manifest.entry, manifest.run, manifest.values) == (manifests.WRITTEN, NAME, "run-1", behind)
-    assert facts.location_state(layout, out, NAME, True) == facts.HOLDS
+    assert (manifest.state, manifest.entry, manifest.run, manifest.values) == (
+        manifests.ManifestState.WRITTEN,
+        NAME,
+        "run-1",
+        behind,
+    )
+    assert facts.location_state(layout, out, NAME, True) == facts.LocationState.HOLDS
 
 
 # `local=` outputs -----------------------------------------------------------------------------------------
@@ -196,10 +201,10 @@ def local_entry(layout, tmp_path, location, digest=b"w" * 32):
     small = tmp_path / "report.txt"
     small.write_bytes(b"passed")
     files = (
-        entries.OutFile("", entries.DIR, 0o755),
-        entries.OutFile("waves", entries.DIR, 0o755),
-        entries.OutFile("waves/big.vcd", entries.FILE, 0o644, 5000, digest, None, str(big), local=True),
-        entries.OutFile("report.txt", entries.FILE, 0o644, 6, b"r" * 32, None, str(small)),
+        entries.OutFile("", entries.FileKind.DIR, 0o755),
+        entries.OutFile("waves", entries.FileKind.DIR, 0o755),
+        entries.OutFile("waves/big.vcd", entries.FileKind.FILE, 0o644, 5000, digest, None, str(big), local=True),
+        entries.OutFile("report.txt", entries.FileKind.FILE, 0o644, 6, b"r" * 32, None, str(small)),
     )
     new = entries.NewEntry(
         "t", "tid", "cd" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {}, [entries.OutLocation(location, files)]
@@ -311,16 +316,18 @@ def test_a_location_being_written_is_never_up_to_date(layout, tmp_path):
     os.makedirs(out)
     manifests.begin(layout, out, "r")
     for check_files in (False, True):
-        assert facts.location_state(layout, out, NAME, check_files) == facts.BEING_WRITTEN
+        assert facts.location_state(layout, out, NAME, check_files) == facts.LocationState.BEING_WRITTEN
     state = facts.location_state(layout, out, NAME, False)
     outcome = decide.decide(decide_facts([state])).outcome
-    assert outcome == decide.RESTORE
+    assert outcome == decide.Outcome.RESTORE
 
 
 def decide_facts(states):
-    from zest.core.ir import CACHED
+    from zest.core.ir import Flag, Kind
 
-    return decide.Facts(kind=0, flags=CACHED, key=b"k", entry=object(), locations=tuple(states), phase=decide.EXECUTE)
+    return decide.Facts(
+        kind=Kind.TASK, flags=Flag.CACHED, key=b"k", entry=object(), locations=tuple(states), phase=decide.Phase.EXECUTE
+    )
 
 
 def test_planning_reads_the_manifest_alone_and_execution_compares_every_file(layout, tmp_path):
@@ -328,9 +335,9 @@ def test_planning_reads_the_manifest_alone_and_execution_compares_every_file(lay
     put(f"{out}/a.txt", "x")
     manifests.finish(layout, out, "r", entry=NAME)
     put(f"{out}/extra.txt", "x")
-    assert facts.location_state(layout, out, NAME, False) == facts.HOLDS
-    assert facts.location_state(layout, out, NAME, True) == facts.OTHER
-    assert facts.location_state(layout, out, "other/entry", False) == facts.OTHER
+    assert facts.location_state(layout, out, NAME, False) == facts.LocationState.HOLDS
+    assert facts.location_state(layout, out, NAME, True) == facts.LocationState.OTHER
+    assert facts.location_state(layout, out, "other/entry", False) == facts.LocationState.OTHER
 
 
 # a file edited, or an entry lost, while a restore is under way ------------------------------------------------
@@ -345,9 +352,9 @@ def stored_in_two(layout, tmp_path, first, second):
         [
             entries.OutLocation(
                 first,
-                (entries.OutFile("", entries.DIR, 0o755), entries.OutFile("a.txt", entries.FILE, 0o644, 1, b"a" * 32, None, str(tmp_path / "src-a"))),
+                (entries.OutFile("", entries.FileKind.DIR, 0o755), entries.OutFile("a.txt", entries.FileKind.FILE, 0o644, 1, b"a" * 32, None, str(tmp_path / "src-a"))),
             ),
-            entries.OutLocation(second, (entries.OutFile("", entries.FILE, 0o644, 1, b"c" * 32, None, str(tmp_path / "src-c")),)),
+            entries.OutLocation(second, (entries.OutFile("", entries.FileKind.FILE, 0o644, 1, b"c" * 32, None, str(tmp_path / "src-c")),)),
         ],
     )  # fmt: skip
     entries.store(layout, new)
@@ -452,9 +459,9 @@ def test_an_entry_lost_during_a_restore_leaves_nothing_that_is_rescued_or_up_to_
     with pytest.raises(entries.EntryGone):
         restore.restore(layout, entry, "run-1", NAME, {out: behind})
     manifest = manifests.read(layout, out)
-    assert manifest is not None and manifest.state == manifests.WRITTEN and manifest.entry is None
+    assert manifest is not None and manifest.state == manifests.ManifestState.WRITTEN and manifest.entry is None
     assert manifest.values == behind
-    assert facts.location_state(layout, out, NAME, True) == facts.OTHER
+    assert facts.location_state(layout, out, NAME, True) == facts.LocationState.OTHER
     assert restore.empty(layout, out, manifest) == []
 
 
@@ -464,9 +471,9 @@ def test_a_restore_stopped_by_a_late_edit_leaves_no_location_being_written(layou
     (tmp_path / "src-1").write_bytes(b"1")
     (tmp_path / "src-2").write_bytes(b"2")
     files = (
-        entries.OutFile("", entries.DIR, 0o755),
-        entries.OutFile("a.txt", entries.FILE, 0o644, 1, b"a" * 32, None, str(tmp_path / "src-1")),
-        entries.OutFile("z.txt", entries.FILE, 0o644, 1, b"z" * 32, None, str(tmp_path / "src-2")),
+        entries.OutFile("", entries.FileKind.DIR, 0o755),
+        entries.OutFile("a.txt", entries.FileKind.FILE, 0o644, 1, b"a" * 32, None, str(tmp_path / "src-1")),
+        entries.OutFile("z.txt", entries.FileKind.FILE, 0o644, 1, b"z" * 32, None, str(tmp_path / "src-2")),
     )
     new = entries.NewEntry(
         "t", "tid", "ef" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {},
@@ -495,7 +502,7 @@ def test_a_restore_stopped_by_a_late_edit_leaves_no_location_being_written(layou
     assert Path(second, "a.txt").read_text() == "an edit saved while the restore ran"
     for location in (first, second):
         manifest = manifests.read(layout, location)
-        assert manifest is not None and manifest.state == manifests.WRITTEN
+        assert manifest is not None and manifest.state == manifests.ManifestState.WRITTEN
     stopped = manifests.read(layout, second)
     assert stopped is not None and stopped.entry is None
     moved = restore.empty(layout, second, stopped)
@@ -525,7 +532,7 @@ def test_a_change_of_metadata_alone_is_not_an_edit(layout, tmp_path):
     manifests.finish(layout, out, "r", entry=NAME)
     os.link(f"{out}/a.txt", tmp_path / "second-name")  # moves the change time only
     assert restore.blocked(layout, entry) == []
-    assert facts.location_state(layout, out, NAME, True) == facts.HOLDS
+    assert facts.location_state(layout, out, NAME, True) == facts.LocationState.HOLDS
 
 
 def test_a_local_output_of_the_location_is_not_removed_by_restoring_an_entry_without_it(layout, tmp_path):
@@ -627,7 +634,7 @@ def test_a_restore_that_cant_finish_leaves_nothing_of_its_own_in_the_way(layout,
         with pytest.raises(OSError):
             restore.restore(layout, entry, "run-1", NAME, {})
     manifest = manifests.read(layout, out)
-    assert manifest is not None and manifest.state == manifests.WRITTEN and manifest.entry is None
+    assert manifest is not None and manifest.state == manifests.ManifestState.WRITTEN and manifest.entry is None
     assert restore.blocked(layout, entry) == []
     restore.restore(layout, entry, "run-1", NAME, {})
     assert Path(out, "b.txt").read_text() == "B"
@@ -655,7 +662,7 @@ def test_a_local_file_edited_after_it_was_hashed_isnt_stored(layout, tmp_path):
     path.write_bytes(b"W")
     seen = hashing.stat_key(os.stat(path))
     path.write_bytes(b"edited")
-    files = (entries.OutFile("big.vcd", entries.FILE, 0o644, 1, b"w" * 32, None, str(path), "", seen, True),)
+    files = (entries.OutFile("big.vcd", entries.FileKind.FILE, 0o644, 1, b"w" * 32, None, str(path), "", seen, True),)
     new = entries.NewEntry(
         "t", "tid", "12" * 32, (), b"r" * 32, 1.0, 100.0, None, (), b"v", (), {},
         [entries.OutLocation(str(tmp_path), files)],

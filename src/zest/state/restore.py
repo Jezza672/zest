@@ -176,7 +176,7 @@ def blocked(layout: Layout, entry: entries.Entry) -> list[str]:
                 found.append(location)
             continue
         for rel, info in sorted(manifests.scan(location).items()):
-            if not rel or info.kind == manifests.DIR or rel in kept:
+            if not rel or info.kind == entries.FileKind.DIR or rel in kept:
                 continue
             path = os.path.join(location, rel)
             if not manifests.has_copy(old, rel, path, info):
@@ -223,7 +223,7 @@ def restore(
         root = next((f for f in files if not f.rel), None)
         written: dict[str, manifests.FileStat] = {}
         try:
-            if root is not None and root.kind == entries.FILE:
+            if root is not None and root.kind == entries.FileKind.FILE:
                 _clear_file(location, old, not force)
             else:
                 empty(layout, location, old, kept, destroy=True, verify=not force)
@@ -264,7 +264,7 @@ def _record_local(
             continue
         if old is not None and manifests.accounts_for(old, f.rel, path, now):
             written[f.rel] = now._replace(digest=old.files[f.rel].digest, local=True)
-        elif now.kind == manifests.FILE and f.digest is not None and _digest_of(path, index) == f.digest:
+        elif now.kind == entries.FileKind.FILE and f.digest is not None and _digest_of(path, index) == f.digest:
             written[f.rel] = now._replace(digest=f.digest.hex(), local=True)
 
 
@@ -303,7 +303,7 @@ def _write(
             path = location if not f.rel else os.path.join(location, f.rel)
             if f.local:
                 continue
-            if f.kind == entries.DIR:
+            if f.kind == entries.FileKind.DIR:
                 os.makedirs(path, exist_ok=True)
                 dirs.append((f.rel, path, f.mode))
                 continue
@@ -313,7 +313,7 @@ def _write(
                     os.unlink(path)
             _create(entry, f, path)
             now = manifests.stat_of(path, os.lstat(path))
-            written[f.rel] = now._replace(digest=(f.digest or b"").hex()) if f.kind == entries.FILE else now
+            written[f.rel] = now._replace(digest=(f.digest or b"").hex()) if f.kind == entries.FileKind.FILE else now
             if index is not None and f.digest is not None:
                 index.record(path, stat_key(os.stat(path)), f.digest, f.fingerprint)
         for _, path, mode in reversed(dirs):
@@ -330,7 +330,7 @@ def _write(
 
 def _create(entry: entries.Entry, f: entries.StoredFile, path: str) -> None:
     """Create the file or link `f` at `path`, which must not exist. A file that can't be written in full is removed."""
-    if f.kind == entries.LINK:
+    if f.kind == entries.FileKind.LINK:
         os.symlink(f.target, path)
         return
     try:

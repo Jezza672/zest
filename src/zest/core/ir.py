@@ -5,111 +5,193 @@ and the fields for parameters, links and outputs.
 """
 
 import hashlib
-from collections import namedtuple
+from enum import IntEnum, IntFlag
+from typing import NamedTuple
+
+from zest.core.encoding import Encoded
 
 IR_VERSION = 1
 
-# Kind
-TASK = 0
-SOURCE = 1
 
-# Flags, as a bit set
-CACHED = 1
-ALWAYS = 2
-INTERACTIVE_FLAG = 4
-TEST = 8
-HIDDEN = 16
-REQUIRED = 32
+class Kind(IntEnum):
+    """What a spec declares."""
 
-# ParamSlot roles
-VALUE = 0
-NEEDS = 1
-OUT = 2
-SCRATCH = 3
-ARGS = 4
-INTERACTIVE = 5
+    TASK = 0
+    SOURCE = 1
 
-# Where the values of an `each` come from
-EACH_LIST = 0  # values given in the declaration
-EACH_CALLBACK = 1  # a function of parameters, called in the invoker
-EACH_TASK = 2  # the result of a task or source
 
-# Write kinds
-WRITE_OUT = 0  # an output directory
-WRITE_CREATES = 1  # a `@creates` path
-WRITE_MODIFIES = 2  # the directory a `@modifies` pattern starts from
+class Flag(IntFlag):
+    """Properties of a task, combined as a bit set."""
+
+    CACHED = 1
+    ALWAYS = 2
+    INTERACTIVE = 4
+    TEST = 8
+    HIDDEN = 16
+    REQUIRED = 32
+
+
+class Role(IntEnum):
+    """What a parameter of a task receives."""
+
+    VALUE = 0
+    NEEDS = 1
+    OUT = 2
+    SCRATCH = 3
+    ARGS = 4
+    INTERACTIVE = 5
+
+
+class EachKind(IntEnum):
+    """Where the values of an `each` come from."""
+
+    LIST = 0  # values given in the declaration
+    CALLBACK = 1  # a function of parameters, called in the invoker
+    TASK = 2  # the result of a task or source
+
+
+class WriteKind(IntEnum):
+    """What a run writes at a path."""
+
+    OUT = 0  # an output directory
+    CREATES = 1  # a `@creates` path
+    MODIFIES = 2  # the directory a `@modifies` pattern starts from
+
 
 TaskId = str
 RunId = str
 
 
 def task_id(full_path: str) -> TaskId:
-    """The id of a task: the hex digest of its full path."""
+    """Return the id of a task: the hex digest of its full path.
+
+    Args:
+        full_path: The task's absolute Zestfile path, a colon and its name.
+
+    Returns:
+        The SHA-256 digest of `full_path` in hex.
+    """
     return hashlib.sha256(full_path.encode()).hexdigest()
 
 
-# Plain tuples rather than `typing.NamedTuple` or dataclasses: on Python 3.14 those import `annotationlib`
-# and `ast`, which the fast path mustn't (R18).
+class Locator(NamedTuple):
+    """How a worker finds a task again."""
 
-Locator = namedtuple("Locator", "zestfile module name directory", defaults=("",))
-Locator.__doc__ = (
-    "How a worker finds a task again: the path of the Zestfile it loads, that Zestfile's module, the object's "
-    "name (see `frontend.loader.find`) and the directory the code runs in, which is the Zestfile's own when it "
-    "is empty."
-)
-
-ParamSlot = namedtuple(
-    "ParamSlot",
-    "name role type_ref default keyed settable sweep shared fixed",
-    defaults=(VALUE, "", None, True, True, None, False, False),
-)
-ParamSlot.__doc__ = (
-    "A parameter of a task. `type_ref` names its converter, `default` is the encoded default (None when the "
-    "parameter is required), `keyed` is False for `Unkeyed`, `settable` says whether a command-line value can "
-    "reach it, `shared` is True when a `@parameter` of the Zestfile defines it, and `fixed` is True when `bind` "
-    "gave it its value. `sweep` is the `Each` that a parameter declared as `seed: int = each(...)` sweeps by "
-    "default."
-)
-
-Each = namedtuple(
-    "Each",
-    "param kind values target callback args",
-    defaults=(EACH_LIST, (), None, None, ()),
-)
-Each.__doc__ = """The values a swept parameter takes. `values` are `Encoded` for EACH_LIST; `target` is a task key for
-EACH_TASK; `callback` names a function for EACH_CALLBACK, which takes the parameters named in `args`."""
-
-Choose = namedtuple("Choose", "param branches default", defaults=((), None))
-Choose.__doc__ = """A dependency picked by the value of the parameter `param`: `branches` are (choice, task key) pairs and
-`default` an `Encoded` or None."""
-
-Link = namedtuple("Link", "param target fixed each choose", defaults=(None, None, (), (), None))
-Link.__doc__ = """A dependency. `param` is the parameter that receives its result, None for the decorator form.
-`target` is a task key, None when `choose` picks it. `fixed` are (name, Encoded) pairs and `each` is a tuple of
-`Each`, one per swept parameter."""
-Outputs = namedtuple("Outputs", "template creates modifies local fingerprint", defaults=(None, (), (), (), None))
-Outputs.__doc__ = """What a task declares it writes. `template` is the text of its `Out` template, None for the default
-directory; `creates` and `modifies` are path templates and patterns, relative to the Zestfile."""
-
-Write = namedtuple("Write", "path kind hashed", defaults=(WRITE_OUT, False))
-Write.__doc__ = """A place a run writes: an absolute path, one of the WRITE_ kinds, and whether the path comes from a
-hash of the run's keyed values (the default directory, or a template that uses `{hash}`)."""
+    zestfile: str
+    """The path of the Zestfile the worker loads."""
+    module: str
+    """That Zestfile's module."""
+    name: str
+    """The object's name (see `frontend.loader.find`)."""
+    directory: str = ""
+    """The directory the code runs in; the Zestfile's own when empty."""
 
 
-class TaskSpec(
-    namedtuple(
-        "TaskSpec",
-        "id full_path locator kind flags name doc params links outputs uses runs_on version marks code_digest key named",
-        defaults=("", (), (), Outputs(), (), (), None, (), None, "", True),
-    )
-):
-    """A task as plain data. `full_path` is the absolute Zestfile path, a colon and the task's name (§2).
+class Each(NamedTuple):
+    """The values a swept parameter takes."""
 
-    `key` is the spec's key in the table of an invocation; it is empty when that is the `id`. An alias made
-    with `bind` shares the original's `id` and `full_path`, and has a key of its own. `named` is False for a
-    task or source that can't be run or listed by name: one bound to a name starting with `_`, or to no name."""
+    param: str
+    kind: EachKind = EachKind.LIST
+    values: tuple[Encoded, ...] = ()
+    """`Encoded` values, for EachKind.LIST."""
+    target: str | None = None
+    """A task key, for EachKind.TASK."""
+    callback: str | None = None
+    """Names a function, for EachKind.CALLBACK."""
+    args: tuple[str, ...] = ()
+    """The parameters the callback takes."""
 
-    __slots__ = ()
+
+class Choose(NamedTuple):
+    """A dependency picked by the value of the parameter `param`."""
+
+    param: str
+    branches: tuple[tuple[str, str], ...] = ()
+    """(choice, task key) pairs."""
+    default: Encoded | None = None
+
+
+class ParamSlot(NamedTuple):
+    """A parameter of a task."""
+
+    name: str
+    role: Role = Role.VALUE
+    type_ref: str = ""
+    """Names the parameter's converter."""
+    default: Encoded | None = None
+    """The encoded default; None when the parameter is required."""
+    keyed: bool = True
+    """False for `Unkeyed`."""
+    settable: bool = True
+    """Whether a command-line value can reach the parameter."""
+    sweep: Each | None = None
+    """The `Each` that a parameter declared as `seed: int = each(...)` sweeps by default."""
+    shared: bool = False
+    """True when a `@parameter` of the Zestfile defines it."""
+    fixed: bool = False
+    """True when `bind` gave it its value."""
+
+
+class Link(NamedTuple):
+    """A dependency."""
+
+    param: str | None = None
+    """The parameter that receives the result; None for the decorator form."""
+    target: str | None = None
+    """A task key; None when `choose` picks it."""
+    fixed: tuple[tuple[str, Encoded], ...] = ()
+    """(name, Encoded) pairs."""
+    each: tuple[Each, ...] = ()
+    """One per swept parameter."""
+    choose: Choose | None = None
+
+
+class Outputs(NamedTuple):
+    """What a task declares it writes."""
+
+    template: str | None = None
+    """The text of its `Out` template; None for the default directory."""
+    creates: tuple[str, ...] = ()
+    """Path templates, relative to the Zestfile."""
+    modifies: tuple[str, ...] = ()
+    """Patterns, relative to the Zestfile."""
+    local: tuple[str, ...] = ()
+    fingerprint: str | None = None
+
+
+class Write(NamedTuple):
+    """A place a run writes."""
+
+    path: str
+    """An absolute path."""
+    kind: WriteKind = WriteKind.OUT
+    hashed: bool = False
+    """The path comes from a hash of the run's keyed values (the default directory, or `{hash}`)."""
+
+
+class TaskSpec(NamedTuple):
+    """A task as plain data."""
+
+    id: TaskId
+    full_path: str
+    """The absolute Zestfile path, a colon and the task's name (wiki Architecture §2)."""
+    locator: Locator
+    kind: Kind
+    flags: Flag
+    name: str
+    doc: str = ""
+    params: tuple[ParamSlot, ...] = ()
+    links: tuple[Link, ...] = ()
+    outputs: Outputs = Outputs()
+    uses: tuple[str, ...] = ()
+    runs_on: tuple[str, ...] = ()
+    version: str | None = None
+    marks: tuple[str, ...] = ()
+    code_digest: str | None = None
+    key: str = ""
+    """The spec's key in the table of an invocation; empty when that is the `id`."""
+    named: bool = True
+    """False for a task or source that can't be run or listed by name: one bound to a name starting with `_`, or to no name."""
 
     @property
     def table_key(self) -> TaskId:
@@ -118,7 +200,8 @@ class TaskSpec(
 
     @property
     def hidden(self) -> bool:
-        return bool(self.flags & HIDDEN)
+        """Whether the task is left out of listings."""
+        return bool(self.flags & Flag.HIDDEN)
 
     @property
     def summary(self) -> str:

@@ -10,16 +10,25 @@ import os
 import struct
 import threading
 import time
+from enum import Enum
 from typing import NamedTuple
 
 from zest.state import atomic
 from zest.state.layout import Layout
 
-STDOUT = b"o"
-STDERR = b"e"
-QUIET_STDOUT = b"q"
-QUIET_STDERR = b"r"
-WARNING = b"w"
+
+class LogKind(bytes, Enum):
+    """The one-byte tag of a log record, as written to the log file.
+
+    The members are bytes because `struct` packs the tag as one byte.
+    """
+
+    STDOUT = b"o"
+    STDERR = b"e"
+    QUIET_STDOUT = b"q"
+    QUIET_STDERR = b"r"
+    WARNING = b"w"
+
 
 HEADER = struct.Struct(">cdI")
 
@@ -31,7 +40,7 @@ class LogRecord(NamedTuple):
 
     @property
     def quiet(self) -> bool:
-        return self.kind in (QUIET_STDOUT, QUIET_STDERR)
+        return self.kind in (LogKind.QUIET_STDOUT, LogKind.QUIET_STDERR)
 
 
 class LogWriter:
@@ -42,7 +51,7 @@ class LogWriter:
         self._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         self._lock = threading.Lock()
 
-    def write(self, kind: bytes, data: bytes) -> None:
+    def write(self, kind: LogKind, data: bytes) -> None:
         if not data:
             return
         record = HEADER.pack(kind, time.time(), len(data)) + data

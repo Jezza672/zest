@@ -27,7 +27,7 @@ def warn(text: str) -> None:
         print(f"warning: {text}", file=sys.stderr)
     else:
         cap.warnings.append(text)
-        cap.writer.write(logs.WARNING, text.encode())
+        cap.writer.write(logs.LogKind.WARNING, text.encode())
 
 
 class Capture:
@@ -52,7 +52,7 @@ class Capture:
         os.close(err_w)
         for fd in (out_r, err_r, self._wake_r):
             os.set_blocking(fd, False)
-        self._readers = {out_r: logs.STDOUT, err_r: logs.STDERR}
+        self._readers = {out_r: logs.LogKind.STDOUT, err_r: logs.LogKind.STDERR}
         self._thread = threading.Thread(target=self._pump, name="zest-capture", daemon=True)
         self._thread.start()
         reconfigure = getattr(sys.stdout, "reconfigure", None)
@@ -111,4 +111,6 @@ def write_quiet(stream: bytes, data: bytes) -> None:
     """Output that is in the log but not displayed."""
     cap = _current
     if cap is not None:
-        cap.writer.write(logs.QUIET_STDOUT if stream == logs.STDOUT else logs.QUIET_STDERR, data)
+        cap.writer.write(
+            logs.LogKind.QUIET_STDOUT if stream == logs.LogKind.STDOUT else logs.LogKind.QUIET_STDERR, data
+        )

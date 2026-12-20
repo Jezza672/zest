@@ -58,12 +58,12 @@ def test_parameters_roles_defaults_and_unkeyed(project):
         """,
     )
     s = slots(specs["t"])
-    assert s["top"].role == ir.VALUE and s["top"].default is None and s["top"].type_ref == "str"
+    assert s["top"].role == ir.Role.VALUE and s["top"].default is None and s["top"].type_ref == "str"
     assert s["width"].default.text == "32" and s["width"].type_ref == "int"
     assert s["jobs"].keyed is False and s["jobs"].type_ref == "int"
-    assert s["srcs"].role == ir.NEEDS and not s["srcs"].settable
-    assert s["args"].role == ir.ARGS and not s["args"].settable
-    assert s["out"].role == ir.OUT and s["tmp"].role == ir.SCRATCH
+    assert s["srcs"].role == ir.Role.NEEDS and not s["srcs"].settable
+    assert s["args"].role == ir.Role.ARGS and not s["args"].settable
+    assert s["out"].role == ir.Role.OUT and s["tmp"].role == ir.Role.SCRATCH
     assert s["recipe"].default.text == str(project / "flows" / "x.cfg")  # against the Zestfile's directory
     assert [p.name for p in specs["t"].params][:3] == ["top", "width", "jobs"]
 
@@ -89,7 +89,7 @@ def test_links_fixed_values_each_and_decorator_form(project):
     assert a.param == "a" and a.target == specs["sim"].id
     assert [(n, e.text) for n, e in a.fixed] == [("width", "8")]
     [each] = a.each
-    assert each.param == "seed" and each.kind == ir.EACH_LIST and [e.text for e in each.values] == ["0", "1", "2"]
+    assert each.param == "seed" and each.kind == ir.EachKind.LIST and [e.text for e in each.values] == ["0", "1", "2"]
     assert [(n, e.text) for n, e in b.fixed] == [("seed", "5")] and b.each == ()
 
 
@@ -117,9 +117,9 @@ def test_each_over_a_task_and_over_a_function(project):
         """,
     )
     [ea] = specs["a"].links[0].each
-    assert ea.kind == ir.EACH_TASK and ea.target == specs["props"].id
+    assert ea.kind == ir.EachKind.TASK and ea.target == specs["props"].id
     [eb] = specs["b"].links[0].each
-    assert eb.kind == ir.EACH_CALLBACK and eb.args == ("n",)
+    assert eb.kind == ir.EachKind.CALLBACK and eb.args == ("n",)
     assert "n" in slots(specs["b"]) and slots(specs["b"])["n"].default is None  # `n` becomes a parameter
     three = cb.values.encode(3)
     assert [e.text for e in cb.each(eb.callback, (("n", three),))] == ["0", "1", "2"]
@@ -148,7 +148,7 @@ def test_a_self_sweep_is_a_slot_with_a_sweep_and_no_default(project):
         """,
     )
     seed = slots(specs["sim"])["seed"]
-    assert seed.default is None and seed.sweep.kind == ir.EACH_LIST and len(seed.sweep.values) == 4
+    assert seed.default is None and seed.sweep.kind == ir.EachKind.LIST and len(seed.sweep.values) == 4
 
 
 def test_choose_adds_a_parameter_with_the_choices(project):
@@ -178,7 +178,7 @@ def test_needs_must_name_a_task_of_the_zestfile(project):
 
 def test_a_source_is_hidden_and_always_evaluated(project):
     _, specs, _ = lowered(project, "from zest import source\n@source\ndef s(): return 1\n")
-    assert specs["s"].kind == ir.SOURCE and specs["s"].hidden and specs["s"].flags & ir.ALWAYS
+    assert specs["s"].kind == ir.Kind.SOURCE and specs["s"].hidden and specs["s"].flags & ir.Flag.ALWAYS
 
 
 def test_cached_with_and_without_arguments(project):
@@ -192,7 +192,7 @@ def test_cached_with_and_without_arguments(project):
         def b(): pass
         """,
     )
-    assert specs["a"].flags & ir.CACHED and specs["b"].flags & ir.CACHED
+    assert specs["a"].flags & ir.Flag.CACHED and specs["b"].flags & ir.Flag.CACHED
 
 
 def test_an_unencodable_default_is_a_stand_in_the_task_takes_from_its_own_signature(
@@ -294,7 +294,7 @@ def test_the_runtime_passes_values_results_mappings_and_directories(project):
         outs=(("out", str(out)),),
         scratch=("tmp",),
     )
-    assert envelope.status == protocol.OK, envelope.error
+    assert envelope.status == protocol.Status.OK, envelope.error
     assert pickle.loads(envelope.value) == [
         8,
         "single",
@@ -460,6 +460,7 @@ def test_relative_paths_in_links_are_made_absolute_against_the_zestfile(project)
 @pytest.mark.parametrize("result", [[1, 2], (1, 2), range(1, 3)])
 def test_result_values_reads_an_ordered_collection_of_values(result):
     got = Callbacks().result_values(pickle.dumps(result))
+    assert not isinstance(got, Error)
     assert [e.text for e in got] == ["1", "2"]
 
 

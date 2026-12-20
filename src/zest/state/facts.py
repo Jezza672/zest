@@ -6,15 +6,23 @@ a location's manifest; it opens nothing else.
 
 import os
 from collections.abc import Mapping, Sequence
+from enum import StrEnum
 
 from zest.state import entries, manifests
 from zest.state.layout import Layout
 
-# The state of an output location, relative to an entry.
-HOLDS = "holds"  # the manifest names the entry and every file is as the manifest lists it
-BEING_WRITTEN = "being-written"  # a writer replaced the manifest and hasn't finished
-OTHER = "other"  # the location holds something else, or there is no manifest and the location exists
-MISSING = "missing"  # no manifest and nothing at the location
+
+class LocationState(StrEnum):
+    """The state of an output location, relative to an entry.
+
+    `core.decide.LocationState` has the same members. Each is declared where it is used because `core` and `state`
+    don't depend on each other (wiki Architecture §1, Layers); the values are the strings that cross between them.
+    """
+
+    HOLDS = "holds"  # the manifest names the entry and every file is as the manifest lists it
+    BEING_WRITTEN = "being-written"  # a writer replaced the manifest and hasn't finished
+    OTHER = "other"  # the location holds something else, or there is no manifest and the location exists
+    MISSING = "missing"  # no manifest and nothing at the location
 
 
 def lookup(layout: Layout, task_id: str, task: str, key: str, values: entries.Values) -> entries.Header | None:
@@ -28,7 +36,7 @@ def lookup(layout: Layout, task_id: str, task: str, key: str, values: entries.Va
     return header
 
 
-def location_state(layout: Layout, location: str, entry: str | None, check_files: bool) -> str:
+def location_state(layout: Layout, location: str, entry: str | None, check_files: bool) -> LocationState:
     """How `location` stands against the entry named `entry`.
 
     With `check_files`, every file is compared with the manifest by its stat, and an extra file makes the
@@ -37,17 +45,19 @@ def location_state(layout: Layout, location: str, entry: str | None, check_files
     return state_against(location, manifests.read(layout, location), entry, check_files)
 
 
-def state_against(location: str, manifest: manifests.Manifest | None, entry: str | None, check_files: bool) -> str:
+def state_against(
+    location: str, manifest: manifests.Manifest | None, entry: str | None, check_files: bool
+) -> LocationState:
     """`location_state` for a location whose manifest has been read already: `manifest`, None when it has none."""
     if manifest is None:
-        return OTHER if os.path.lexists(location) else MISSING
-    if manifest.state == manifests.BEING_WRITTEN:
-        return BEING_WRITTEN
+        return LocationState.OTHER if os.path.lexists(location) else LocationState.MISSING
+    if manifest.state == manifests.ManifestState.BEING_WRITTEN:
+        return LocationState.BEING_WRITTEN
     if entry is None or manifest.entry != entry:
-        return OTHER
+        return LocationState.OTHER
     if check_files and not manifests.matches(location, manifest):
-        return OTHER
-    return HOLDS
+        return LocationState.OTHER
+    return LocationState.HOLDS
 
 
 def location_states(
@@ -56,7 +66,7 @@ def location_states(
     entry: str | None,
     check_files: bool,
     read: Mapping[str, manifests.Manifest | None] | None = None,
-) -> tuple[str, ...]:
+) -> tuple[LocationState, ...]:
     """`location_state` for each of `locations`. A location in `read` isn't read again: the mapping holds its
     manifest, None when it has none."""
     known = read or {}

@@ -14,8 +14,9 @@ Component names:
 """
 
 import hashlib
-from collections import namedtuple
 from collections.abc import Iterable, Mapping
+from enum import StrEnum
+from typing import NamedTuple
 
 from zest.core.encoding import Encoded
 
@@ -23,13 +24,23 @@ FORMAT = 1  # the version of Zest's key format; it is the `key-format` component
 
 ComponentMap = Mapping[str, bytes]
 
-ADDED = "added"
-REMOVED = "removed"
-CHANGED = "changed"
 
-Change = namedtuple("Change", "name kind old new")
-Change.__doc__ = """One component that differs between two maps. `kind` is ADDED, REMOVED or CHANGED; `old` and `new`
-are the component's bytes, None where it is missing."""
+class ChangeKind(StrEnum):
+    """How a component differs between two maps."""
+
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+
+
+class Change(NamedTuple):
+    """One component that differs between two maps."""
+
+    name: str
+    kind: ChangeKind
+    old: bytes | None
+    """The component's bytes; None where it is missing."""
+    new: bytes | None
 
 
 def _frame(*parts: bytes) -> bytes:
@@ -51,7 +62,7 @@ def diff(old: ComponentMap, new: ComponentMap) -> list[Change]:
         before, after = old.get(name), new.get(name)
         if before == after:
             continue
-        kind = ADDED if before is None else REMOVED if after is None else CHANGED
+        kind = ChangeKind.ADDED if before is None else ChangeKind.REMOVED if after is None else ChangeKind.CHANGED
         changes.append(Change(name, kind, before, after))
     return changes
 

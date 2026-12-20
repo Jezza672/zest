@@ -99,15 +99,15 @@ def test_snapshot_round_trip(tmp_path):
 def test_log_records_round_trip_and_partial_ones_wait(tmp_path):
     path = str(tmp_path / "log")
     writer = logs.LogWriter(path)
-    writer.write(logs.STDOUT, b"hello\n")
-    writer.write(logs.QUIET_STDOUT, b"secret\n")
-    writer.write(logs.WARNING, b"careful")
+    writer.write(logs.LogKind.STDOUT, b"hello\n")
+    writer.write(logs.LogKind.QUIET_STDOUT, b"secret\n")
+    writer.write(logs.LogKind.WARNING, b"careful")
     writer.close()
     records = logs.read_all(path)
     assert [(r.kind, r.data) for r in records] == [
-        (logs.STDOUT, b"hello\n"),
-        (logs.QUIET_STDOUT, b"secret\n"),
-        (logs.WARNING, b"careful"),
+        (logs.LogKind.STDOUT, b"hello\n"),
+        (logs.LogKind.QUIET_STDOUT, b"secret\n"),
+        (logs.LogKind.WARNING, b"careful"),
     ]
     assert [r.quiet for r in records] == [False, True, False]
     raw = Path(path).read_bytes()
@@ -118,6 +118,6 @@ def test_log_records_round_trip_and_partial_ones_wait(tmp_path):
 
 def test_empty_writes_leave_no_record(tmp_path):
     writer = logs.LogWriter(str(tmp_path / "log"))
-    writer.write(logs.STDOUT, b"")
+    writer.write(logs.LogKind.STDOUT, b"")
     writer.close()
     assert logs.read_all(str(tmp_path / "log")) == []

@@ -7,8 +7,8 @@ import pytest
 from zest.core import ir
 from zest.core.check import (
     ERRORS_SHOWN,
-    READER_SOURCE,
     AccessSet,
+    Reader,
     RunPaths,
     check_access,
     format_errors,
@@ -49,53 +49,63 @@ def _graph(*edges: tuple[str, str]) -> Graph:
     return graph
 
 
-def _run(rid, writes=(), reads=(), kind=0, task="t", values=(), name=None):
+def _run(rid, writes=(), reads=(), kind=Reader.TASK, task="t", values=(), name=None):
     """A run labelled `name (block=<rid>)`, as a run of a task with a value is."""
     return RunPaths(rid, f"{name or rid} (block={rid})", name or rid, task, tuple(writes), tuple(reads), kind, values)
 
 
 def test_two_runs_writing_one_path_name_it():
-    errors = check_access(Graph(), [_run("a", [ir.Write("/p/out", 0)]), _run("b", [ir.Write("/p/out", 0)])])
+    errors = check_access(
+        Graph(), [_run("a", [ir.Write("/p/out", ir.WriteKind.OUT)]), _run("b", [ir.Write("/p/out", ir.WriteKind.OUT)])]
+    )
     assert len(errors) == 1
     assert "/p/out" in str(errors[0])
 
 
 def test_nested_writes_conflict():
-    errors = check_access(Graph(), [_run("a", [ir.Write("/p/out", 0)]), _run("b", [ir.Write("/p/out/x.h", 1)])])
+    errors = check_access(
+        Graph(),
+        [_run("a", [ir.Write("/p/out", ir.WriteKind.OUT)]), _run("b", [ir.Write("/p/out/x.h", ir.WriteKind.CREATES)])],
+    )
     assert len(errors) == 1
     assert "/p/out/x.h" in str(errors[0])
     assert "which is inside `/p/out`, a path that `a (block=a)` writes" in str(errors[0])
 
 
 def test_one_run_may_write_inside_its_own_directory():
-    assert check_access(Graph(), [_run("a", [ir.Write("/p/out", 0), ir.Write("/p/out/x", 1)])]) == []
+    assert (
+        check_access(
+            Graph(), [_run("a", [ir.Write("/p/out", ir.WriteKind.OUT), ir.Write("/p/out/x", ir.WriteKind.CREATES)])]
+        )
+        == []
+    )
 
 
 def test_hash_clash_wording():
-    one = _run("a", [ir.Write("/p/h", 0, True)], values=(("n", b"1"),))
-    two = _run("b", [ir.Write("/p/h", 0, True)], values=(("n", b"2"),))
+    one = _run("a", [ir.Write("/p/h", ir.WriteKind.OUT, True)], values=(("n", b"1"),))
+    two = _run("b", [ir.Write("/p/h", ir.WriteKind.OUT, True)], values=(("n", b"2"),))
     (error,) = check_access(Graph(), [one, two])
     assert "hash clash" in str(error)
 
 
 def test_runs_that_differ_only_in_unkeyed_values_say_so():
-    one = _run("a", [ir.Write("/p/h", 0, True)], values=(("n", b"1"),))
-    two = _run("b", [ir.Write("/p/h", 0, True)], values=(("n", b"1"),))
+    one = _run("a", [ir.Write("/p/h", ir.WriteKind.OUT, True)], values=(("n", b"1"),))
+    two = _run("b", [ir.Write("/p/h", ir.WriteKind.OUT, True)], values=(("n", b"1"),))
     (error,) = check_access(Graph(), [one, two])
     assert "Unkeyed" in str(error)
     assert "hash clash" not in str(error)
 
 
 def test_template_runs_sharing_a_directory_are_not_a_hash_clash():
-    one = _run("a", [ir.Write("/p/s", 0)], values=(("n", b"1"),))
-    two = _run("b", [ir.Write("/p/s", 0)], values=(("n", b"2"),))
+    one = _run("a", [ir.Write("/p/s", ir.WriteKind.OUT)], values=(("n", b"1"),))
+    two = _run("b", [ir.Write("/p/s", ir.WriteKind.OUT)], values=(("n", b"2"),))
     (error,) = check_access(Graph(), [one, two])
     assert "hash clash" not in str(error)
     assert "/p/s" in str(error)
 
 
 def test_read_of_a_write_without_a_path_is_an_error():
-    writer = _run("w", [ir.Write("/p/gen/regs.h", 1)], name="writer")
+    writer = _run("w", [ir.Write("/p/gen/regs.h", ir.WriteKind.CREATES)], name="writer")
     reader = _run("r", reads=["/p/gen/regs.h"], name="reader")
     (error,) = check_access(Graph(), [writer, reader])
     assert "/p/gen/regs.h" in str(error)
@@ -105,36 +115,36 @@ def test_read_of_a_write_without_a_path_is_an_error():
 
 
 def test_read_inside_a_written_directory_is_an_error():
-    writer = _run("w", [ir.Write("/p/out", 0)])
+    writer = _run("w", [ir.Write("/p/out", ir.WriteKind.OUT)])
     reader = _run("r", reads=["/p/out/file.txt"])
     assert len(check_access(Graph(), [writer, reader])) == 1
 
 
 @pytest.mark.parametrize("edges", [[("r", "w")], [("w", "r")], [("r", "m"), ("m", "w")]])
 def test_a_path_in_either_direction_orders_them(edges):
-    writer = _run("w", [ir.Write("/p/x", 1)])
+    writer = _run("w", [ir.Write("/p/x", ir.WriteKind.CREATES)])
     reader = _run("r", reads=["/p/x"])
     assert check_access(_graph(*edges), [writer, reader]) == []
 
 
 def test_a_run_reading_its_own_write_is_fine():
-    assert check_access(Graph(), [_run("a", [ir.Write("/p/x", 1)], reads=["/p/x"])]) == []
+    assert check_access(Graph(), [_run("a", [ir.Write("/p/x", ir.WriteKind.CREATES)], reads=["/p/x"])]) == []
 
 
 def test_unrelated_read_is_fine():
-    assert check_access(Graph(), [_run("w", [ir.Write("/p/x", 1)]), _run("r", reads=["/p/y"])]) == []
+    assert check_access(Graph(), [_run("w", [ir.Write("/p/x", ir.WriteKind.CREATES)]), _run("r", reads=["/p/y"])]) == []
 
 
 def test_a_source_ordered_after_the_task_is_fine():
     access = AccessSet(_graph(("s", "w")))
-    access.add_writes(_run("w", [ir.Write("/p/gen/a.h", 1)]))
-    assert access.add_reads(_run("s", reads=["/p/gen/a.h"], kind=READER_SOURCE)) == []
+    access.add_writes(_run("w", [ir.Write("/p/gen/a.h", ir.WriteKind.CREATES)]))
+    assert access.add_reads(_run("s", reads=["/p/gen/a.h"], kind=Reader.SOURCE)) == []
 
 
 def test_a_write_added_later_is_checked_against_recorded_reads():
     access = AccessSet(Graph())
-    access.add_reads(_run("s", reads=["/p/gen/a.h"], kind=READER_SOURCE))
-    (error,) = access.add_writes(_run("w", [ir.Write("/p/gen/a.h", 1)]))
+    access.add_reads(_run("s", reads=["/p/gen/a.h"], kind=Reader.SOURCE))
+    (error,) = access.add_writes(_run("w", [ir.Write("/p/gen/a.h", ir.WriteKind.CREATES)]))
     assert "/p/gen/a.h" in str(error)
 
 
@@ -175,33 +185,33 @@ def test_a_run_ordered_only_through_a_deferred_fan_outs_producer_is_ordered():
     graph = Graph()
     graph.deferred["n"] = Deferred("n", "r", "p", "prove", (("prop", "w"),))
     graph.edges["r"] = [Edge("r", "x", (), (), (), "n")]
-    writer = _run("w", [ir.Write("/p/x", 1)])
+    writer = _run("w", [ir.Write("/p/x", ir.WriteKind.CREATES)])
     reader = _run("r", reads=["/p/x"])
     assert check_access(graph, [writer, reader]) == []
 
 
 def test_without_the_deferred_edge_the_same_runs_conflict():
-    writer = _run("w", [ir.Write("/p/x", 1)])
+    writer = _run("w", [ir.Write("/p/x", ir.WriteKind.CREATES)])
     reader = _run("r", reads=["/p/x"])
     assert len(check_access(Graph(), [writer, reader])) == 1
 
 
 def test_forgetting_a_run_takes_its_writes_and_reads_out_of_the_set():
     access = AccessSet(Graph())
-    access.add_writes(_run("a", [ir.Write("/p/x", 1)]))
+    access.add_writes(_run("a", [ir.Write("/p/x", ir.WriteKind.CREATES)]))
     access.add_reads(_run("a", reads=["/p/y"]))
     access.forget(["a"])
-    assert access.add_writes(_run("b", [ir.Write("/p/x", 1)])) == []
+    assert access.add_writes(_run("b", [ir.Write("/p/x", ir.WriteKind.CREATES)])) == []
     assert access.add_reads(_run("c", reads=["/p/x"])) != []
-    assert access.add_writes(_run("d", [ir.Write("/p/y", 1)])) == []
+    assert access.add_writes(_run("d", [ir.Write("/p/y", ir.WriteKind.CREATES)])) == []
 
 
 def test_forgetting_one_run_keeps_the_others():
     access = AccessSet(Graph())
-    access.add_writes(_run("a", [ir.Write("/p/x", 1)]))
-    access.add_writes(_run("b", [ir.Write("/p/z", 1)]))
+    access.add_writes(_run("a", [ir.Write("/p/x", ir.WriteKind.CREATES)]))
+    access.add_writes(_run("b", [ir.Write("/p/z", ir.WriteKind.CREATES)]))
     access.forget(["a"])
-    assert len(access.add_writes(_run("c", [ir.Write("/p/z", 1)]))) == 1
+    assert len(access.add_writes(_run("c", [ir.Write("/p/z", ir.WriteKind.CREATES)]))) == 1
 
 
 def test_trie_remove_takes_out_only_the_named_owner():
@@ -216,7 +226,7 @@ def test_trie_remove_takes_out_only_the_named_owner():
 
 
 def test_static_source_conflict_uses_the_writers_task_name():
-    writer = _run("w", [ir.Write("/p/gen/a.h", 1)], name="regs")
+    writer = _run("w", [ir.Write("/p/gen/a.h", ir.WriteKind.CREATES)], name="regs")
     source = _run("s", name="source('gen/*.h')")
     error = static_source_conflict(source, "/p/gen/a.h", writer, writer.writes[0], "gen/*.h", "/p")
     assert "needs(regs)" in str(error)
@@ -235,7 +245,7 @@ def _conflict(reader, writer):
 
 
 def test_a_read_of_a_created_file_says_the_two_could_race_and_suggests_needs():
-    writer = _run("w", [ir.Write("/p/gen/regs.h", ir.WRITE_CREATES)], name="writer")
+    writer = _run("w", [ir.Write("/p/gen/regs.h", ir.WriteKind.CREATES)], name="writer")
     reader = _run("r", reads=["/p/gen/regs.h"], name="reader")
     first, second = _conflict(reader, writer).split("\n")
     assert first.startswith("`reader (block=r)` reads `/p/gen/regs.h`, which `writer (block=w)` creates, and neither")
@@ -244,7 +254,7 @@ def test_a_read_of_a_created_file_says_the_two_could_race_and_suggests_needs():
 
 
 def test_a_read_inside_a_written_directory_names_the_directory_and_suggests_needs():
-    writer = _run("w", [ir.Write("/p/out/x", ir.WRITE_OUT)], name="writer")
+    writer = _run("w", [ir.Write("/p/out/x", ir.WriteKind.OUT)], name="writer")
     reader = _run("r", reads=["/p/out/x/a.v"], name="reader")
     first, second = _conflict(reader, writer).split("\n")
     assert "reads `/p/out/x/a.v`, which is inside `/p/out/x`, which `writer (block=w)` writes" in first
@@ -252,7 +262,7 @@ def test_a_read_inside_a_written_directory_names_the_directory_and_suggests_need
 
 
 def test_a_read_of_a_directory_around_a_write_says_zest_cant_see_inside_and_narrows_before_needs():
-    writer = _run("w", [ir.Write("/p/zest-out/synth/3f2a", ir.WRITE_OUT)], name="synth")
+    writer = _run("w", [ir.Write("/p/zest-out/synth/3f2a", ir.WriteKind.OUT)], name="synth")
     reader = _run("r", reads=["/p"], name="lint")
     first, second = _conflict(reader, writer).split("\n")
     assert "reads the directory `/p`, which contains `/p/zest-out/synth/3f2a/`, which `synth (block=w)` writes" in first
@@ -265,7 +275,8 @@ def test_a_read_of_a_directory_around_a_write_says_zest_cant_see_inside_and_narr
 
 
 @pytest.mark.parametrize(
-    ("kind", "verb"), [(ir.WRITE_OUT, "writes"), (ir.WRITE_CREATES, "creates"), (ir.WRITE_MODIFIES, "modifies")]
+    ("kind", "verb"),
+    [(ir.WriteKind.OUT, "writes"), (ir.WriteKind.CREATES, "creates"), (ir.WriteKind.MODIFIES, "modifies")],
 )
 def test_the_verb_of_a_directory_read_conflict_matches_the_kind_of_write(kind, verb):
     writer = _run("w", [ir.Write("/p/g/x", kind)], name="synth")
@@ -274,17 +285,19 @@ def test_the_verb_of_a_directory_read_conflict_matches_the_kind_of_write(kind, v
 
 
 def test_a_source_result_reads_as_returns_in_both_shapes():
-    writer = _run("w", [ir.Write("/p/gen/regs.h", ir.WRITE_CREATES), ir.Write("/p/o/x", ir.WRITE_OUT)], name="writer")
-    file_level = _conflict(_run("s", reads=["/p/gen/regs.h"], kind=READER_SOURCE, name="src"), writer)
+    writer = _run(
+        "w", [ir.Write("/p/gen/regs.h", ir.WriteKind.CREATES), ir.Write("/p/o/x", ir.WriteKind.OUT)], name="writer"
+    )
+    file_level = _conflict(_run("s", reads=["/p/gen/regs.h"], kind=Reader.SOURCE, name="src"), writer)
     assert "`src (block=s)` returns `/p/gen/regs.h`" in file_level
     assert "needs(writer)" in file_level
-    around = _conflict(_run("s", reads=["/p/o"], kind=READER_SOURCE, name="src"), writer)
+    around = _conflict(_run("s", reads=["/p/o"], kind=Reader.SOURCE, name="src"), writer)
     assert "returns the directory `/p/o`" in around
     assert "narrower directory" in around
 
 
 def test_a_static_source_whose_pattern_goes_inside_a_written_directory_doesnt_suggest_needs():
-    writer = _run("w", [ir.Write("/p/build/x", ir.WRITE_OUT)], name="gen")
+    writer = _run("w", [ir.Write("/p/build/x", ir.WriteKind.OUT)], name="gen")
     source = _run("s", name="rtl")
     error = str(static_source_conflict(source, "/p/build/x", writer, writer.writes[0], "**/*.sv", "/p"))
     first, second = error.split("\n")
@@ -298,7 +311,7 @@ def test_a_static_source_whose_pattern_goes_inside_a_written_directory_doesnt_su
 
 
 def test_the_hint_of_a_static_source_is_relative_to_its_base_even_outside_it():
-    writer = _run("w", [ir.Write("/q/build", ir.WRITE_OUT)], name="gen")
+    writer = _run("w", [ir.Write("/q/build", ir.WriteKind.OUT)], name="gen")
     error = str(
         static_source_conflict(_run("s", name="rtl"), "/q/build", writer, writer.writes[0], "../q/**", "/p/rtl")
     )
@@ -306,7 +319,7 @@ def test_the_hint_of_a_static_source_is_relative_to_its_base_even_outside_it():
 
 
 def test_a_static_source_whose_pattern_matches_a_created_file_says_how_to_list_it_after_the_task():
-    writer = _run("w", [ir.Write("/p/src/generated/x.svh", ir.WRITE_CREATES)], name="regs")
+    writer = _run("w", [ir.Write("/p/src/generated/x.svh", ir.WriteKind.CREATES)], name="regs")
     error = str(
         static_source_conflict(
             _run("s", name="rtl"), "/p/src/generated/x.svh", writer, writer.writes[0], "src/**/*.svh", "/p"
@@ -321,7 +334,7 @@ def test_a_static_source_whose_pattern_matches_a_created_file_says_how_to_list_i
 
 
 def test_a_static_source_over_a_modified_directory_doesnt_suggest_excluding_it():
-    writer = _run("w", [ir.Write("/p/gen", ir.WRITE_MODIFIES)], name="fmt")
+    writer = _run("w", [ir.Write("/p/gen", ir.WriteKind.MODIFIES)], name="fmt")
     error = str(static_source_conflict(_run("s", name="rtl"), "/p/gen", writer, writer.writes[0], "**/*.sv", "/p"))
     first, second = error.split("\n")
     assert "which `fmt (block=w)` modifies" in first
@@ -347,8 +360,8 @@ def test_format_errors_counts_distinct_messages_before_cutting():
 
 def test_check_access_adds_to_the_set_it_is_given():
     access = AccessSet(Graph())
-    assert check_access(Graph(), [_run("a", [ir.Write("/p/x", 1)])], access) == []
-    assert len(access.add_writes(_run("b", [ir.Write("/p/x", 1)]))) == 1
+    assert check_access(Graph(), [_run("a", [ir.Write("/p/x", ir.WriteKind.CREATES)])], access) == []
+    assert len(access.add_writes(_run("b", [ir.Write("/p/x", ir.WriteKind.CREATES)]))) == 1
 
 
 @pytest.mark.parametrize(

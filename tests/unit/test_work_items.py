@@ -6,6 +6,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -75,9 +76,9 @@ class Opaque:
         self.n = n
 
 
-def _resolved(value, encoded, origin=values.BOUND):
-    found = values.Value("c", ir.VALUE, value, encoded, None, origin, True)
-    return values.Resolved(None, (found,), (), (), ())
+def _resolved(value, encoded, origin=values.Origin.BOUND):
+    found = values.Value("c", ir.Role.VALUE, value, encoded, None, origin, True)
+    return values.Resolved(cast(Any, None), (found,), (), (), ())
 
 
 def test_values_with_no_encoding_are_not_shared_through_the_cache(project):

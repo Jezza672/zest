@@ -16,13 +16,13 @@ from zest.surfaces.console import Console
 
 def spec(name, params=(), links=()):
     return TaskSpec(
-        id=ir.task_id(name), full_path=name, locator=ir.Locator("/z", "m", name), kind=ir.TASK, flags=0,
+        id=ir.task_id(name), full_path=name, locator=ir.Locator("/z", "m", name), kind=ir.Kind.TASK, flags=ir.Flag(0),
         name=name, params=tuple(params), links=tuple(links),
     )  # fmt: skip
 
 
 def value(name, default=None):
-    return ParamSlot(name, ir.VALUE, "str", None if default is None else encode(default))
+    return ParamSlot(name, ir.Role.VALUE, "str", None if default is None else encode(default))
 
 
 def test_plan_shows_counts_and_unknown_counts():
@@ -156,7 +156,7 @@ def plan_rows(specs, requested, raw=None, flags=None):
 
 
 def needs_slot(name):
-    return ParamSlot(name, ir.NEEDS, "", None, True, False)
+    return ParamSlot(name, ir.Role.NEEDS, "", None, True, False)
 
 
 def test_plan_shows_the_count_of_a_list_and_a_question_mark_for_a_task_result():
@@ -165,12 +165,12 @@ def test_plan_shows_the_count_of_a_list_and_a_question_mark_for_a_task_result():
     listed = spec(
         "listed",
         [needs_slot("r")],
-        [Link("r", prove.id, each=(Each("prop", ir.EACH_CALLBACK, callback="cb"),))],
+        [Link("r", prove.id, each=(Each("prop", ir.EachKind.CALLBACK, callback="cb"),))],
     )
     deferred = spec(
         "deferred",
         [needs_slot("r")],
-        [Link("r", prove.id, each=(Each("prop", ir.EACH_TASK, target=props.id),))],
+        [Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))],
     )
     rows = plan_rows([prove, props, listed, deferred], ["listed"])
     assert [(n, c) for n, c, _, _ in rows] == [("prove", "3"), ("listed", "1")]
@@ -183,14 +183,14 @@ def test_plan_shows_the_count_of_a_list_and_a_question_mark_for_a_task_result():
 
 
 def test_a_cached_task_with_nothing_pending_is_not_unknown():
-    rows = plan_rows([spec("a")], ["a"], flags={"a": ir.CACHED})
+    rows = plan_rows([spec("a")], ["a"], flags={"a": ir.Flag.CACHED})
     assert rows == [("a", "1", "run", "no entry yet")]
 
 
 def test_a_cached_task_that_waits_for_a_run_is_unknown_and_names_it():
     gen = spec("gen")
     use = spec("use", [needs_slot("g")], [Link("g", gen.id)])
-    rows = plan_rows([gen, use], ["use"], flags={"use": ir.CACHED})
+    rows = plan_rows([gen, use], ["use"], flags={"use": ir.Flag.CACHED})
     assert rows[0][:3] == ("gen", "1", "run")
     assert rows[1] == (
         "use",

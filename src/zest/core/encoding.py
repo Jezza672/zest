@@ -11,22 +11,21 @@ the encodings of their keys or elements, and an `Enum` is its class and member n
 
 import enum
 import os
-from collections import namedtuple
 from pathlib import PurePath
+from typing import NamedTuple
 
 from zest.core.errors import UsageError
 
 
-class Encoded(namedtuple("Encoded", "tag data text")):
-    """A value as plain data.
+class Encoded(NamedTuple):
+    """A value as plain data."""
 
-    `tag` names the kind of value (`"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`,
-    `"tuple"`, `"dict"`, `"set"`, `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`). `data` is the
-    canonical bytes, tag included, so equal bytes mean equal values. `text` is the display form that
-    templates, `--help`, `--where` and rerun commands show.
-    """
-
-    __slots__ = ()
+    tag: str
+    """`"none"`, `"bool"`, `"int"`, `"float"`, `"str"`, `"path"`, `"list"`, `"tuple"`, `"dict"`, `"set"`, `"enum:<module>.<qualname>"` or `"param:<owner>::<name>"`."""
+    data: bytes
+    """The canonical bytes, tag included, so equal bytes mean equal values."""
+    text: str
+    """The display form that templates, `--help`, `--where` and rerun commands show."""
 
 
 class NotEncodable(UsageError):
