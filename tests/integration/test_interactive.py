@@ -357,7 +357,7 @@ class TestPlan:
         assert project.events() == [], "the plan runs nothing"
         lines = {name: next(l for l in r.out.splitlines() if name in l) for name in ("ui", "report")}
         assert "interactive" in lines["ui"], r.out
-        assert "downstream-of-interactive" in lines["report"] or "interactive" in lines["report"], r.out
+        assert "downstream of an interactive run" in lines["report"], r.out
         assert "restored" not in r.out and "up to date" not in r.out, r.out
 
 

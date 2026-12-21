@@ -182,7 +182,7 @@ class Console:
         self._held = [_Held(self.out, pieces), _Held(self.err, pieces)]
         self.out, self.err = cast(TextIO, self._held[0]), cast(TextIO, self._held[1])
         if sys.stdin.isatty():
-            from zest.exec import capture  # kept off the fast path (J45)
+            from zest.exec import capture  # J45: defers the platform adapter's termios
 
             with contextlib.suppress(OSError, ValueError):
                 self._saved_modes.append(capture.pass_typing_through(sys.stdin.fileno()))
@@ -192,7 +192,7 @@ class Console:
         if not self._held:
             return
         if self._saved_modes:
-            from zest.exec import capture  # kept off the fast path (J45)
+            from zest.exec import capture  # J45: defers the platform adapter's termios
 
             with contextlib.suppress(OSError, ValueError):
                 capture.restore_mode(sys.stdin.fileno(), self._saved_modes.pop())
