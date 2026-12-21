@@ -24,7 +24,7 @@ from zest.core.resources import (
 from zest.session.loading import Zestfiles
 
 
-def is_interactive(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> bool:
+def _is_interactive(zestfiles: Zestfiles, graph: Graph, run_id: RunId) -> bool:
     """Say whether a run needs the terminal: its task is `@interactive`, or one of its `Interactive` values is true.
 
     Args:
@@ -61,6 +61,23 @@ class Demands:
         self.zestfiles = zestfiles
         self.graph = graph
         self._found: dict[RunId, Demand] = {}
+        self._interactive: dict[RunId, bool] = {}
+
+    def interactive(self, run_id: RunId) -> bool:
+        """Say whether a run needs the terminal: its task is `@interactive`, or one of its `Interactive` values is true.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            True when the run is interactive.
+
+        Raises:
+            UsageError: A `@parameter` function fails for a default.
+        """
+        if run_id not in self._interactive:
+            self._interactive[run_id] = _is_interactive(self.zestfiles, self.graph, run_id)
+        return self._interactive[run_id]
 
     def of(self, run_id: RunId) -> Demand:
         """Find what a run uses.
@@ -149,9 +166,8 @@ class Demands:
                 raise UsageError(f"`{spec.name}` can't work out how much `{use.name}` it uses: {got.message}")
             amounts[use.name] = got
         pools = self.zestfiles.pools.limits_for(spec.locator.zestfile, amounts)
-        return Demand(
-            amounts, pools, self.zestfiles.placement.names_for(spec, is_interactive(self.zestfiles, self.graph, run_id))
-        )
+        interactive = self.interactive(run_id)
+        return Demand(amounts, pools, self.zestfiles.placement.names_for(spec, interactive), terminal=interactive)
 
 
 def describe(unmet: Unmet, name: str) -> str:

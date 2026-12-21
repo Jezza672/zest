@@ -3,16 +3,22 @@
 import ctypes
 import fcntl
 import os
-import pty
 import shutil
 import subprocess
 
 from zest.platform._posix import (
+    has_pty,
     is_alive,
+    open_pty,
+    pass_typing_through,
     reap,
+    restore_mode,
+    set_window_size,
     start_in_group,
     stop_group,
+    take_controlling_terminal,
     wait_stopped,
+    window_size,
 )
 from zest.platform._posix import stop_tree as _stop_tree
 
@@ -22,15 +28,21 @@ __all__ = [
     "clone_file",
     "descendants",
     "exclude_from_backup",
+    "has_pty",
     "is_alive",
     "open_pty",
+    "pass_typing_through",
     "pid_namespace",
     "process_start_time",
     "reap",
+    "restore_mode",
+    "set_window_size",
     "start_in_group",
     "stop_group",
     "stop_tree",
+    "take_controlling_terminal",
     "wait_stopped",
+    "window_size",
 ]
 
 PR_SET_CHILD_SUBREAPER = 36
@@ -141,11 +153,6 @@ def clone_file(src: str, dst: str) -> None:
             fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
         except OSError:
             shutil.copyfileobj(s, d)
-
-
-def open_pty() -> tuple[int, int]:
-    """Open a pseudo-terminal and return its master and slave file descriptors."""
-    return pty.openpty()
 
 
 def exclude_from_backup(path: str) -> None:

@@ -14,7 +14,7 @@ from zest.core import ir
 from zest.core.errors import UsageError
 from zest.core.graph import Graph
 from zest.core.ir import RunId
-from zest.exec import protocol
+from zest.exec import capture, protocol
 from zest.exec.protocol import ErrorInfo, ResultEnvelope
 from zest.frontend import values
 from zest.session.graphing import Outcome
@@ -94,14 +94,22 @@ class RunEvents:
         """
         self._assumed.update({run_id: env.result_digest for run_id, env in results.items()})
 
-    def started(self, run_id: RunId) -> None:
+    def started(self, run_id: RunId, terminal: bool) -> None:
         """Tell the terminal that a run begins to execute.
 
         Args:
             run_id: The run.
+            terminal: Whether the run's process has the invoker's terminal. The console holds back its other
+                output only when this process has a terminal to give it.
         """
         run = self.graph.runs[run_id]
-        self.console.run_started(run_id, self.zestfiles.specs[run.task].name, run.own, run_id in self.graph.requested)
+        self.console.run_started(
+            run_id,
+            self.zestfiles.specs[run.task].name,
+            run.own,
+            run_id in self.graph.requested,
+            terminal=terminal and capture.has_terminal(),
+        )
 
     def record(self, run_id: RunId, record: LogRecord) -> None:
         """Show a log record.

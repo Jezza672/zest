@@ -90,6 +90,8 @@ def fake_executor(events, stops):
     """An executor class that records its calls and the `stop` it was closed with."""
 
     class Executor:
+        settled = True
+
         def __init__(self, *args):
             pass
 

@@ -475,7 +475,7 @@ class Runtime:
         before: modifies.Snapshot | None = None
         after: modifies.Snapshot | None = None
         try:
-            with capture.Capture(item.log) as cap:
+            with capture.capture_for(item.log, item.interactive) as cap:
                 try:
                     os.chdir(item.task.locator.directory or os.path.dirname(item.task.locator.zestfile))
                     base = os.getcwd()

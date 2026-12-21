@@ -11,7 +11,7 @@ from zest.exec.protocol import ResultEnvelope, WorkItem
 class Handle:
     """A started item. Executors subclass it to carry what they need."""
 
-    __slots__ = ("id", "item")
+    __slots__ = ("id", "item", "terminal")
 
     def __init__(self, id: int, item: WorkItem) -> None:
         """Create the handle of a started item.
@@ -22,6 +22,8 @@ class Handle:
         """
         self.id = id
         self.item = item
+        self.terminal = False
+        """Whether the item's process has the invoker's terminal, which the executor sets when it gives it one."""
 
 
 class Process(StrEnum):

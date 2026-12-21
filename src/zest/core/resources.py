@@ -54,6 +54,8 @@ class Demand(NamedTuple):
     """For each resource of `amounts` that is a pool of the run's Zestfile, the pool's limit."""
     executors: tuple[str, ...] = ()
     """The executors the run may go to, in order of preference; empty when it may go to any."""
+    terminal: bool = False
+    """Whether the run needs the user's terminal. Only one such run is on it at a time."""
 
     @property
     def cpus(self) -> int:

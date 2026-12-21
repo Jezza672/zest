@@ -4,7 +4,11 @@ Interactive runs need a terminal, so these tests use `project.zest_tty`, which t
 pseudo-terminal. The doc's `synth-tool --gui` is replaced by `fake-tool`.
 """
 
+import os
 import re
+import signal
+import termios
+import time
 
 SYNTH = """
     from pathlib import Path
@@ -53,6 +57,12 @@ class TestMarkingTasks:
         assert r.ok, r
         assert [e["gui"] for e in project.events("synth")] == [True]
         assert (project.out_dir("synth", "gui=true") / "netlist.v").read_text() == "gui-soc"
+
+
+def _entries(project) -> list[str]:
+    """The cache entries under `.zest/cache/`, as `<task id>/<key>`."""
+    cache = project.root / ".zest" / "cache"
+    return sorted(f"{p.parent.name}/{p.name}" for p in cache.glob("*/*"))
 
 
 class TestNeverCached:
@@ -159,33 +169,106 @@ class TestTerminalToItself:
         start = project.events("ui.start")[0]["time"]
         assert start >= done
 
-    def test_other_tasks_keep_running_but_their_output_is_held_back(self, project):
-        project.zestfile("""
-            import time
-            from zest import interactive, sh
-            from zest_testing import record
+    def test_other_tasks_keep_running_but_their_output_and_the_status_line_are_held_back(self, project):
+        """`other` waits for the session to begin and the session waits for `other`, so the test passes only when
+        `other` runs while the session has the terminal. `other` starts during the session, which is when a
+        status line would be drawn."""
+        project.zestfile(
+            """
+            from pathlib import Path
+            from zest import interactive, needs
+            from zest_testing import record, wait_for_file
 
-            def other():
-                time.sleep(0.2)
+            BEGUN = Path("@ROOT@/begun")
+            DONE = Path("@ROOT@/done")
+
+            def prep():
+                wait_for_file(BEGUN)
+
+            def other(p=needs(prep)):
                 record("other.ran")
                 print("OTHER-OUT", flush=True)
+                DONE.touch()
 
             @interactive
             def ui():
                 record("ui.start")
                 print("UI-BEGIN", flush=True)
-                sh("fake-tool sleep 1.0")
+                BEGUN.touch()
+                wait_for_file(DONE)
                 print("UI-END", flush=True)
                 record("ui.end")
-        """)
+            """.replace("@ROOT@", str(project.root))
+        )
         r = project.zest_tty("ui", "other", "-j", "4")
         assert r.ok, r
         for marker in ["UI-BEGIN", "UI-END", "OTHER-OUT"]:
             assert marker in r.out, r
-        start, end = project.events("ui.start")[0]["time"], project.events("ui.end")[0]["time"]
-        assert start < project.events("other.ran")[0]["time"] < end, "other kept running during the session"
         begin, finish = r.out.index("UI-BEGIN"), r.out.index("UI-END")
-        assert not (begin < r.out.index("OTHER-OUT") < finish), r.out
+        assert r.out.index("OTHER-OUT") > finish, "other's output waits until the session ends"
+        assert "running:" not in r.out[begin:finish], "no status line while the session has the terminal"
+
+    def test_the_terminal_is_typed_into_during_the_session_and_restored_after_it(self, project):
+        project.zestfile(
+            """
+            from pathlib import Path
+            from zest import interactive
+            from zest_testing import record, wait_for_file
+
+            @interactive
+            def ui():
+                record("ui.start")
+                wait_for_file("@ROOT@/release")
+            """.replace("@ROOT@", str(project.root))
+        )
+        modes = {}
+
+        def during(master, proc):
+            modes["before"] = termios.tcgetattr(master)
+            project.wait_for_event("ui.start")
+            time.sleep(0.2)
+            modes["during"] = termios.tcgetattr(master)
+            (project.root / "release").touch()
+            proc.wait(timeout=60)
+            modes["after"] = termios.tcgetattr(master)
+
+        r = project.zest_tty("ui", during=during)
+        assert r.ok, r
+        wanted = termios.ICANON | termios.ECHO
+        assert modes["before"][3] & wanted == wanted
+        assert not modes["during"][3] & wanted, "typed characters reach the run at once and aren't echoed twice"
+        assert modes["after"][3] == modes["before"][3]
+
+    def test_ctrl_c_ends_the_run_and_its_tool_and_restores_the_terminal(self, project):
+        project.zestfile("""
+            from zest import interactive, sh
+
+            @interactive
+            def ui():
+                sh("fake-tool sleep 60")
+        """)
+        modes = {}
+
+        def during(master, proc):
+            modes["before"] = termios.tcgetattr(master)
+            tool = project.wait_for_event("fake-tool")
+            modes["tool"] = tool["pid"]
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=60)
+            modes["after"] = termios.tcgetattr(master)
+
+        r = project.zest_tty("ui", during=during)
+        assert r.code == 130, r
+        assert modes["after"][3] == modes["before"][3]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(modes["tool"], 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("the tool of the interrupted session is still running")
 
 
 class TestWithoutATerminal:
@@ -221,9 +304,61 @@ class TestWithoutATerminal:
             def ui():
                 record("ui", answer=sh("fake-tool ask 'colour?'").out)
         """)
-        r = project.zest("ui", input="")
+        r = project.zest("ui", input="blue\n")
         assert r.ok, r
         assert project.events("ui")[0]["answer"].splitlines()[-1] == "answer: "
+
+    def test_the_output_of_the_run_is_shown(self, project):
+        """The console holds output back only for a run that has the terminal."""
+        project.zestfile("""
+            from zest import interactive, sh
+
+            @interactive
+            def ui():
+                print("PRINTED-BY-UI", flush=True)
+                sh("fake-tool print FROM-THE-TOOL")
+        """)
+        r = project.zest("ui")
+        assert r.ok, r
+        assert "PRINTED-BY-UI" in r.out and "FROM-THE-TOOL" in r.out
+
+
+class TestRequiredExecutorWithoutInteractiveCommand:
+    """ "If the executor doesn't have one, they run locally" - except for a task that has to run on that executor
+    (J42), which is an error before anything runs."""
+
+    def test_the_run_is_an_error_and_nothing_runs(self, project):
+        project.zestfile("""
+            from zest import executor, interactive, runs_on
+            from zest_testing import record
+
+            executor("farm", submit="fake-farm --cpus {cpus} --wait -- {command}")
+
+            @interactive
+            @runs_on("farm", required=True)
+            def ui():
+                record("ui")
+        """)
+        r = project.zest_tty("ui")
+        assert r.code == 2, r
+        assert "ui" in r.out and "farm" in r.out, r
+        assert project.count("ui") == 0 and project.count("fake-farm.submit") == 0
+
+
+class TestPlan:
+    """ "`--plan`" shows an interactive run and its dependants as runs, and runs nothing."""
+
+    def test_the_plan_runs_an_interactive_run_and_its_dependants_although_everything_is_stored(self, project):
+        project.zestfile(DOWNSTREAM)
+        assert project.zest_tty("report").ok
+        project.clear_events()
+        r = project.zest_tty("report", "--plan")
+        assert r.ok, r
+        assert project.events() == [], "the plan runs nothing"
+        lines = {name: next(l for l in r.out.splitlines() if name in l) for name in ("ui", "report")}
+        assert "interactive" in lines["ui"], r.out
+        assert "downstream of an interactive run" in lines["report"], r.out
+        assert "restored" not in r.out and "up to date" not in r.out, r.out
 
 
 class TestOwnOutputDirectory:
@@ -345,9 +480,16 @@ class TestDownstreamIsNotCached:
 """
         )
         assert project.zest_tty("pack", "gui=true").ok
+        assert not _entries(project), "nothing downstream of the session was stored, and the session itself neither"
         assert project.zest_tty("pack").ok
         assert [e["gui"] for e in project.events("pack")] == ["gui-soc", "batch-soc"]
         assert (project.out_dir("pack") / "pack.txt").read_text() == "batch-soc"
+
+    def test_a_run_that_doesnt_depend_on_the_session_is_stored(self, project):
+        """The contrast of the test above: the same check finds the entries of a batch run."""
+        project.zestfile(SYNTH)
+        assert project.zest_tty("synth").ok
+        assert _entries(project)
 
 
 class TestDependenciesAreRestored:
@@ -393,7 +535,7 @@ class TestDependenciesAreRestored:
 
     def test_parameterised_dependency_is_restored(self, project):
         project.zestfile(
-            SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, needs, sh")
+            SYNTH.replace("import Interactive, Out, sh", "import Interactive, Out, interactive, needs, sh")
             + """
     @interactive
     def view(netlist: Path = needs(synth, gui=False)):

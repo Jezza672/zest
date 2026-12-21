@@ -22,7 +22,7 @@ from zest.frontend import values
 from zest.frontend.callbacks import NO_VALUE
 from zest.frontend.types import MISSING
 from zest.frontend.values import Origin
-from zest.session.demands import is_interactive
+from zest.session.demands import Demands
 from zest.session.loading import Zestfiles
 from zest.session.ports import CommandLine
 from zest.state import layout
@@ -157,7 +157,14 @@ class WorkItems:
     """Builds the work items of the runs of one graph."""
 
     def __init__(
-        self, zestfiles: Zestfiles, graph: Graph, args: CommandLine, state: Layout, invocation: str, pickles: Pickles
+        self,
+        zestfiles: Zestfiles,
+        graph: Graph,
+        args: CommandLine,
+        state: Layout,
+        invocation: str,
+        pickles: Pickles,
+        demands: Demands,
     ) -> None:
         """Prepare to build the work items of a graph.
 
@@ -168,6 +175,7 @@ class WorkItems:
             state: The project's `.zest/`, where Zestfile snapshots are kept and logs go.
             invocation: This invocation's id.
             pickles: The pickles of converted values, shared by every graph of the invocation.
+            demands: What each run uses, which also says which runs are interactive.
         """
         self.zestfiles = zestfiles
         self.graph = graph
@@ -175,6 +183,7 @@ class WorkItems:
         self.state = state
         self.invocation = invocation
         self.pickles = pickles
+        self.demands = demands
         self._values: dict[RunId, tuple[tuple, tuple]] = {}
 
     def values(self, run_id: RunId) -> tuple[tuple, tuple]:
@@ -277,6 +286,6 @@ class WorkItems:
             modifies_base=loaded.directory,
             output_dir=self.zestfiles.settings.output_dir(),
             snapshots=tuple(m.digest for m in group),
-            interactive=is_interactive(self.zestfiles, self.graph, run_id),
+            interactive=self.demands.interactive(run_id),
             **extra,
         )

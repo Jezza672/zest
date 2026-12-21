@@ -210,8 +210,53 @@ class Planner:
         self._clashed: set[str] = set()  # output locations a hash-clash warning was shown for
         self._warned: set[str] = set()  # tasks whose f-string warnings were shown
         self._durations: dict[str, float] = {}  # task id -> typical duration, read once for each task
+        self._uncached: tuple[int, frozenset[RunId], frozenset[RunId]] = (-1, frozenset(), frozenset())
 
     # decisions -------------------------------------------------------------------------------------------
+
+    def _interactive_runs(self) -> tuple[frozenset[RunId], frozenset[RunId]]:
+        """Find the interactive runs of the graph and the runs that wait for them.
+
+        Returns:
+            The interactive runs, and the runs that depend on one of them directly or through other runs. The
+            answer is worked out again after the graph has grown.
+        """
+        size, interactive, downstream = self._uncached
+        if size != len(self.graph.runs):
+            interactive = frozenset(r for r in self.graph.order if self.demands.interactive(r))
+            downstream = frozenset(self.graph.dependants(interactive))
+            self._uncached = (len(self.graph.runs), interactive, downstream)
+        return interactive, downstream
+
+    def facts(self, run_id: RunId) -> decide.RunFacts:
+        """Collect the facts about a run that don't come from the state, for the decision function.
+
+        A run whose `Interactive` parameter is true has the interactive flag, like an `@interactive` task.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The run's kind and flags, and whether it depends on an interactive run.
+        """
+        spec = self.zestfiles.specs[self.graph.runs[run_id].task]
+        interactive, downstream = self._interactive_runs()
+        flags = spec.flags | ir.Flag.INTERACTIVE if run_id in interactive else spec.flags
+        return decide.RunFacts(kind=spec.kind, flags=flags, downstream_of_interactive=run_id in downstream)
+
+    def has_key(self, run_id: RunId) -> bool:
+        """Say whether a run has a cache key and an entry.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            False when the task isn't cacheable (see `cacheable`), when the run is interactive and when it depends
+            on an interactive run.
+        """
+        spec = self.zestfiles.specs[self.graph.runs[run_id].task]
+        known = self.facts(run_id)
+        return cacheable(spec) and not known.flags & ir.Flag.INTERACTIVE and not known.downstream_of_interactive
 
     def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> Start | UpToDate | Restore:
         """Decide a run whose dependencies have finished (wiki Architecture §5).
@@ -237,7 +282,7 @@ class Planner:
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
         rerun = rerun_for(self.args, spec)
-        prep = self.prepare(run_id, results) if cacheable(spec) else None
+        prep = self.prepare(run_id, results) if self.has_key(run_id) else None
         outputs = self.outputs(run_id)
         found = [p for _, p in outputs.outs] + [p for _, p in outputs.creates]
         read = {location: manifests.read(self.layout, location) for location in found}
@@ -254,7 +299,7 @@ class Planner:
             return Start()
         key = prep.key.hex()
         name = entries.entry_id(spec.id, key)
-        run_facts = decide.RunFacts(kind=spec.kind, flags=spec.flags, key=prep.key, entry=entry, locations=states)
+        run_facts = self.facts(run_id)._replace(key=prep.key, entry=entry, locations=states)
         if decide.action_for(run_facts).action == decide.Action.UP_TO_DATE:
             if not restore.local_intact(entry, self.index):
                 return Start(replaces_entry=True)
@@ -339,7 +384,7 @@ class Planner:
         layout = self.layout
         key = prep.key.hex()
         found, state = self._modifies_state(spec, key)
-        decision = decide.action_for(decide.RunFacts(kind=spec.kind, flags=spec.flags, key=prep.key, modifies=state))
+        decision = decide.action_for(self.facts(run_id)._replace(key=prep.key, modifies=state))
         start = self.zestfiles.project.cwd
         if decision.action == decide.Action.STOP:
             raise UsageError(_stop_message(spec.name, decision.reason, list(decision.detail), start))
@@ -526,11 +571,11 @@ class Planner:
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
-        base = decide.RunFacts(kind=spec.kind, flags=spec.flags, rerun=rerun_for(self.args, spec))
+        base = self.facts(run_id)._replace(rerun=rerun_for(self.args, spec))
         pending = None if spec.kind == ir.Kind.SOURCE else self._pending(run_id, results)
         if pending is not None:
             return Forecast(decide.action_for(base._replace(pending=pending)))
-        if not cacheable(spec) or base.rerun or not self.workspace.exists:
+        if not self.has_key(run_id) or base.rerun or not self.workspace.exists:
             return Forecast(decide.action_for(base))
         prep = self.prepare(run_id, results)
         outputs = self.outputs(run_id)
@@ -756,7 +801,7 @@ class Planner:
             applies, it waits for something other than the sources in `results`, or no entry exists.
         """
         spec = self.zestfiles.specs[self.graph.runs[run_id].task]
-        if not self.workspace.exists or not cacheable(spec) or spec.outputs.modifies or rerun_for(self.args, spec):
+        if not self.workspace.exists or not self.has_key(run_id) or spec.outputs.modifies or rerun_for(self.args, spec):
             return None
         for edge in self.graph.edges.get(run_id, ()):
             if edge.node is not None or any(

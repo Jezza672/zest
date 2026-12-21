@@ -1,8 +1,12 @@
-"""What Linux and macOS share: process groups, liveness and stopping a process tree."""
+"""What Linux and macOS share: process groups, liveness, stopping a process tree and pseudo-terminals."""
 
+import fcntl
 import os
+import pty
 import signal
+import struct
 import subprocess
+import termios
 import time
 from collections.abc import Callable, Iterable
 
@@ -154,3 +158,104 @@ def stop_group(pgid: int, grace: float = 3.0) -> None:
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.01)
+
+
+def has_pty() -> bool:
+    """Say whether this platform has pseudo-terminals.
+
+    Returns:
+        True.
+    """
+    return True
+
+
+def open_pty() -> tuple[int, int]:
+    """Open a pseudo-terminal.
+
+    Returns:
+        Its master and slave file descriptors.
+    """
+    return pty.openpty()
+
+
+def window_size(fd: int) -> tuple[int, int]:
+    """Read the size of a terminal.
+
+    Args:
+        fd: A descriptor of the terminal.
+
+    Returns:
+        The rows and columns.
+
+    Raises:
+        OSError: The descriptor isn't a terminal.
+    """
+    rows, columns = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))[:2]
+    return rows, columns
+
+
+def set_window_size(fd: int, rows: int, columns: int) -> None:
+    """Set the size of a terminal.
+
+    Args:
+        fd: A descriptor of the terminal.
+        rows: The number of rows.
+        columns: The number of columns.
+
+    Raises:
+        OSError: The descriptor isn't a terminal.
+    """
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
+
+def take_controlling_terminal(fd: int) -> None:
+    """Make a terminal the controlling terminal of this process, so that Ctrl-C typed into it reaches the process.
+
+    Args:
+        fd: A descriptor of the terminal.
+
+    Raises:
+        OSError: The process isn't a session leader, or already has a controlling terminal.
+    """
+    fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
+
+
+def pass_typing_through(fd: int) -> list:
+    """Set a terminal to hand typed characters on as they come, without echoing them.
+
+    Ctrl-C still raises an interrupt.
+
+    Args:
+        fd: A descriptor of the terminal.
+
+    Returns:
+        The terminal's settings from before, for `restore_mode`.
+
+    Raises:
+        OSError: The descriptor isn't a terminal.
+    """
+    try:
+        before = termios.tcgetattr(fd)
+        changed = termios.tcgetattr(fd)
+        changed[3] &= ~(termios.ICANON | termios.ECHO)
+        changed[6][termios.VMIN], changed[6][termios.VTIME] = 1, 0
+        termios.tcsetattr(fd, termios.TCSADRAIN, changed)
+    except termios.error as e:
+        raise OSError(str(e)) from e
+    return before
+
+
+def restore_mode(fd: int, mode: list) -> None:
+    """Put a terminal's settings back.
+
+    Args:
+        fd: A descriptor of the terminal.
+        mode: What `pass_typing_through` returned.
+
+    Raises:
+        OSError: The settings can't be restored.
+    """
+    try:
+        termios.tcsetattr(fd, termios.TCSADRAIN, mode)
+    except termios.error as e:
+        raise OSError(str(e)) from e

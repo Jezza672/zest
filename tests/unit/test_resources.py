@@ -23,7 +23,7 @@ from zest.frontend import declarations as decl
 from zest.frontend import importhook, loader, lower
 from zest.frontend.callbacks import Callbacks
 from zest.frontend.settings import Settings
-from zest.session.demands import Demands, describe, is_interactive
+from zest.session.demands import Demands, describe
 from zest.session.graphing import Growth
 from zest.session.loading import Project, Zestfiles
 
@@ -522,5 +522,28 @@ def test_a_run_is_interactive_when_its_task_is_or_an_interactive_value_of_it_is_
         """,
     )
     graph = _graph(zestfiles, "flagged", "plain", "asked", "not_asked")
-    found = {zestfiles.specs[graph.runs[r].task].name: is_interactive(zestfiles, graph, r) for r in graph.requested}
+    demands = Demands(zestfiles, graph)
+    found = {zestfiles.specs[graph.runs[r].task].name: demands.interactive(r) for r in graph.requested}
     assert found == {"flagged": True, "plain": False, "asked": True, "not_asked": False}
+
+
+def test_a_run_that_is_interactive_needs_the_terminal(project):
+    zestfiles = _zestfile_of_two_tasks(project)
+    graph = _graph(zestfiles, "flagged", "plain")
+    demands = Demands(zestfiles, graph)
+    found = {zestfiles.specs[graph.runs[r].task].name: demands.of(r).terminal for r in graph.requested}
+    assert found == {"flagged": True, "plain": False}
+
+
+def _zestfile_of_two_tasks(project):
+    return _zestfiles(
+        project,
+        """
+        from zest import interactive
+
+        @interactive
+        def flagged(): pass
+
+        def plain(): pass
+        """,
+    )

@@ -5,7 +5,7 @@ failed run to the requested runs, and which sources a run needs. Walks take task
 to know a task's links or kind, and see no Zestfile objects.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import NamedTuple
 
 from zest.core.encoding import Encoded
@@ -97,6 +97,26 @@ class Graph:
                         self._consumers.setdefault(producer, []).append(consumer)
             self._indexed = len(self.runs)
         return self._consumers
+
+    def dependants(self, run_ids: Collection[RunId]) -> set[RunId]:
+        """Find the runs that wait, directly or through other runs, for any of `run_ids`.
+
+        Args:
+            run_ids: The runs to start from.
+
+        Returns:
+            Every run that consumes the result of one of them or of a run found this way. The starting runs
+            are included only when one of them waits for another.
+        """
+        consumers = self.consumers()
+        found: set[RunId] = set()
+        todo = list(run_ids)
+        while todo:
+            for consumer in consumers.get(todo.pop(), ()):
+                if consumer not in found:
+                    found.add(consumer)
+                    todo.append(consumer)
+        return found
 
     def chains(self, run_id: RunId) -> list[list[RunId]]:
         """Find the shortest chain of runs from each requested run that needs `run_id` (or is it) down to `run_id`.

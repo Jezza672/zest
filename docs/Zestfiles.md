@@ -32,6 +32,8 @@ Zest doesn't print what a task returns. Return values are for the tasks that dep
 ### `sh`
 `sh` runs a shell command. Its output is forwarded to the terminal (unless `quiet=True`) and is also captured in the task's log.
 
+In an interactive run that has a terminal (see [Interactive tasks](#interactive-tasks)), a command that isn't `quiet` runs on that terminal, so it can read what you type. Its output is in the log, and `out` and `err` of its result are empty. A `quiet` command runs as in any other run.
+
 ```python
 result = sh("echo hello")
 result.out    # captured stdout
@@ -366,7 +368,7 @@ def synth(top: str, gui: Interactive = False, srcs=needs(design_files), *, out: 
 `zest synth` runs the batch mode, which is cached as usual. `zest synth gui=true` opens the UI. An interactive run:
 
 - isn't cached or restored;
-- has the terminal to itself. It starts once its dependencies are done. Other tasks keep running, but their output and the status line are held back until it finishes;
+- has the terminal to itself. It starts once its dependencies are done. Other tasks keep running, but their output and the status line are held back until it finishes. Only one interactive run is active at a time;
 - gets its own output directory, because `gui=true` is one of its parameter values, so it doesn't overwrite the batch result;
 - stops caching downstream of it. In that invocation, every task that depends on the interactive run runs, and its results aren't stored, because Zest can't know what the person changed.
 

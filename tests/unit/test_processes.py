@@ -301,6 +301,8 @@ def test_closing_the_workspace_removes_the_run_state_when_closing_the_executor_f
     stops = []
 
     class Failing:
+        settled = True
+
         def __init__(self, *args):
             pass
 
