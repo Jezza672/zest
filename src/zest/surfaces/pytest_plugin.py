@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 SESSIONS = pytest.StashKey[dict[str, "PytestSession"]]()
 """The pytest config's store of the session of each project root, by root."""
 
-
 LINE_ENDED = pytest.StashKey[bool]()
 """Whether the plugin ended the last verbose line it wrote. Then the next item's line can start without a newline."""
 
@@ -187,13 +186,15 @@ class ZestItem(pytest.Item):
         """
         raise NotImplementedError("Zest tests run in the Zest plugin's run loop, which pytest-xdist replaces")
 
-    def reportinfo(self) -> tuple[Path, int | None, str]:
-        """Say where the test is for reports: its Zestfile, with no line.
+    def reportinfo(self) -> tuple[Path, int, str]:
+        """Say where the test is for reports: its Zestfile, at line 0.
+
+        pytest asserts that a report has a line when it builds a skip report in a pytest-xdist worker.
 
         Returns:
-            The Zestfile, no line number and the item's name.
+            The Zestfile, line 0 and the item's name.
         """
-        return self.path, None, self.name
+        return self.path, 0, self.name
 
 
 class _CachedReport(pytest.TestReport):

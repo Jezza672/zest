@@ -702,6 +702,7 @@ def test_a_failing_source_doesnt_leave_its_failure_on_the_next_test_that_fails_d
     text = result.stdout.str()
     assert text.count("source boom") == 1
     assert "needs a value for `width`" in text
+    assert "two -> seeds" not in text
 
 
 def test_pytests_per_item_log_finish_hook_is_called_for_each_zest_test(pytester):
@@ -802,3 +803,70 @@ def test_under_xdist_the_zest_tests_fail_with_a_message_instead_of_breaking_the_
     assert "INTERNALERROR" not in text
     result.assert_outcomes(failed=1)
     assert "run in the Zest plugin's run loop" in text
+
+
+def test_a_failing_task_of_the_same_name_in_two_zestfiles_of_one_root_is_reported_for_each(pytester):
+    pytester.makepyprojecttoml("[tool.zest]\n")
+    for directory in ("x", "y"):
+        zestfile(
+            pytester,
+            f"""
+            from zest import test, TaskFailed
+
+            def build():
+                raise TaskFailed("boom {directory}")
+
+            @test
+            def check(b=needs_build):
+                pass
+            """.replace("needs_build", "needs(build)").replace(
+                "from zest import test,", "from zest import test, needs,"
+            ),
+            directory=directory,
+        )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(errors=2)
+    text = result.stdout.str()
+    for directory in ("x", "y"):
+        assert text.count(f"boom {directory}") == 1
+        assert f"{directory}:build" in text
+
+
+def test_a_skipped_zest_test_under_xdist_doesnt_break_the_run(pytester):
+    zestfile(
+        pytester,
+        """
+        from zest import test, mark
+
+        @mark.skip(reason="not here")
+        @test
+        def skipped():
+            pass
+        """,
+    )
+    result = pytester.runpytest_subprocess("-n", "2")
+    assert "INTERNALERROR" not in result.stdout.str() + result.stderr.str()
+
+
+def test_a_directory_below_the_root_with_installed_packages_keeps_them_when_imports_are_isolated(pytester):
+    site = pytester.path / ".venv" / "site"
+    site.mkdir(parents=True)
+    (site / "thirdparty.py").write_text("VALUE = 1\n")
+    zestfile(
+        pytester,
+        f"""
+        import sys
+        sys.path.insert(0, {str(site)!r})
+        import thirdparty
+        from zest import test
+
+        @test
+        def check():
+            pass
+        """,
+    )
+    (pytester.path / "test_after.py").write_text(
+        f"import sys\nsys.path.insert(0, {str(site)!r})\nimport thirdparty\n\ndef test_it():\n    assert thirdparty.VALUE == 1\n"
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(passed=2)

@@ -14,6 +14,7 @@ import contextlib
 import functools
 import os
 import sys
+import types
 import warnings
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping, Sequence
@@ -110,19 +111,24 @@ class ItemResult(NamedTuple):
     """What stopped the test, when no run of it failed, or what skipped it."""
 
 
-def _failure_key(failure: Failure) -> tuple[str, tuple[tuple[str, Encoded], ...]]:
+FailureKey = tuple[str, str, str, tuple[tuple[str, Encoded], ...]]
+"""Identifies a failed run across Zestfiles: task, rerun directory, rerun task name and values."""
+
+
+def _failure_key(failure: Failure) -> FailureKey:
     """Tell which failed run a failure is about, so the session shows each one in full once.
 
     Args:
         failure: The failure.
 
     Returns:
-        The failed run's task and values.
+        The failed run's task, the directory and name its rerun command uses (which tell same-named tasks of
+        different Zestfiles apart), and its values.
     """
-    return (failure.failed.task, failure.failed.own)
+    return (failure.failed.task, failure.failed.rerun.directory, failure.failed.rerun.task, failure.failed.own)
 
 
-def decided(result: ItemResult, shown: set[tuple[str, tuple[tuple[str, Encoded], ...]]]) -> ItemResult:
+def decided(result: ItemResult, shown: set[FailureKey]) -> ItemResult:
     """Decide which failures of a result are references to an earlier report, and remember the ones shown in full.
 
     Args:
@@ -315,8 +321,9 @@ def isolated_imports() -> Generator[None]:
 
     A Zestfile's directory goes on `sys.path` while it loads, so its helper modules can be imported. On leaving,
     `sys.path` is what it was, and the modules that were imported from the directories added to it are forgotten.
-    A project's helper modules then don't shadow another project's, or a module an ordinary test imports. The
-    Zestfiles' own modules stay.
+    A project's helper modules then don't shadow another project's. A directory that was already on `sys.path`
+    before the Zestfile loaded isn't covered. Modules outside the added directories, such as installed
+    packages, stay. The Zestfiles' own modules stay.
 
     Yields:
         Nothing.
@@ -326,12 +333,29 @@ def isolated_imports() -> Generator[None]:
     try:
         yield
     finally:
-        added = tuple(os.path.join(os.path.abspath(p), "") for p in sys.path if p not in path)
+        added = {os.path.abspath(p) for p in sys.path if p not in path}
         sys.path[:] = path
         for name in [n for n in sys.modules if n not in modules and not n.startswith(importhook.PACKAGE)]:
-            where = getattr(sys.modules[name], "__file__", None)
-            if where and os.path.abspath(where).startswith(added):
-                del sys.modules[name]
+            if _import_directory(sys.modules.get(name.partition(".")[0])) in added:
+                sys.modules.pop(name, None)
+
+
+def _import_directory(module: types.ModuleType | None) -> str | None:
+    """Find the `sys.path` entry a top-level module was imported from.
+
+    Args:
+        module: A top-level module, or None when it isn't loaded.
+
+    Returns:
+        The directory that holds the module's file, or that holds its package; None for a module with no file.
+    """
+    where = getattr(module, "__file__", None)
+    if not where:
+        return None
+    where = os.path.abspath(where)
+    if os.path.basename(where).startswith("__init__."):
+        where = os.path.dirname(where)
+    return os.path.dirname(where)
 
 
 def marks_of(decl: TaskDecl) -> tuple[Mark, ...]:
@@ -358,7 +382,7 @@ class _Watch:
         self,
         points: Sequence[Point],
         report: Callable[[Point, ItemResult], None],
-        shown: set[tuple[str, tuple[tuple[str, Encoded], ...]]],
+        shown: set[FailureKey],
     ) -> None:
         """Watch for the outcomes of some points.
 
@@ -479,9 +503,9 @@ class _Watch:
         for key, point in self._points.items():
             if key in self._done:
                 continue
-            if key in self._vanished:
+            if key in self._vanished and not self._unattached:
                 text = (
-                    f"`{point.task}` isn't one of the test's points any more: the source it sweeps over gave other "
+                    f"`{point.task}` isn't one of the test's points: the source it sweeps over gave other "
                     "values than when pytest collected it. Run pytest again"
                 )
             else:
@@ -805,7 +829,7 @@ class PytestSession:
         self.rerun = rerun
         self._console = _Quiet(warn)
         self._problems: dict[tuple[str, str, str], ItemResult] = {}
-        self._shown: set[tuple[str, tuple[tuple[str, Encoded], ...]]] = set()
+        self._shown: set[FailureKey] = set()
 
     def collect(self, zestfile: str) -> list[Point]:
         """List the tests of a Zestfile, one for each run of each `@test` task it defines.

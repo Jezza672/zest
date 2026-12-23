@@ -567,7 +567,7 @@ def test_a_source_that_passes_at_collection_and_fails_at_the_run_is_shown_in_ful
     assert next(iter(found.values())).failures[0].repeated is False
 
 
-def test_a_point_the_source_no_longer_gives_is_an_error_that_says_so(project):
+def test_a_point_missing_from_the_sources_values_at_the_run_is_an_error_that_says_so(project):
     values = project / "values.txt"
     values.write_text("1 2")
     path = write(
@@ -590,7 +590,7 @@ def test_a_point_the_source_no_longer_gives_is_an_error_that_says_so(project):
     found = run(session, points)
     assert found["t[seed=1]"].verdict == Verdict.PASSED
     assert found["t[seed=2]"].verdict == Verdict.ERROR
-    assert "isn't one of the test's points any more" in found["t[seed=2]"].message
+    assert "isn't one of the test's points" in found["t[seed=2]"].message
     assert "didn't run because a run before it failed" not in found["t[seed=2]"].message
 
 
