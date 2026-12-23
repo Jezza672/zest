@@ -10,6 +10,8 @@ _zest_complete() {
     # COMP_WORDS is split at `=` and `:`, so the words are rebuilt from the text before the cursor.
     # Backslashes and single or double quotes group and escape characters as the shell does; an
     # escape inside double quotes is treated as it is outside them, and `$` isn't expanded.
+    # `prefix` is the part of the word that readline keeps: it replaces only the text after the last
+    # unquoted word-break character, or after the opening quote inside a quoted word.
     local line=${COMP_LINE:0:COMP_POINT} cur= have=0 quote= esc=0 i ch out candidate prefix= quoted
     local -a words=()
     for ((i = 0; i < ${#line}; i++)); do
@@ -23,33 +25,30 @@ _zest_complete() {
         elif [[ -n $quote ]]; then
             if [[ $ch == "$quote" ]]; then quote=; else cur+=$ch; fi
         elif [[ $ch == "'" || $ch == '"' ]]; then
-            quote=$ch have=1
+            quote=$ch have=1 prefix=$cur
         elif [[ $ch == [[:space:]] ]]; then
-            if ((have)); then words+=("$cur"); cur=; have=0; fi
+            if ((have)); then words+=("$cur"); cur=; have=0; prefix=; fi
         else
             cur+=$ch have=1
+            case "$ch" in
+                = | :) case "$COMP_WORDBREAKS" in *"$ch"*) prefix=$cur ;; esac ;;
+            esac
         fi
     done
     words+=("$cur")
     COMPREPLY=()
     [ "${#words[@]}" -gt 1 ] || return 0
     out=$(command zest __complete "${words[@]:1}" 2>/dev/null) || return 0
-    # Readline replaces only the text after the last word-break character of the word being completed.
-    for ((i = ${#cur} - 1; i >= 0; i--)); do
-        ch=${cur:i:1}
-        case "$ch" in
-            = | :)
-                case "$COMP_WORDBREAKS" in
-                    *"$ch"*) prefix=${cur:0:i+1}; break ;;
-                esac
-                ;;
-        esac
-    done
     while IFS= read -r candidate; do
         [ -n "$candidate" ] || continue
         candidate=${candidate%%$'\t'*}
         candidate=${candidate#"$prefix"}
-        printf -v quoted %q "$candidate"
+        case "$quote" in
+            "'") quoted=${candidate//\'/\'\\\'\'} ;;
+            '"') quoted=$candidate
+                 for ch in '\' '"' '$' '`'; do quoted=${quoted//"$ch"/"\\$ch"}; done ;;
+            *) printf -v quoted %q "$candidate" ;;
+        esac
         COMPREPLY+=("$quoted")
     done <<< "$out"
     if [ "${#COMPREPLY[@]}" -eq 1 ]; then

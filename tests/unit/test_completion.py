@@ -316,7 +316,7 @@ COMP_LINE=$ZEST_LINE
 COMP_POINT=${ZEST_POINT:-${#COMP_LINE}}
 COMP_WORDBREAKS=$' \t\n"'"'"'><=;|&(:'
 _zest_complete zest "" ""
-printf '%s\n' "${COMPREPLY[@]}"
+if ((${#COMPREPLY[@]})); then printf '%s\n' "${COMPREPLY[@]}"; fi
 """
 
 
@@ -413,7 +413,31 @@ def test_bash_quotes_a_dollar_sign(tmp_path, fake_zest, monkeypatch):
     monkeypatch.setenv("FAKE_ZEST_LOG", str(tmp_path / "log"))
     monkeypatch.setenv("HOME", "$x")
     reply = press_tab_in_bash(tmp_path, "zest q", fake_zest)
-    assert shlex.split(reply[0]) == ["dollar$x"]
+    assert reply == [r"dollar\$x"]
+
+
+def test_bash_inside_an_open_quote_replaces_everything_after_the_quote(tmp_path, fake_zest, monkeypatch):
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(tmp_path / "log"))
+    assert press_tab_in_bash(tmp_path, 'zest synth "cfg=my', fake_zest) == ["cfg=my file.txt"]
+    assert press_tab_in_bash(tmp_path, "zest synth 'cfg=my", fake_zest) == ["cfg=my file.txt"]
+    assert press_tab_in_bash(tmp_path, 'zest synth cfg="my', fake_zest) == ["my file.txt"]
+    assert press_tab_in_bash(tmp_path, 'zest synth "v=a:', fake_zest) == ["v=a:b", "v=a:c"]
+
+
+def test_bash_escapes_a_single_quote_inside_single_quotes(tmp_path, fake_zest, monkeypatch):
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(tmp_path / "log"))
+    monkeypatch.setenv("HOME", "it's")
+    reply = press_tab_in_bash(tmp_path, "zest synth cfg='q", fake_zest)
+    assert reply == ["dollarit'\\''s"]
+
+
+def test_bash_offers_nothing_when_nothing_matches(tmp_path, fake_zest, monkeypatch):
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(tmp_path / "log"))
+    nothing = tmp_path / "nothing"
+    nothing.mkdir()
+    (nothing / "zest").write_text("#!/bin/sh\nexit 0\n")
+    (nothing / "zest").chmod(0o755)
+    assert press_tab_in_bash(tmp_path, "zest zzz", nothing) == []
 
 
 def test_bash_passes_an_escaped_word_unescaped(tmp_path, fake_zest, monkeypatch):
