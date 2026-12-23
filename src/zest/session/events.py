@@ -172,21 +172,37 @@ class RunEvents:
             run_id: The run.
             error: What the failure reported.
         """
+        failure = self.failure_of(run_id, error)
+        if failure is not None:
+            self.console.run_failed(failure)
+
+    def failure_of(self, run_id: RunId, error: ErrorInfo) -> FailedRun | None:
+        """Take in a failed run and describe what the user is told about it.
+
+        That is the chain from the first requested task that needs it and the rerun command. Sets
+        `outcome.failed`.
+
+        Args:
+            run_id: The run.
+            error: What the failure reported.
+
+        Returns:
+            What the user is told about the failure; None when it is an access-check failure of a source that
+            `collecting_check_failures` keeps in `check_failures` instead.
+        """
         if self._collecting and error.type == "CheckFailed":
             self.check_failures.append(error.message)
-            return
+            return None
         self.outcome.failed = True
         first, *rest = self.graph.chains(run_id)
         failed_run = self.graph.runs[run_id]
-        self.console.run_failed(
-            FailedRun(
-                task=self.zestfiles.specs[failed_run.task].name,
-                own=failed_run.own,
-                error=error,
-                chain=self._names(first),
-                others=tuple(self._names(chain) for chain in rest),
-                rerun=self._again(run_id),
-            )
+        return FailedRun(
+            task=self.zestfiles.specs[failed_run.task].name,
+            own=failed_run.own,
+            error=error,
+            chain=self._names(first),
+            others=tuple(self._names(chain) for chain in rest),
+            rerun=self._again(run_id),
         )
 
     def _names(self, chain: list[RunId]) -> tuple[str, ...]:

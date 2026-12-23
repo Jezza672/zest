@@ -109,6 +109,7 @@ HEAVY_SESSION = [
     "workspace",
     "runlogs",
     "provenance",
+    "pytest_session",
 ]
 
 
@@ -119,7 +120,7 @@ def test_the_session_modules_the_fast_path_loads_import_no_executor_or_state_mod
 
 
 # A module that holds no code, so there is nothing in it to check.
-EMPTY_SESSION = ["__init__", "pytest_session"]
+EMPTY_SESSION = ["__init__"]
 SESSION_MODULES = sorted(path.stem for path in (SRC / "session").glob("*.py"))
 
 

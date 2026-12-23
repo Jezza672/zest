@@ -300,6 +300,40 @@ class Expander:
         edges[next(i for i, e in enumerate(edges) if e.node == node)] = edge
         return GraphDelta(tuple(graph.runs[r] for r in graph.order[first:]), edge)
 
+    def restrict(self, graph: Graph, keep: Sequence[RunId]) -> None:
+        """Drop the runs that none of `keep` needs, and make `keep` the requested runs.
+
+        A run is needed when a kept run consumes its result, directly or through other runs, or waits for it in a
+        deferred fan-out. The expander forgets the dropped runs too, so a later expansion that reaches the same
+        values makes them again.
+
+        Args:
+            graph: The graph this expander built.
+            keep: The runs to keep as the requested runs, in the order `graph.requested` is to have.
+        """
+        needed: set[RunId] = set()
+        todo = list(keep)
+        while todo:
+            run_id = todo.pop()
+            if run_id in needed:
+                continue
+            needed.add(run_id)
+            for edge in graph.edges[run_id]:
+                todo.extend(edge.producers)
+                if edge.node is not None:
+                    todo.extend(producer for _, producer in graph.deferred[edge.node].awaiting)
+        for run_id in [r for r in graph.runs if r not in needed]:
+            del graph.runs[run_id]
+            del graph.edges[run_id]
+            del self._entries[run_id]
+        graph.order = [r for r in graph.order if r in needed]
+        graph.requested = list(keep)
+        for node_id in [n for n, node in graph.deferred.items() if node.consumer not in needed]:
+            del graph.deferred[node_id]
+            del self._pending[node_id]
+        for memo_key in [k for k, r in self._memo.items() if r not in needed]:
+            del self._memo[memo_key]
+
     # names -----------------------------------------------------------------------------------------------
 
     def _reachable(self, requested: Sequence[TaskId]) -> dict[TaskId, ir.TaskSpec]:
