@@ -98,7 +98,7 @@ class FakePlanner:
         self.given = given
         self.starts = {}
 
-    def plan(self, run_id, results):
+    def plan(self, run_id, results, holding=False):
         found = self.cache.get(self.table[self.graph.runs[run_id].task].name)
         if isinstance(found, Exception):
             raise found
@@ -107,6 +107,9 @@ class FakePlanner:
         if found is None:
             return scheduler.Start()
         return scheduler.UpToDate(found._replace(run=run_id))
+
+    def claim(self, run_id, results):
+        return None
 
     def demand(self, run_id):
         return Demand({"cpus": 1}, {})
@@ -589,7 +592,7 @@ def test_a_restoration_is_dispatched_while_every_run_slot_is_busy():
     decided = []
 
     class Counting(FakePlanner):
-        def plan(self, run_id, results):
+        def plan(self, run_id, results, holding=False):
             decided.append(table[graph.runs[run_id].task].name)
             return super().plan(run_id, results)
 

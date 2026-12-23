@@ -19,6 +19,7 @@ class Action(StrEnum):
     UP_TO_DATE = "up-to-date"
     RESTORE = "restore"
     RUN = "run"
+    WAIT = "wait"  # another invocation holds a claim on what the run would write (wiki Architecture §6, *Claims*)
     UNKNOWN = "unknown"
     RESTORE_AFTER = "restore-after"  # `@modifies`: put the files of the recorded *after* state in place
     SKIP = "skip"  # `@modifies`: the files already have the change
@@ -32,6 +33,7 @@ class Reason(StrEnum):
     SOURCE = "source"
     INTERACTIVE = "interactive"
     DOWNSTREAM_OF_INTERACTIVE = "downstream-of-interactive"
+    CLAIMED = "claimed"
     RERUN = "rerun"
     ALWAYS = "always"
     NOT_CACHED = "not-cached"
@@ -86,6 +88,15 @@ class ModifiesState(NamedTuple):
     """The records under the run's key, in a fixed order."""
 
 
+class ClaimHolder(NamedTuple):
+    """Who holds a claim on what a run would write."""
+
+    invocation: str
+    """The id of the holder's invocation."""
+    run: str
+    """The id of the run the claim is for."""
+
+
 class RunFacts(NamedTuple):
     """What `action_for` knows about a run."""
 
@@ -108,6 +119,8 @@ class RunFacts(NamedTuple):
     """
     modifies: ModifiesState | None = None
     """The current files and recorded states of a run that declares `@modifies` outputs; None for any other run."""
+    claim: ClaimHolder | None = None
+    """The holder of a claim that excludes one of the run's; None when no invocation holds one."""
 
 
 class Decision(NamedTuple):
@@ -118,41 +131,48 @@ class Decision(NamedTuple):
     detail: tuple[str, ...] = ()
     """What the reason refers to.
 
-    For `Reason.PENDING`, the id of the pending run. For `RESTORE_AFTER`, `SKIP` and `COMPLETE`, the id of the
-    `ModifiesRecord` to use. For `STOP`, the paths of the files that differ. Empty otherwise.
+    For `Reason.PENDING`, the id of the pending run. For `Reason.CLAIMED`, the id of the invocation that holds the
+    claim. For `RESTORE_AFTER`, `SKIP` and `COMPLETE`, the id of the `ModifiesRecord` to use. For `STOP`, the
+    paths of the files that differ. Empty otherwise.
     """
 
 
 def action_for(facts: RunFacts) -> Decision:
     """Choose what happens to a run before it starts.
 
-    The result is one of: evaluate it, run it, restore it, find it up to date, or leave it unknown while a run
-    it depends on is pending. A task that declares `@modifies` outputs can also be skipped, have its recorded
-    *after* state restored or completed, or be stopped with an error.
+    The result is one of: evaluate it, run it, restore it, find it up to date, wait for another invocation that
+    holds a claim on what it would write, or leave it unknown while a run it depends on is pending. A task that
+    declares `@modifies` outputs can also be skipped, have its recorded *after* state restored or completed, or be
+    stopped with an error.
 
     The rules apply in this order, and the first that matches decides:
 
     1. A source is evaluated.
-    2. An interactive task runs.
-    3. A run downstream of an interactive run runs.
-    4. A run forced by `--rerun` runs.
-    5. An `@always` task runs.
-    6. A task that isn't cached runs.
-    7. A run whose cache key depends on a run that hasn't finished is unknown; `detail` holds that run's id.
-    8. A task that declares `@modifies` outputs is decided from its recorded states (`modifies_action`).
-    9. A run whose key is unknown or has no entry runs.
-    10. A run whose output locations all hold the entry is up to date.
-    11. Otherwise the run is restored.
+    2. A run whose claim another invocation holds waits; `detail` holds that invocation's id. Interactive and
+       `@always` runs wait too: they are serialised with the holder, not shared.
+    3. An interactive task runs.
+    4. A run downstream of an interactive run runs.
+    5. A run forced by `--rerun` runs.
+    6. An `@always` task runs.
+    7. A task that isn't cached runs.
+    8. A run whose cache key depends on a run that hasn't finished is unknown; `detail` holds that run's id.
+    9. A task that declares `@modifies` outputs is decided from its recorded states (`modifies_action`).
+    10. A run whose key is unknown or has no entry runs.
+    11. A run whose output locations all hold the entry is up to date.
+    12. Otherwise the run is restored.
 
     Args:
         facts: What is known about the run: its kind and flags, the options in force, and the entry and
             output location states read from the state.
 
     Returns:
-        The action, the reason for it, and the pending run's id for `Reason.PENDING`.
+        The action, the reason for it, and the pending run's id for `Reason.PENDING` or the holder's invocation
+        for `Reason.CLAIMED`.
     """
     if facts.kind == Kind.SOURCE:
         return Decision(Action.EVALUATE, Reason.SOURCE)
+    if facts.claim is not None:
+        return Decision(Action.WAIT, Reason.CLAIMED, (facts.claim.invocation,))
     if facts.flags & Flag.INTERACTIVE:
         return Decision(Action.RUN, Reason.INTERACTIVE)
     if facts.downstream_of_interactive:

@@ -10,6 +10,7 @@ from typing import BinaryIO, NamedTuple
 from zest._version import __version__
 from zest.core.ir import Locator, RunId
 from zest.state import atomic
+from zest.state.claims import ClaimRef
 from zest.state.entries import Entry
 
 PROTOCOL = 1
@@ -22,6 +23,8 @@ class Status(IntEnum):
     OK = 0
     FAILED = 1
     CANCELLED = 2
+    """The run stopped because its claims were taken over, or a holder it took over from may have written. Nothing
+    was stored, and the run is decided again."""
     NOT_STORED = 3
 
 
@@ -170,8 +173,8 @@ class WorkItem(NamedTuple):
     """The paths left out of the checks on `watch_files`, `watch_dirs` and `watch_locations`, which the run writes."""
     snapshots: tuple = ()
     """The digests of the Zestfile sources the run executes."""
-    claims: tuple = ()
-    """What the run holds claims on."""
+    claims: tuple[ClaimRef, ...] = ()
+    """The claims the run holds; the job makes them its own, keeps them alive and releases them."""
     local: tuple = ()
     """The `@cached(local=...)` patterns of files in its output directories.
 

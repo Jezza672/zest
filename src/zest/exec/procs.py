@@ -1,8 +1,13 @@
 """Process groups, subreaping and stopping a run's process tree (J7)."""
 
+import contextlib
+import ctypes
 import os
+import signal
 import subprocess
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Generator, Sequence
 from typing import IO
 
 from zest.platform import adapter
@@ -93,3 +98,99 @@ def stop_orphans(grace: float = 1.0) -> None:
     """
     for pid in adapter.descendants(os.getpid()):
         adapter.stop_tree(pid, grace)
+
+
+class Halted(BaseException):
+    """Raised in a task that has to stop because its claims were taken over, or because the job was cancelled.
+
+    Derives from `BaseException` so that a task's own `except Exception` handlers, such as retry loops, can't swallow it.
+    """
+
+
+_halted = threading.Event()
+
+
+def halted() -> bool:
+    """Say whether the work of this process has been halted, so that it may start no more commands.
+
+    Returns:
+        True from `halt` until `resume`.
+    """
+    return _halted.is_set()
+
+
+def refuse_commands() -> None:
+    """Make `sh` refuse to start commands until `resume`, without stopping the ones that run."""
+    _halted.set()
+
+
+def resume() -> None:
+    """Allow commands again, before the next work item starts."""
+    _halted.clear()
+
+
+def halt(grace: float = 1.0) -> None:
+    """Stop every process below this one, and refuse to start more until `resume`.
+
+    A task whose claims were taken over must stop writing at once. Its children are signalled but not collected,
+    so the code that started them sees them end by a signal; collecting them here would make a command that was
+    killed look as if it had succeeded. Processes that were reparented to this one, such as a task's detached
+    daemons, are stopped as well.
+
+    Args:
+        grace: How long to wait, in seconds, after SIGTERM before SIGKILL.
+    """
+    refuse_commands()
+    victims = adapter.descendants(os.getpid())
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in victims:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, sig)
+        deadline = time.monotonic() + (grace if sig == signal.SIGTERM else 2.0)
+        while victims and time.monotonic() < deadline:
+            time.sleep(0.01)
+            victims = [pid for pid in victims if adapter.process_exists(pid)]
+        if not victims:
+            return
+
+
+def interrupt(thread_id: int) -> None:
+    """Raise `Halted` in a thread when it next runs Python code.
+
+    Args:
+        thread_id: The thread's identifier, as `threading.get_ident` gives it.
+    """
+    ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), ctypes.py_object(Halted))
+
+
+class TaskWindow:
+    """Lets another thread interrupt the thread that runs a task, while the task runs and not before or after."""
+
+    def __init__(self) -> None:
+        """Prepare a window that nobody is inside."""
+        # The id of the thread inside the window; 0 when none is. Plain assignments are atomic, and the task's
+        # thread takes no lock, so an interrupt can't leave one locked when it lands inside `open`.
+        self._thread = 0
+
+    @contextlib.contextmanager
+    def open(self) -> Generator[None]:
+        """Mark the calling thread as running the task, for the length of the block.
+
+        Yields:
+            Nothing; the block is the task.
+        """
+        self._thread = threading.get_ident()
+        try:
+            yield
+        finally:
+            self._thread = 0
+
+    def interrupt(self) -> None:
+        """Raise `Halted` in the thread inside the window, if there is one.
+
+        The exception arrives when that thread next runs Python code, so a task blocked in a system call stops
+        after the call returns.
+        """
+        thread = self._thread
+        if thread:
+            interrupt(thread)

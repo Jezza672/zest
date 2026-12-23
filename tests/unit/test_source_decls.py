@@ -557,8 +557,11 @@ class _Executor:
 
 
 class _Planner:
-    def plan(self, run_id, results):
+    def plan(self, run_id, results, holding=False):
         return scheduler.Start()
+
+    def claim(self, run_id, results):
+        return None
 
     def demand(self, run_id):
         return Demand({"cpus": 1}, {})

@@ -60,6 +60,11 @@ class Layout:
         return self.sub("live")
 
     @property
+    def claims(self) -> str:
+        """The directory of claims, their markers and their take-over markers."""
+        return self.sub("claims")
+
+    @property
     def tmp(self) -> str:
         """The directory of temporary files, on the same filesystem as the cache."""
         return self.sub("tmp")

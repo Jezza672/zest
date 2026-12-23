@@ -17,16 +17,20 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from zest.core import ir, keys
-from zest.exec import capture
+from zest.exec import capture, procs
 from zest.exec.protocol import UNMATCHED_LOCAL, ErrorInfo, ResultEnvelope, Status, WorkItem
 from zest.frontend import globbing, loader, points, types, values, walk
 from zest.frontend.declarations import TaskDecl, TaskFailed, use_output_dir
-from zest.state import entries, hashing, history, logs, manifests, modifies, restore
+from zest.state import claims, entries, hashing, history, live, logs, manifests, modifies, restore
 from zest.state import layout as state_layout
 from zest.state.fileindex import FileIndex
 
 _Before = tuple[dict[str, manifests.FileStat], manifests.Manifest | None]
 """What a `@creates` location held before a task: its files and its manifest."""
+
+
+class _ClaimsLost(Exception):
+    """A claim of the run was taken over before its task started."""
 
 
 class Runtime:
@@ -42,6 +46,7 @@ class Runtime:
         self.layout = state_layout.Layout(root)
         self.index = FileIndex(self.layout)
         self._loaded: dict[str, loader.LoadedZestfile] = {}
+        self._window = procs.TaskWindow()
 
     def close(self) -> None:
         """Write what the file index learned, merging it with what other processes wrote."""
@@ -451,10 +456,43 @@ class Runtime:
     def run(self, item: WorkItem) -> ResultEnvelope:
         """Run one work item and return what it reported.
 
-        Whatever the task does, including failing, is in the returned envelope.
+        Whatever the task does, including failing, is in the returned envelope. The claims the item carries are
+        made this job's own first, kept alive while the item runs and given back after its entry is stored.
 
         Args:
             item: The work item to run.
+
+        Returns:
+            The result envelope of the run. Its status is `CANCELLED` when a claim was taken over, or a run the
+            claims were taken over from may have written into the same place: nothing is stored then.
+        """
+        if not item.claims:
+            return self._run(item, None)
+        guard = claims.Guard(self.layout, item.claims, item.invocation, item.run)
+        adopted = guard.adopt(self._stop_task)
+        if adopted is None:
+            return _discarded(item, time.time(), "its claims were taken over before it started")
+        try:
+            return self._run(item, guard)
+        finally:
+            adopted.release()
+            procs.resume()  # the heartbeat has stopped, so nothing stops the next item's commands
+
+    def _stop_task(self) -> None:
+        """Stop the task that is running, on the thread of the heartbeat that found its claims taken over.
+
+        The task's thread is interrupted, its commands are refused and the processes it started are stopped.
+        """
+        procs.refuse_commands()
+        self._window.interrupt()
+        procs.halt()
+
+    def _run(self, item: WorkItem, guard: claims.Guard | None) -> ResultEnvelope:
+        """Run one work item whose claims, if it has any, are the job's own.
+
+        Args:
+            item: The work item to run.
+            guard: The item's claims; None for an item that holds none.
 
         Returns:
             The result envelope of the run.
@@ -483,7 +521,11 @@ class Runtime:
                     began = self._begin(item)
                     before = self._modified_before(item, started)
                     scratch = self._scratch(item)
-                    result = self._call(item, scratch)
+                    if guard is not None and not _holds(guard):
+                        guard.lost = True
+                        raise _ClaimsLost
+                    with self._window.open():
+                        result = self._call(item, scratch)
                     try:
                         value = dump_result(result, base, found)
                     except Exception as e:  # noqa: BLE001 -- any pickling failure is reported
@@ -508,6 +550,8 @@ class Runtime:
                             changed = self._changed(item)
                             if changed:
                                 capture.warn(_changed_warning(item.task.locator.name, changed))
+                except _ClaimsLost:
+                    pass
                 except TaskFailed as e:
                     error = ErrorInfo("TaskFailed", str(e), "", True)
                 except BaseException as e:  # noqa: BLE001 -- a task may fail with anything
@@ -519,6 +563,9 @@ class Runtime:
                 for directory in scratch.values():
                     shutil.rmtree(directory, ignore_errors=True)
         duration = time.perf_counter() - t0
+        reason = self._lost_reason(guard)
+        if reason:
+            return _discarded(item, started, reason, tuple(warnings), duration)
         stored: entries.Stored | None = None
         entry_name = None
         log = _store_log(self.layout, item) if item.assignment else None
@@ -579,6 +626,34 @@ class Runtime:
             started=started,
             duration=duration,
         )
+
+    def _lost_reason(self, guard: claims.Guard | None) -> str:
+        """Find out whether a run may be stored.
+
+        It may when its job wasn't stopped, its claims are still its own and no earlier holder wrote beside it.
+
+        A run that took over a claim from a dead holder reads that holder's heartbeat: if it moved, the holder may
+        have written into the same place, so the run's result can't be trusted. The run then waits for that holder
+        to stop, so that deciding the run again doesn't start it beside the holder.
+
+        Args:
+            guard: The run's claims; None for a run that holds none.
+
+        Returns:
+            Why the result has to be discarded; empty when the run's claims are its own and nothing else wrote.
+        """
+        if procs.halted():
+            return "the job was stopped"
+        if guard is None:
+            return ""
+        if guard.lost or not _holds(guard):
+            return "its claims were taken over while it ran"
+        if guard.previous_moved():
+            observer = live.Observer(self.layout)
+            while not guard.previous_stopped(observer):
+                time.sleep(0.1)
+            return "the run it took its claims over from may have written to the same place"
+        return ""
 
     def _store(
         self,
@@ -680,6 +755,44 @@ class _Outputs(NamedTuple):
     digest: bytes
     locations: tuple[entries.OutLocation, ...]
     records: dict
+
+
+def _holds(guard: claims.Guard) -> bool:
+    """Say whether a run still holds all its claims.
+
+    Args:
+        guard: The run's claims.
+
+    Returns:
+        True when they all name the run. False when one was taken over, and also when a claim can't be read, because
+        the run then isn't known to hold it.
+    """
+    try:
+        return guard.check()
+    except OSError:
+        return False
+
+
+def _discarded(
+    item: WorkItem, started: float, reason: str, warnings: tuple = (), duration: float = 0.0
+) -> ResultEnvelope:
+    """Make the envelope of a run that stopped without storing anything, because its claims can't be trusted.
+
+    Args:
+        item: The work item.
+        started: When the run started, as seconds since the epoch.
+        reason: Why the run stopped, which completes "`task` stopped because ...".
+        warnings: The warnings the run emitted.
+        duration: How long the run took, in seconds.
+
+    Returns:
+        A `CANCELLED` envelope.
+    """
+    name = item.task.locator.name
+    error = ErrorInfo("ClaimLost", f"`{name}` stopped because {reason}; zest decides it again", "", True)
+    return ResultEnvelope(
+        run=item.run, status=Status.CANCELLED, error=error, warnings=warnings, started=started, duration=duration
+    )
 
 
 def _fingerprint_bytes(value: object) -> bytes:

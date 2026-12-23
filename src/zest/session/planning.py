@@ -21,7 +21,7 @@ from zest.core.ir import RunId, TaskSpec
 from zest.core.resources import Demand
 from zest.exec import protocol
 from zest.exec.protocol import ResultEnvelope, WorkItem
-from zest.exec.scheduler import Restore, Start, UpToDate
+from zest.exec.scheduler import Claim, Restore, Start, UpToDate
 from zest.frontend import codedigest, globbing
 from zest.session.demands import Demands
 from zest.session.explain import Explainer
@@ -30,7 +30,7 @@ from zest.session.items import Outputs, WorkItems
 from zest.session.loading import Zestfiles, relative
 from zest.session.ports import CommandLine, Terminal, rerun_for
 from zest.session.workspace import Workspace
-from zest.state import entries, facts, hashing, history, manifests, modifies, restore, usage
+from zest.state import claims, entries, facts, hashing, history, live, manifests, modifies, restore, usage
 
 
 class Phase(StrEnum):
@@ -211,6 +211,7 @@ class Planner:
         self._warned: set[str] = set()  # tasks whose f-string warnings were shown
         self._durations: dict[str, float] = {}  # task id -> typical duration, read once for each task
         self._uncached: tuple[int, frozenset[RunId], frozenset[RunId]] = (-1, frozenset(), frozenset())
+        self._observer = live.Observer(self.layout)
 
     # decisions -------------------------------------------------------------------------------------------
 
@@ -258,15 +259,19 @@ class Planner:
         known = self.facts(run_id)
         return cacheable(spec) and not known.flags & ir.Flag.INTERACTIVE and not known.downstream_of_interactive
 
-    def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> Start | UpToDate | Restore:
+    def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], holding: bool) -> Start | UpToDate | Restore:
         """Decide a run whose dependencies have finished (wiki Architecture §5).
 
         A run that has no cache key (`cacheable`) or that `--rerun` names has to run, so `plan` answers `Start`
         for those before it asks the decision function, which then chooses between up to date and restore.
 
+        A `@modifies` run that doesn't hold its claims yet is answered with `Start` before anything is read: the
+        scheduler takes its claims and asks again.
+
         Args:
             run_id: The run.
             results: The envelope of each finished run, which holds the results of the run's dependencies.
+            holding: Whether the run holds its claims, which the scheduler knows.
 
         Returns:
             `UpToDate` with the run's envelope when its entry is in place, `Restore` with the job that puts the
@@ -281,6 +286,8 @@ class Planner:
             return Start()
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
+        if spec.outputs.modifies and not holding:
+            return Start()  # the files' state is read once the claims are held (wiki Architecture §6, *Claims*)
         rerun = rerun_for(self.args, spec)
         prep = self.prepare(run_id, results) if self.has_key(run_id) else None
         outputs = self.outputs(run_id)
@@ -573,11 +580,19 @@ class Planner:
         spec = self.zestfiles.specs[run.task]
         base = self.facts(run_id)._replace(rerun=rerun_for(self.args, spec))
         pending = None if spec.kind == ir.Kind.SOURCE else self._pending(run_id, results)
+        wanted = self.wanted(run_id) if self.workspace.exists else []
+        held = self._held_by(wanted)
         if pending is not None:
-            return Forecast(decide.action_for(base._replace(pending=pending)))
+            return Forecast(decide.action_for(base._replace(pending=pending, claim=held)))
+        if held is not None:
+            return Forecast(decide.action_for(base._replace(claim=held)))
         if not self.has_key(run_id) or base.rerun or not self.workspace.exists:
             return Forecast(decide.action_for(base))
         prep = self.prepare(run_id, results)
+        if not wanted:
+            held = self._held_by([claims.Wanted(claims.Kind.KEY, prep.key.hex())])
+            if held is not None:
+                return Forecast(decide.action_for(base._replace(claim=held)))
         outputs = self.outputs(run_id)
         places = [p for _, p in outputs.outs] + [p for _, p in outputs.creates]
         if spec.outputs.modifies:
@@ -592,6 +607,18 @@ class Planner:
         if not intact:
             return Forecast(decision, unchanged="its `local=` copies are missing or changed")
         return self._explain(decision, run_id, spec, prep, explainer, modifies=False)
+
+    def _held_by(self, wanted: list[claims.Wanted]) -> decide.ClaimHolder | None:
+        """Find who holds a claim that excludes what a run would claim, without taking anything.
+
+        Args:
+            wanted: What the run would claim.
+
+        Returns:
+            The holder of the first claim found; None when no other invocation holds one.
+        """
+        held = claims.holder_of(self.layout, self._observer, wanted) if wanted else None
+        return None if held is None else decide.ClaimHolder(held.invocation, held.run)
 
     def _explain(
         self,
@@ -727,6 +754,93 @@ class Planner:
             )
         return Forecast(decision)
 
+    def wanted(self, run_id: RunId) -> list[claims.Wanted]:
+        """Find what a run writes, which it has to claim.
+
+        That is its output directories, `@creates` paths and `@modifies` files.
+
+        A `@modifies` pattern is claimed as the pattern, because the files it matches aren't listed before the run's
+        claims are held. A `@modifies` name without a wildcard is a path.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            What to claim; empty for a source and for a run that writes nothing.
+
+        Raises:
+            UsageError: A `@creates` path or an output template names a value the task doesn't have.
+        """
+        spec = self.zestfiles.specs[self.graph.runs[run_id].task]
+        if spec.kind == ir.Kind.SOURCE:
+            return []
+        outputs = self.outputs(run_id)
+        found = [claims.Wanted(claims.Kind.PATH, path) for _, path in (*outputs.outs, *outputs.creates)]
+        directory = self.zestfiles.files[spec.locator.zestfile].directory
+        for pattern in spec.outputs.modifies:
+            kind = claims.Kind.PATTERN if globbing.is_glob(pattern) else claims.Kind.PATH
+            found.append(claims.Wanted(kind, os.path.normpath(os.path.join(directory, pattern))))
+        return found
+
+    def claim(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> Claim | None:
+        """Find what a run that is about to start or be restored has to claim.
+
+        A run claims the places it writes. A cached run that writes nothing claims its cache key, which `plan`
+        computed just before.
+
+        Args:
+            run_id: The run.
+            results: The envelope of each finished run.
+
+        Returns:
+            How to take and give back the claims; None when the run writes nothing and has no key to protect.
+
+        Raises:
+            UsageError: The places the run writes can't be worked out.
+        """
+        if not self.workspace.exists:
+            return None
+        wanted = self.wanted(run_id)
+        prep = self._prep.get(run_id)
+        if not wanted:
+            if prep is None:
+                return None
+            wanted = [claims.Wanted(claims.Kind.KEY, prep.key.hex())]
+        run = self.graph.runs[run_id]
+        keyed = run.keyed
+        values = tuple((name, enc.text, name in keyed) for name, enc in run.assignment)
+        holder = claims.Holder(
+            self.workspace.id,
+            run_id,
+            self.items.log_path(run_id),
+            values,
+            live.identity(self.workspace.id),
+            run.task,
+            self.has_key(run_id) and not rerun_for(self.args, self.zestfiles.specs[run.task]),
+        )
+
+        def take(previous: Sequence[claims.Previous]) -> claims.Taken | claims.Held:
+            """Take the run's claims, or find who holds one.
+
+            Args:
+                previous: The dead holders an earlier attempt took claims over from.
+            """
+            return claims.take(self.layout, self._observer, wanted, holder, previous)
+
+        def release(refs: Sequence[claims.ClaimRef]) -> None:
+            """Give the run's claims back, and remove the run's heartbeat that its job may have left behind."""
+            beat = os.path.join(self.layout.live, f"{self.workspace.id}.{run_id}")
+            kept = claims.taken_over(self.layout, refs)
+            claims.release(self.layout, refs)
+            if not kept:
+                live.unregister(beat)
+
+        def release_unstarted(refs: Sequence[claims.ClaimRef]) -> None:
+            """Give back the claims that still name this invocation."""
+            claims.release(self.layout, refs, unstarted_only=True)
+
+        return Claim(take, release, release_unstarted)
+
     def demand(self, run_id: RunId) -> Demand:
         """Find what a run uses.
 
@@ -768,7 +882,7 @@ class Planner:
         """
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
-        item = self.items.item(run_id, results, self.outputs(run_id))
+        item = self.items.item(run_id, results, self.outputs(run_id))._replace(claims=start.claims)
         prep = self._prep.pop(run_id, None)
         self._warn_fstrings(spec)
         if prep is None:
@@ -1250,6 +1364,7 @@ and a run whose outputs are put back both show as restored, which is what the ru
 _URGENCY = (
     decide.Action.STOP,
     decide.Action.RUN,
+    decide.Action.WAIT,
     decide.Action.UNKNOWN,
     decide.Action.COMPLETE,
     decide.Action.RESTORE,
@@ -1282,6 +1397,13 @@ def _reason(forecast: Forecast, graph: Graph, specs: Mapping[str, TaskSpec], lim
         The reason as one phrase.
     """
     decision = forecast.decision
+    if decision.reason == decide.Reason.CLAIMED:
+        holder = decision.detail[0]
+        return (
+            f"invocation {holder} holds what it would write"
+            if holder
+            else "another invocation holds what it would write"
+        )
     if decision.reason == decide.Reason.PENDING:
         name = specs[graph.runs[decision.detail[0]].task].name
         return f"its inputs depend on `{name}`, which hasn't run yet"

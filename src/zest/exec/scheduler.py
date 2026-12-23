@@ -8,12 +8,19 @@ uses (see `zest.exec.resources`), and waits when there is none. When the schedul
 cancels the runs that are executing. A run that fails marks everything that depends on it as not
 run; without `keep_going` nothing new starts after a failure, and runs already started finish.
 
+A run that is going to write something takes claims first, on the I/O thread pool (wiki Architecture §6, *Claims*).
+When another invocation holds one, the run waits: it holds no executor room and shows the holder's log, and the
+scheduler goes on with other runs. When the claim is released, the run is decided again.
+
 The scheduler knows nothing of Zestfiles, the cache or the terminal. It is given three interfaces: `Planner`
 (what to do with each run), `GraphGrowth` (fan-outs that expand while it runs) and `Events` (log records,
 finished runs and failures).
 """
 
 import heapq
+import math
+import random
+import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from enum import StrEnum
@@ -24,12 +31,13 @@ from zest.core.errors import UsageError
 from zest.core.expand import Expander
 from zest.core.graph import Deferred, Graph
 from zest.core.ir import Kind, RunId, TaskSpec
-from zest.core.resources import Demand
+from zest.core.resources import LOCAL_EXECUTOR, Demand
 from zest.exec import protocol
 from zest.exec.executors.base import End, Executor, Handle, Process
 from zest.exec.follow import Follower
 from zest.exec.protocol import ErrorInfo, ResultEnvelope, WorkItem
 from zest.exec.resources import Budget, Charge
+from zest.state.claims import ClaimRef, Held, Holder, Previous, Taken
 from zest.state.logs import LogRecord
 
 
@@ -53,7 +61,16 @@ class Summary(NamedTuple):
     """For a NOT_RUN run, the run whose failure stopped it."""
 
 
-RESTORE_THREADS = 4  # restores wait on the filesystem, so they run on threads of their own and need no run slot
+IO_THREADS = 4
+"""How many threads restore outputs and take and release claims. These wait on the filesystem, so they run on
+threads of their own and need no run slot."""
+
+CLAIM_RETRY_FIRST = 0.1
+"""How long, in seconds, a run waits before it looks at a held claim again."""
+
+CLAIM_RETRY_LAST = 2.0
+"""The longest wait between two looks at a held claim. The wait grows by half each time, with some random spread, so
+invocations that want the same claims don't try in step."""
 
 
 class Start(NamedTuple):
@@ -62,6 +79,8 @@ class Start(NamedTuple):
     replaces_entry: bool = False
     """The run has a cache entry that can't be used, because the `local=` copies it needs are missing, so the
     run stores its entry over it."""
+    claims: tuple[ClaimRef, ...] = ()
+    """The claims the run holds, which its work item carries. The scheduler fills them in."""
 
 
 class UpToDate(NamedTuple):
@@ -84,21 +103,53 @@ class Restore(NamedTuple):
     """Puts the outputs in place. The scheduler calls it on a thread of its own."""
 
 
+class Claim(NamedTuple):
+    """What a run has to claim, and how to take it and give it back."""
+
+    take: Callable[[Sequence[Previous]], Taken | Held]
+    """Takes every claim of the run or none, on a thread of the I/O pool. It is given the dead holders that `Held`
+    named in an earlier attempt, and may raise `OSError`."""
+    release: Callable[[Sequence[ClaimRef]], None]
+    """Gives claims back, on a thread of the I/O pool."""
+    release_unstarted: Callable[[Sequence[ClaimRef]], None]
+    """Gives back only the claims that no job has made its own, on a thread of the I/O pool."""
+
+
 class Planner(Protocol):
     """Says what to do with each run: run it, find it up to date, or restore it."""
 
-    def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> Start | UpToDate | Restore:
+    def plan(
+        self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], holding: bool, /
+    ) -> Start | UpToDate | Restore:
         """Decide a run whose dependencies have finished, on the scheduler's thread.
 
         Args:
             run_id: The run.
             results: The envelope of each finished run.
+            holding: Whether the run holds the claims it needs, which a run that reads the state of the files it
+                changes waits for.
 
         Returns:
             What to do with the run.
 
         Raises:
             UsageError: The run can't be decided or restored.
+            OSError: The cache can't be read.
+        """
+        ...
+
+    def claim(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], /) -> Claim | None:
+        """Find what a run that is about to start or be restored has to claim.
+
+        Args:
+            run_id: The run.
+            results: The envelope of each finished run.
+
+        Returns:
+            The claims to take; None for a run that writes nothing and has no cache key to protect.
+
+        Raises:
+            UsageError: The places the run writes can't be worked out.
             OSError: The cache can't be read.
         """
         ...
@@ -196,6 +247,17 @@ class Events(Protocol):
         """
         ...
 
+    def waiting(self, run_id: RunId, holder: Holder) -> None:
+        """Take in a run that waits for another invocation, which holds a claim the run needs.
+
+        The run's output is the holder's, which arrives through `record`.
+
+        Args:
+            run_id: The run.
+            holder: The invocation, run and values that hold the claim.
+        """
+        ...
+
     def record(self, run_id: RunId, record: LogRecord) -> None:
         """Show a log record of a run.
 
@@ -238,6 +300,19 @@ class _Started(NamedTuple):
     charge: Charge
     """What the run takes of its executor and pools."""
     executor: Executor
+
+
+class _Waiting(NamedTuple):
+    """A run that waits for a claim another invocation holds."""
+
+    log: str
+    """The holder's live log."""
+    follower: Follower
+    """Reads what the holder writes to it."""
+    delay: float
+    """The wait before the last look at the claim, which the next is longer than."""
+    due: float
+    """When to look again, on the monotonic clock; infinity while the run is being decided."""
 
 
 class Scheduler:
@@ -305,10 +380,13 @@ class Scheduler:
         self._rescan = False  # whether the held runs may fit now: a run ended, or a large run left the line
         self._running: dict[Handle, _Started] = {}
         self._restoring: dict[Future, RunId] = {}
+        self._claiming: dict[Future, tuple[RunId, Claim]] = {}  # runs whose claims are being taken
+        self._holding: dict[RunId, tuple[Claim, tuple[ClaimRef, ...]]] = {}  # runs that hold their claims
+        self._waiting: dict[RunId, _Waiting] = {}  # runs that wait for a claim another invocation holds
+        self._reserved: dict[RunId, tuple[int, Charge]] = {}  # room kept for runs while their claims are taken
+        self._previous: dict[RunId, tuple[Previous, ...]] = {}  # dead holders a waiting run took claims over from
         self._missed: dict[RunId, Start] = {}  # runs whose restoration found nothing to restore, with its answer
-        self._pool = ThreadPoolExecutor(
-            RESTORE_THREADS, thread_name_prefix="zest-restore"
-        )  # starts threads on first use
+        self._pool = ThreadPoolExecutor(IO_THREADS, thread_name_prefix="zest-io")  # starts threads on first use
         self._failed = False
 
     def run(self) -> Summary:
@@ -321,30 +399,67 @@ class Scheduler:
         try:
             while True:
                 deciding = self._start_ready()
-                if not self._running and not self._restoring:
+                if not self._running and not self._restoring and not self._claiming:
                     if deciding:
                         continue
                     if self._held and self._may_start():
                         if not self._rescan:  # a run placed since the last scan may have made room
                             self._fail_held()
                         continue
-                    break
+                    if not self._waiting or not self._may_start():
+                        break
                 pause = 0 if deciding else 0.05
+                futures = [*self._restoring, *self._claiming]
                 if self._running:
                     for end in self._poll(pause):
                         self._finish(end)
+                elif futures:
+                    wait(futures, timeout=pause, return_when=FIRST_COMPLETED)
                 else:
-                    wait(self._restoring, timeout=pause, return_when=FIRST_COMPLETED)
+                    time.sleep(pause)
                 for future in [f for f in self._restoring if f.done()]:
                     self._restored(future, self._restoring.pop(future))
+                for future in [f for f in self._claiming if f.done()]:
+                    self._claimed(future, *self._claiming.pop(future))
+                self._follow_waiting()
         finally:
-            for handle, started in self._running.items():
-                self._status[started.run_id] = RunStatus.FAILED
-                started.executor.cancel(handle)
-            for run_id in self._restoring.values():
-                self._status[run_id] = RunStatus.FAILED
-            self._pool.shutdown(wait=True, cancel_futures=True)
+            self._stop()
         return Summary(self._status, self._results, self._cause)
+
+    def _stop(self) -> None:
+        """Cancel what is running and give back the claims, after the work that was started on the I/O pool has ended.
+
+        Restorations and claims that haven't started are cancelled. Those that have are waited for, because a
+        restoration writes the places its claims protect, and claims that are taken meanwhile are given back
+        afterwards. The claims of a running farm job stay: the job may still be writing, and they expire when its
+        heartbeat stops (wiki Architecture §6, *Claims*).
+        """
+        farm: set[RunId] = set()
+        for handle, started in self._running.items():
+            self._status[started.run_id] = RunStatus.FAILED
+            started.executor.cancel(handle)
+            if started.executor.name != LOCAL_EXECUTOR:
+                farm.add(started.run_id)
+        for run_id in self._restoring.values():
+            self._status[run_id] = RunStatus.FAILED
+        for future in [*self._restoring, *self._claiming]:
+            future.cancel()
+        self._pool.shutdown(wait=True)
+        taken = [
+            (claim, future.result())
+            for future, (_, claim) in self._claiming.items()
+            if not future.cancelled() and future.exception() is None
+        ]
+        held = [(claim, refs) for run_id, (claim, refs) in self._holding.items() if run_id not in farm]
+        for claim, outcome in taken:
+            if isinstance(outcome, Taken):
+                held.append((claim, outcome.refs))
+        for claim, refs in held:
+            try:
+                claim.release(refs)
+            except OSError:
+                pass  # the claims expire when this process ends; the stop that is under way matters more
+        self._holding.clear()
 
     def _poll(self, pause: float) -> list[End]:
         """Follow the logs of the running runs and find the ones that ended.
@@ -677,14 +792,18 @@ class Scheduler:
             action = self._missed[run_id]
         else:
             try:
-                action = self.planner.plan(run_id, self._results)
+                action = self.planner.plan(run_id, self._results, run_id in self._holding)
             except (UsageError, OSError) as e:
                 self._complete(run_id, _failed_envelope(run_id, "CacheFailed", e))
                 return True
         if isinstance(action, UpToDate):
             self._complete(run_id, action.envelope)
             return True
+        if not isinstance(action, Start):
+            self._unreserve(run_id)
         if isinstance(action, Restore):
+            if self._claim(run_id, None):
+                return True
             self._status[run_id] = RunStatus.RUNNING
             self._restoring[self._pool.submit(action.job)] = run_id
             return True
@@ -693,21 +812,149 @@ class Scheduler:
         except UsageError as e:
             self._complete(run_id, _failed_envelope(run_id, "DemandFailed", e))
             return True
-        candidates = self._candidates(demand)
-        index = self._budget.place(demand, self._blocked(candidates), candidates)
-        if index is None:
-            if self._budget.too_large(demand, candidates):
-                self._large[run_id] = 0 if not candidates else candidates[0]
-            self._demands[run_id] = demand
-            self._held.append(self._priority(run_id))
-            return False
+        if run_id in self._reserved:
+            index, charge = self._reserved.pop(run_id)
+        else:
+            candidates = self._candidates(demand)
+            placed = self._budget.place(demand, self._blocked(candidates), candidates)
+            if placed is None:
+                if self._budget.too_large(demand, candidates):
+                    self._large[run_id] = 0 if not candidates else candidates[0]
+                self._demands[run_id] = demand
+                self._held.append(self._priority(run_id))
+                return False
+            index, charge = placed, self._budget.take(placed, demand)
+            if self._claim(run_id, (index, charge)):
+                return True
+        if run_id in self._holding:
+            action = action._replace(claims=self._holding[run_id][1])
         item = self.planner.item(run_id, self._results, action)
         executor = self.executors[index]
         handle = executor.start(item, demand.amounts)
         self._status[run_id] = RunStatus.RUNNING
-        self._running[handle] = _Started(run_id, Follower(item.log), item, self._budget.take(index, demand), executor)
+        self._running[handle] = _Started(run_id, Follower(item.log), item, charge, executor)
         self.events.started(run_id, handle.terminal)
         return True
+
+    def _claim(self, run_id: RunId, room: tuple[int, Charge] | None) -> bool:
+        """Ask for the claims of a run that is about to start or be restored, unless it holds them already.
+
+        The claims are taken on the I/O pool. The run is decided and started again once it holds them. A run that
+        is going to start keeps the room it was given meanwhile, so that runs whose claims are taken at the same
+        time don't claim more than the executors can run.
+
+        Args:
+            run_id: The run.
+            room: The executor's index and what the run takes of it; None for a restoration, which takes no room.
+
+        Returns:
+            True when the run has to wait for its claims, or failed because they can't be worked out; False when
+            it holds its claims or has none to take.
+        """
+        if run_id in self._holding:
+            return False
+        try:
+            claim = self.planner.claim(run_id, self._results)
+        except (UsageError, OSError) as e:
+            if room is not None:
+                self._budget.give_back(room[1])
+                self._rescan = True
+            self._complete(run_id, _failed_envelope(run_id, "ClaimFailed", e))
+            return True
+        if claim is None:
+            return False
+        if room is not None:
+            self._reserved[run_id] = room
+        self._claiming[self._pool.submit(claim.take, self._previous.get(run_id, ()))] = (run_id, claim)
+        return True
+
+    def _unreserve(self, run_id: RunId) -> None:
+        """Give back the room a run kept while its claims were taken.
+
+        Args:
+            run_id: The run.
+        """
+        room = self._reserved.pop(run_id, None)
+        if room is not None:
+            self._budget.give_back(room[1])
+            self._rescan = True
+
+    def _claimed(self, future: Future, run_id: RunId, claim: Claim) -> None:
+        """Take in the outcome of taking a run's claims.
+
+        A run that holds its claims is decided again, in case another invocation stored its result meanwhile. A run
+        whose claim is held waits.
+
+        Args:
+            future: The attempt, which has finished.
+            run_id: The run.
+            claim: The claims it was for.
+        """
+        try:
+            outcome = future.result()
+        except OSError as e:
+            self._complete(run_id, _failed_envelope(run_id, "ClaimFailed", e))
+            return
+        if isinstance(outcome, Held):
+            self._unreserve(run_id)
+            self._missed.pop(run_id, None)  # what the run finds when it is decided after the wait may differ
+            if outcome.previous:
+                self._previous[run_id] = outcome.previous
+            self._wait_for(run_id, outcome.holder)
+            return
+        self._stop_waiting(run_id)
+        self._previous.pop(run_id, None)
+        self._holding[run_id] = (claim, outcome.refs)
+        heapq.heappush(self._ready, self._priority(run_id))
+
+    def _wait_for(self, run_id: RunId, holder: Holder) -> None:
+        """Put a run to wait for a holder, and look at its claim again later.
+
+        Args:
+            run_id: The run.
+            holder: Who holds the claim the run needs.
+        """
+        before = self._waiting.get(run_id)
+        if before is None:
+            self.events.waiting(run_id, holder)
+            delay = CLAIM_RETRY_FIRST
+            follower = Follower(holder.log)
+        else:
+            delay = min(before.delay * 1.5, CLAIM_RETRY_LAST)
+            follower = before.follower if before.log == holder.log else Follower(holder.log)
+        due = time.monotonic() + delay * random.uniform(0.5, 1.0)
+        self._waiting[run_id] = _Waiting(holder.log, follower, delay, due)
+
+    def _stop_waiting(self, run_id: RunId) -> None:
+        """Show what the holder wrote since the last look, and stop following it.
+
+        Args:
+            run_id: The run, which no longer waits.
+        """
+        waiting = self._waiting.pop(run_id, None)
+        if waiting is not None:
+            for record in waiting.follower.poll():
+                self.events.record(run_id, record)
+
+    def _follow_waiting(self) -> None:
+        """Show what the holders of the claims the waiting runs need write, and decide the runs whose time has come."""
+        now = time.monotonic()
+        for run_id, waiting in list(self._waiting.items()):
+            for record in waiting.follower.poll():
+                self.events.record(run_id, record)
+            if waiting.due <= now:
+                self._waiting[run_id] = waiting._replace(due=math.inf)
+                heapq.heappush(self._ready, self._priority(run_id))
+
+    def _give_back(self, run_id: RunId) -> None:
+        """Give back the claims a run holds, on the I/O pool, and forget them.
+
+        Args:
+            run_id: The run.
+        """
+        held = self._holding.pop(run_id, None)
+        if held is not None:
+            self._pool.submit(held[0].release, held[1])
 
     def _restored(self, future: Future, run_id: RunId) -> None:
         """Take in a restoration that ended.
@@ -738,18 +985,34 @@ class Scheduler:
         Args:
             end: How the run ended.
         """
-        run_id, follower, item, charge, _ = self._running.pop(end.handle)
+        run_id, follower, item, charge, executor = self._running.pop(end.handle)
         self._budget.give_back(charge)
         self._rescan = True
         for record in follower.poll():
             self.events.record(run_id, record)
         envelope = end.envelope
+        if envelope is not None and envelope.status == protocol.Status.CANCELLED:
+            # The run's claims were taken over, so another invocation holds them now: decide the run again.
+            self._give_back(run_id)
+            self._missed.pop(run_id, None)
+            self._status[run_id] = RunStatus.PENDING
+            heapq.heappush(self._ready, self._priority(run_id))
+            return
         if envelope is None:
+            if executor.name == LOCAL_EXECUTOR:
+                self._give_back(run_id)  # the worker has ended, and its processes with it
+            else:
+                # A farm job that may still run keeps the claims it made its own until they expire. The claims
+                # no job started on still name this invocation, which stays alive, so they are given back.
+                held = self._holding.pop(run_id, None)
+                if held is not None:
+                    self._pool.submit(held[0].release_unstarted, held[1])
             envelope = ResultEnvelope(
                 run=item.run,
                 status=protocol.Status.FAILED,
                 error=ErrorInfo("WorkerDied", died_message(end.status, end.detail, end.what), "", True),
             )
+        self._holding.pop(run_id, None)  # the job gave its claims back
         if envelope.status == protocol.Status.OK and self.specs[self.graph.runs[run_id].task].kind == Kind.SOURCE:
             problem = self.growth.check_source(run_id, envelope)
             if problem is not None:
@@ -764,6 +1027,10 @@ class Scheduler:
             run_id: The run.
             envelope: Its result.
         """
+        self._stop_waiting(run_id)
+        self._previous.pop(run_id, None)
+        self._unreserve(run_id)
+        self._give_back(run_id)
         try:
             self.events.finished(run_id, envelope)
         except (UsageError, OSError) as e:

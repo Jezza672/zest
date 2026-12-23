@@ -32,6 +32,7 @@ def _stub(operation: str) -> Callable[..., Never]:
 become_subreaper = _stub("becoming a subreaper")
 descendants = _stub("listing child processes")
 is_alive = _stub("checking whether a process is alive")
+process_exists = _stub("checking whether a process exists")
 reap = _stub("collecting a child process")
 start_in_group = _stub("starting a process in its own group")
 stop_tree = _stub("stopping a process tree")
