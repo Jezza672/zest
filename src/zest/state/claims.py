@@ -907,6 +907,24 @@ def release(layout: Layout, refs: Sequence[ClaimRef], unstarted_only: bool = Fal
         raise failure
 
 
+def taken_over(layout: Layout, refs: Sequence[ClaimRef]) -> bool:
+    """Say whether another run has replaced any of the claims.
+
+    Args:
+        layout: The project's `.zest/`.
+        refs: The claims a run made.
+
+    Returns:
+        True when a claim file exists and names another identity than the one in its reference. The run that took
+        it over is watching this run's heartbeat to see whether the run kept writing, so the heartbeat stays.
+    """
+    for ref in refs:
+        found = _read(claim_file(layout, Wanted(ref.kind, ref.text)))
+        if isinstance(found, Record) and found.id != ref.id:
+            return True
+    return False
+
+
 def holder_of(layout: Layout, observer: live.Observer, wanted: Sequence[Wanted]) -> Holder | None:
     """Find who holds a claim that excludes what a run needs, without taking anything.
 
@@ -1031,7 +1049,10 @@ class Guard:
             True when the heartbeat of a previous run isn't what it was when the claim was taken over. That run may
             have written into the same place, so this run's result can't be trusted.
         """
-        return any(live.read_beat(self.layout, p.who.beat) != p.seen for ref in self.refs for p in ref.previous)
+        try:
+            return any(live.read_beat(self.layout, p.who.beat) != p.seen for ref in self.refs for p in ref.previous)
+        except OSError:
+            return True
 
     def previous_stopped(self, observer: live.Observer) -> bool:
         """Say whether every previous holder has stopped.
@@ -1082,8 +1103,9 @@ class Adopted:
         being gone.
         """
         self._heartbeat.stop()
-        live.unregister(self._beat_path)
-        if self in _adopted:
+        with suppress(OSError):
+            live.unregister(self._beat_path)
+        with suppress(ValueError):
             _adopted.remove(self)
         with suppress(OSError):
             release(self.guard.layout, self.guard.refs)

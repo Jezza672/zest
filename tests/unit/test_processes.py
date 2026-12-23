@@ -404,3 +404,17 @@ def test_a_process_exists_while_it_runs_or_is_stopped_and_not_once_it_has_exited
         child.kill()
         child.wait()
     assert adapter.process_exists(child.pid) is False
+
+
+def test_a_task_cannot_swallow_the_stop_with_an_except_exception_handler():
+    window = procs.TaskWindow()
+    reached = []
+    with pytest.raises(procs.Halted), window.open():
+        for _ in range(200):
+            try:
+                window.interrupt()
+                time.sleep(0.01)
+            except Exception:
+                pass  # a retry loop in a task
+            reached.append(1)
+    assert len(reached) < 200

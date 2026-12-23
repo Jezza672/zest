@@ -100,8 +100,11 @@ def stop_orphans(grace: float = 1.0) -> None:
         adapter.stop_tree(pid, grace)
 
 
-class Halted(Exception):
-    """Raised in a task that has to stop because its claims were taken over, or because the job was cancelled."""
+class Halted(BaseException):
+    """Raised in a task that has to stop because its claims were taken over, or because the job was cancelled.
+
+    Derives from `BaseException` so that a task's own `except Exception` handlers, such as retry loops, can't swallow it.
+    """
 
 
 _halted = threading.Event()
@@ -165,8 +168,9 @@ class TaskWindow:
 
     def __init__(self) -> None:
         """Prepare a window that nobody is inside."""
-        self._lock = threading.Lock()
-        self._thread = 0  # the id of the thread inside the window; 0 when none is
+        # The id of the thread inside the window; 0 when none is. Plain assignments are atomic, and the task's
+        # thread takes no lock, so an interrupt can't leave one locked when it lands inside `open`.
+        self._thread = 0
 
     @contextlib.contextmanager
     def open(self) -> Generator[None]:
@@ -175,13 +179,11 @@ class TaskWindow:
         Yields:
             Nothing; the block is the task.
         """
-        with self._lock:
-            self._thread = threading.get_ident()
+        self._thread = threading.get_ident()
         try:
             yield
         finally:
-            with self._lock:
-                self._thread = 0
+            self._thread = 0
 
     def interrupt(self) -> None:
         """Raise `Halted` in the thread inside the window, if there is one.
@@ -189,6 +191,6 @@ class TaskWindow:
         The exception arrives when that thread next runs Python code, so a task blocked in a system call stops
         after the call returns.
         """
-        with self._lock:
-            if self._thread:
-                interrupt(self._thread)
+        thread = self._thread
+        if thread:
+            interrupt(thread)

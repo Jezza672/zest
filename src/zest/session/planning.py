@@ -829,8 +829,11 @@ class Planner:
 
         def release(refs: Sequence[claims.ClaimRef]) -> None:
             """Give the run's claims back, and remove the run's heartbeat that its job may have left behind."""
+            beat = os.path.join(self.layout.live, f"{self.workspace.id}.{run_id}")
+            kept = claims.taken_over(self.layout, refs)
             claims.release(self.layout, refs)
-            live.unregister(os.path.join(self.layout.live, f"{self.workspace.id}.{run_id}"))
+            if not kept:
+                live.unregister(beat)
 
         def release_unstarted(refs: Sequence[claims.ClaimRef]) -> None:
             """Give back the claims that still name this invocation."""

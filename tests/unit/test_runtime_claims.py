@@ -201,7 +201,7 @@ def test_a_job_with_no_claims_makes_no_heartbeat(project):
     assert not os.path.exists(lay.live) or os.listdir(lay.live) == []
 
 
-def test_a_task_that_loses_its_claim_is_interrupted_within_a_beat_and_a_later_command_is_refused(project, stopped):
+def test_a_task_that_loses_its_claim_is_interrupted_within_a_beat_and_(project, stopped):
     lay = layout.Layout(str(project))
     out = str(project / "out")
     refs = hold(lay, out)
@@ -216,12 +216,13 @@ def test_a_task_that_loses_its_claim_is_interrupted_within_a_beat_and_a_later_co
             os.unlink({claims.claim_file(lay, Wanted(Kind.PATH, out))!r})
             for i in range(600):
                 time.sleep(0.01)
-                open({str(counted)!r}, "w").write(str(i))
+                with open({str(counted)!r}, "a") as f:
+                    f.write("x")
         """,
         refs,
     )
     assert envelope.status == protocol.Status.CANCELLED
-    assert int(counted.read_text()) < 300  # a beat is 0.05 seconds; the loop would take six
+    assert len(counted.read_text()) < 300  # a beat is 0.05 seconds; the loop would take six
 
 
 def test_the_claims_are_given_back_after_the_entry_is_stored(project, monkeypatch):

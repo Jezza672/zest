@@ -288,10 +288,10 @@ def test_a_run_goes_on_with_its_claim_when_only_the_invoker_is_killed(project):
     os.kill(first.proc.pid, signal.SIGKILL)
     first.proc.communicate()
     second = project.start("build")
-    project.wait_for(lambda: len(live_files(project, runs=False)) >= 1, "the second invocation")
+    project.wait_for(lambda: len(live_files(project, runs=False)) >= 2, "the second invocation")
     time.sleep(0.5)  # the second invocation leaves nothing on disk that shows it is waiting
     assert len(project.events("ran")) == 1  # the worker is still alive, so its claim is
     project.release("done")
     code, out, err = second.wait(timeout=90)
     assert code == 0, (out, err)
-    assert len(project.events("ran")) <= 2
+    assert len(project.events("ran")) == 1  # the second invocation restores what the worker stored

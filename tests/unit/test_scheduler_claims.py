@@ -51,9 +51,8 @@ HOLDER = claims.Holder("inv-other", "run-x", "", (), live.Identity("b", "n", 1, 
 class Executor:
     """Reports every item as finished at once; `outcome` is what it reports, `name` what it is called."""
 
-    capacity = Capacity({"cpus": 1})
-
-    def __init__(self, name="local", outcome=None):
+    def __init__(self, name="local", outcome=None, capacity=None):
+        self.capacity = capacity or Capacity({"cpus": 1})
         self.name = name
         self.outcome = outcome
         self.started: list[WorkItem] = []
@@ -534,8 +533,10 @@ def test_ctrl_c_gives_back_the_claims_of_a_restoration_only_after_it_has_ended()
 
 
 def test_ctrl_c_gives_back_every_claim_even_when_the_pool_is_busy_with_restorations():
-    steps, _, _ = interrupted_with_restores(6)
-    assert sorted(s for s in steps if s.endswith("released")) == [f"r{i} released" for i in range(6)]
+    steps, gates, _ = interrupted_with_restores(6)
+    taken = [name for name, gate in gates.items() if gate.taken > 0]
+    assert len(taken) > scheduler.IO_THREADS  # the pool was busy when Ctrl-C arrived
+    assert sorted(s for s in steps if s.endswith("released")) == sorted(f"{n} released" for n in taken)
     for i in range(6):
         if f"r{i} ended" in steps:  # a restoration that hadn't started is cancelled and never ends
             assert steps.index(f"r{i} ended") < steps.index(f"r{i} released")
@@ -570,7 +571,9 @@ def test_a_claim_that_is_taken_while_the_scheduler_is_stopped_is_given_back():
     expander = Expander(table, {}, Ask())
     graph = expander([ir.task_id("a"), ir.task_id("b")])
     planner = Planner(graph, table, {}, {"a": slow})
-    sched = scheduler.Scheduler(graph, table, expander, [Executor()], planner, Growth(), Stopping())
+    sched = scheduler.Scheduler(
+        graph, table, expander, [Executor(capacity=Capacity({"cpus": 2}))], planner, Growth(), Stopping()
+    )
     timer = threading.Timer(0.2, done.set)
     timer.start()
     with pytest.raises(KeyboardInterrupt):

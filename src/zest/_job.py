@@ -158,16 +158,20 @@ def _stop() -> NoReturn:
     main = threading.main_thread().ident
     if main is not None:
         procs.interrupt(main)
-    procs.halt()
-    time.sleep(STOP_GRACE)
-    claims.abandon()
-    _exit()
+    try:
+        procs.halt()
+        time.sleep(STOP_GRACE)
+        claims.abandon()
+    finally:
+        _exit()
 
 
 def _end_stopped() -> NoReturn:
     """End the job after a stop, once the runtime has stopped the task and given its claims back."""
-    claims.abandon()
-    _exit()
+    try:
+        claims.abandon()
+    finally:
+        _exit()
 
 
 def _exit() -> NoReturn:
