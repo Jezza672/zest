@@ -408,10 +408,13 @@ Installing Zest also installs a pytest plugin that collects `Zestfile.py` files,
 
 - **Parameterised tests:** a test that sweeps one of its own parameters appears as one pytest test per point, like `pytest.mark.parametrize`. In the example, `sim_passes` appears as `Zestfile.py::sim_passes[seed=3]` and so on. A test that depends on a fan-out, like `regression`, is a single test.
 - **Marks:** mark test tasks with Zest's `mark`, e.g. `@mark.nightly`, and select them with `pytest -m nightly`; Zest passes them on to pytest as ordinary marks. `-k` and test IDs work as usual. `@pytest.mark` works too, but then every `zest` command, including tab completion, has to import pytest, which is slow.
-- **Outcomes:** a test that raises is reported as *failed*. A test whose dependency failed is reported as an *error*, naming the dependency, and that dependency's failure is reported only once. Failure reports include the end of the log, the chain of tasks and a command that reruns just the failing task.
+- **Skipping:** `@mark.skip(reason=...)` and `@mark.skipif(condition, reason=...)` leave a test out; pytest reports it as skipped and Zest doesn't run it. A `skipif` condition is a bool or a string, which is evaluated with `os`, `sys`, `platform` and `config` in scope. `xfail` isn't supported on Zest tests: a Zestfile with an `xfail` mark is a collection error.
+- **Outcomes:** a test that raises is reported as *failed*. A test whose dependency failed is reported as an *error*, naming each dependency that failed, and each failure is reported in full once, with the first test it affects. Failure reports include the end of the log, the chain of tasks and a command that reruns just the failing task.
 - **Cached passes** are reported as passed and marked as cached in pytest's verbose output. `pytest --zest-rerun` ignores the cache.
 - **Scheduling:** Zest runs the selected tests with its own scheduling, parallelism and executors, and pytest reports each test as it finishes.
-- **No duplicates:** a test is collected only from the Zestfile that defines it, so tests that another Zestfile includes aren't collected twice.
+- **No duplicates:** a test is collected only from the Zestfile that defines it, so tests that another Zestfile includes aren't collected twice. A Zestfile is collected as Zest tests only, even when it is named on the command line.
+- **Warnings** that Zest gives appear in pytest's warnings summary.
+- **pytest-xdist:** Zest tests don't run under `pytest -n`, because Zest already runs them in parallel. Under `-n` they fail with a message that says so.
 
 # Running in parallel and on compute farms
 ## Parallel jobs

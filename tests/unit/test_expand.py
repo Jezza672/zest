@@ -431,3 +431,66 @@ def test_action_for_runs_always_rerun_and_downstream_of_interactive_with_their_r
 
 def test_action_for_runs_an_interactive_task():
     assert action_for(RunFacts(flags=ir.Flag.INTERACTIVE)).reason == Reason.INTERACTIVE
+
+
+def sweep_with_dependency():
+    base = spec("base", [value("seed")])
+    sim = spec(
+        "sim",
+        [value("seed", sweep=each_list("seed", range(4))), needs_slot("b")],
+        [Link("b", base.id)],
+    )
+    return base, sim
+
+
+def test_restrict_keeps_the_chosen_requested_runs_and_what_they_need():
+    base, sim = sweep_with_dependency()
+    expander, graph, _ = build([base, sim], ["sim"])
+    chosen = [graph.requested[2], graph.requested[0]]
+    expander.restrict(graph, chosen)
+    assert graph.requested == chosen
+    assert sorted(texts(graph.runs[r])["seed"] for r in graph.order) == ["0", "0", "2", "2"]
+    assert set(graph.order) == set(graph.runs) == set(graph.edges)
+    assert all(producer in graph.runs for edges in graph.edges.values() for e in edges for producer in e.producers)
+
+
+def test_restrict_drops_runs_that_no_chosen_run_needs():
+    base, sim = sweep_with_dependency()
+    expander, graph, table = build([base, sim], ["sim"])
+    expander.restrict(graph, [graph.requested[1]])
+    assert names(graph, table, graph.order) == ["base", "sim"]
+    assert not graph.dependants(graph.order[:1]) - set(graph.requested)
+
+
+def test_restrict_forgets_dropped_runs_so_a_later_expansion_makes_them_again():
+    props, prove = spec("props"), spec("prove", [value("prop")])
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
+    top = spec(
+        "top", [needs_slot("r"), needs_slot("one")], [link, Link("one", prove.id, fixed=(("prop", encode("p1")),))]
+    )
+    other = spec("other", [needs_slot("p")], [Link("p", prove.id, fixed=(("prop", encode("p2")),))])
+    expander, graph, table = build([props, prove, top, other], ["top", "other"])
+    expander.restrict(graph, [graph.requested[0]])
+    assert "other" not in names(graph, table, graph.order)
+    [node] = graph.deferred.values()
+    delta = expander.deferred(graph, node.id, {"prop": [encode("p1"), encode("p2")]})
+    assert [texts(r)["prop"] for r in delta.runs] == ["p2"]
+    assert set(graph.order) == set(graph.runs)
+
+
+def test_restrict_keeps_the_runs_a_deferred_fan_out_waits_for_and_drops_the_nodes_of_dropped_consumers():
+    props, prove = spec("props"), spec("prove", [value("prop")])
+    link = Link("r", prove.id, each=(Each("prop", ir.EachKind.TASK, target=props.id),))
+    top = spec("top", [needs_slot("r")], [link])
+    other = spec("other", [needs_slot("p")], [Link("p", props.id)])
+
+    expander, graph, table = build([props, prove, top, other], ["top", "other"])
+    assert len(graph.deferred) == 1
+    expander.restrict(graph, [graph.requested[0]])
+    assert sorted(names(graph, table, graph.order)) == ["props", "top"]
+    assert len(graph.deferred) == 1
+
+    expander, graph, table = build([props, prove, top, other], ["top", "other"])
+    expander.restrict(graph, [graph.requested[1]])
+    assert names(graph, table, graph.order) == ["props", "other"]
+    assert not graph.deferred

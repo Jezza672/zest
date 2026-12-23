@@ -456,15 +456,7 @@ class Console:
         """
         with self._plain():
             self.out.flush()
-            name = self._arrows(name)
-            if error.traceback:
-                self.err.write(error.traceback.rstrip("\n") + "\n")
-                self.err.write(f"{name} failed\n")
-            else:
-                self.err.write(f"{name} failed: {error.message}\n")
-            for note in error.notes:
-                self.err.write(f"  {note}\n")
-            self.err.write(f"  rerun with: {rerun}\n")
+            self.err.write(reports.failure_text(self._arrows(name), error, rerun))
             self.err.flush()
 
     def run_failed(self, failure: FailedRun) -> None:

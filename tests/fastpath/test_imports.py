@@ -51,7 +51,9 @@ def imported_modules(args: list[str], cwd: Path) -> set[str]:
 @pytest.fixture(scope="module")
 def project(tmp_path_factory) -> Path:
     root = tmp_path_factory.mktemp("project")
-    (root / "Zestfile.py").write_text("from zest import __version__\n")
+    (root / "Zestfile.py").write_text(
+        "from zest import __version__, mark, test\n\n@mark.nightly\n@test\ndef marked_check():\n    pass\n"
+    )
     return root
 
 

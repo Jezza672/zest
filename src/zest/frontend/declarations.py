@@ -78,6 +78,7 @@ class TaskDecl:
         module: The module whose top-level code created it. A worker finds the task there again when it has no
             owner.
         static: For a static source, its patterns, `allow_empty` and `exclude`; None otherwise.
+        marks: The marks `mark` recorded on it, outermost first; the pytest plugin turns them into pytest marks.
 
     See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#tasks.
     """
@@ -113,11 +114,13 @@ class TaskDecl:
         self.fixed: dict = fixed or {}
         self.base = base
         self.links: list[Needs] = []
+        self.marks: list[Mark] = []
         self.owner = ownership.current_owner()
         self.module = ownership.current_module()
         # arguments, `allow_empty`, `exclude`
         self.static: tuple[tuple[str | os.PathLike[str], ...], bool, tuple[str | os.PathLike[str], ...]] | None = None
         self.__wrapped__ = fn
+        self.__name__ = fn.__name__  # pytest only marks objects that have a name
         self.__doc__ = fn.__doc__
         self.__module__ = fn.__module__
         self.__qualname__ = fn.__qualname__
@@ -171,6 +174,9 @@ class TaskDecl:
         alias.uses = self.uses
         alias.runs_on = self.runs_on
         alias.links = list(self.links)
+        alias.marks = list(self.marks)
+        if hasattr(self, "pytestmark"):  # set on a task by `@pytest.mark`
+            setattr(alias, "pytestmark", list(getattr(self, "pytestmark")))  # noqa: B009, B010
         alias.static = self.static
         return alias
 
@@ -1263,6 +1269,110 @@ def test(fn: object) -> TaskDecl:
     task = _task_of(fn, "test")
     task.flags |= ir.Flag.TEST | ir.Flag.CACHED
     return task
+
+
+class Mark(NamedTuple):
+    """A mark that `mark` recorded on a task: a name and the arguments given to it."""
+
+    name: str
+    """The mark's name, such as `nightly`."""
+    args: tuple[object, ...] = ()
+    """The positional arguments of the mark."""
+    kwargs: tuple[tuple[str, object], ...] = ()
+    """The keyword arguments of the mark, as (name, value) pairs in the order given."""
+
+
+class MarkDecorator:
+    """One mark that is ready to be applied to a task, or given arguments first.
+
+    Calling it with a task or task function applies the mark. Calling it with anything else returns a decorator
+    for the same mark with those arguments added.
+
+    Examples:
+        ```python
+        @mark.nightly
+        @test
+        def long_regression(): ...
+
+        @mark.timeout(600)
+        @test
+        def slow_check(): ...
+        ```
+    """
+
+    __slots__ = ("mark",)
+
+    def __init__(self, mark: Mark) -> None:
+        """Wrap a mark.
+
+        Args:
+            mark: The mark to apply.
+        """
+        self.mark = mark
+
+    def __call__(self, *args: object, **kwargs: object) -> Any:  # noqa: ANN401 -- a task, or another decorator
+        """Apply the mark to a task, or add arguments to the mark.
+
+        Args:
+            *args: A single task or task function to mark; or arguments for the mark.
+            **kwargs: Keyword arguments for the mark.
+
+        Returns:
+            The task, when called with only a task or task function. Otherwise a decorator for the mark with the
+            arguments added.
+        """
+        if len(args) == 1 and not kwargs and isinstance(args[0], TaskDecl | types.FunctionType):
+            task = _task_of(args[0], self.mark.name)
+            task.marks.insert(0, self.mark)
+            return task
+        return MarkDecorator(
+            Mark(self.mark.name, (*self.mark.args, *args), (*self.mark.kwargs, *kwargs.items())),
+        )
+
+    def __repr__(self) -> str:
+        """The mark in the form it is written."""
+        return f"mark.{self.mark.name}"
+
+
+class _Marks:
+    """The type of `mark`: any attribute is a decorator that records a mark of that name."""
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> MarkDecorator:
+        """Make the decorator for a mark.
+
+        Args:
+            name: The mark's name.
+
+        Returns:
+            A decorator for the mark.
+
+        Raises:
+            AttributeError: The name starts with an underscore.
+        """
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return MarkDecorator(Mark(name))
+
+
+mark = _Marks()
+"""Records marks on tasks without importing pytest: `@mark.nightly` or `@mark.timeout(600)`.
+
+The pytest plugin gives each test's pytest item the marks recorded here, so `pytest -m nightly` selects the marked
+tests. A mark doesn't change what a task does, and isn't part of its cache key.
+
+Examples:
+    ```python
+    from zest import mark, test
+
+    @mark.nightly
+    @test
+    def long_regression(): ...
+    ```
+
+See https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md#running-tests-with-pytest.
+"""
 
 
 def cached(

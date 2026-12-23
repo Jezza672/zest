@@ -5,11 +5,20 @@ passes facts and rows of strings; this module words them.
 """
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from zest.core.encoding import Encoded
 
+if TYPE_CHECKING:
+    # Annotation-only imports of modules kept off the fast path (J45).
+    from zest.exec.protocol import ErrorInfo
+    from zest.session.pytest_session import Failure
+
 MAX_NOT_RUN_LISTED = 10
 """How many requested tasks that couldn't run are listed after a failure; the rest are counted."""
+
+LOG_LINES_IN_TEST_REPORT = 40
+"""How many lines from the end of a failed run's log a failed pytest test shows."""
 
 USAGE = "usage: zest [options] [task ...] [name=value ...]"
 
@@ -210,6 +219,64 @@ def rerun_command(task: str, given: Sequence[str], directory: str, passthrough: 
         parts.append("--")
         parts.extend(shlex.quote(a) for a in passthrough)
     return " ".join(parts)
+
+
+def failure_text(name: str, error: ErrorInfo, rerun: str) -> str:
+    """Word a failed run: its traceback when it has one, otherwise its message, then the command that runs it again.
+
+    Args:
+        name: The failed run, with the tasks that led to it, as `chain_text` words it.
+        error: What the run raised.
+        rerun: The command that runs it again, as `rerun_command` words it.
+
+    Returns:
+        The lines, each ending in a newline.
+    """
+    if error.traceback:
+        text = error.traceback.rstrip("\n") + f"\n{name} failed\n"
+    else:
+        text = f"{name} failed: {error.message}\n"
+    for note in error.notes:
+        text += f"  {note}\n"
+    return text + f"  rerun with: {rerun}\n"
+
+
+def failed_test_report(failures: Sequence[Failure], message: str) -> str:
+    """Word why a test collected by the pytest plugin didn't pass.
+
+    A test whose own run failed shows the failure, the rerun command and the end of the log. A test that needs a
+    run that failed starts with the name of that run. A failure's full report is shown once; the other tests that
+    need the run get one line that points to it. The first line says which run failed and why, since pytest shows
+    it in its summary of failed tests.
+
+    Args:
+        failures: The failed runs that stopped the test, in the order they failed.
+        message: What stopped the test; empty for none.
+
+    Returns:
+        The report, as plain text with `->` in the chain.
+    """
+    heads: list[str] = []
+    bodies: list[str] = []
+    for failure in failures:
+        failed = failure.failed
+        head = chain_text(failure.chain, run_label(failed.task, failed.own)).replace("\u2192", "->")
+        if failure.chain:
+            heads.append(f"dependency `{failed.task}` failed")
+        elif failed.error.traceback:
+            reason = failed.error.message.splitlines()[0] if failed.error.message else ""
+            heads.append(f"`{failed.task}` failed: {reason}")
+        if failure.repeated:
+            bodies.append(f"{head} failed; the full report is with the first test that needs it")
+            continue
+        rerun = failed.rerun
+        command = rerun_command(rerun.task, rerun.given, rerun.directory, rerun.passthrough)
+        bodies.append(failure_text(head, failed.error, command).rstrip("\n"))
+        tail = failure.log.splitlines()[-LOG_LINES_IN_TEST_REPORT:]
+        if tail:
+            bodies.append(f"end of the log of {failed.task}:")
+            bodies.extend(f"  {line}" for line in tail)
+    return "\n".join([*heads, *([message] if message else []), *bodies])
 
 
 def not_run_lines(chains: Sequence[Sequence[str]], label: str) -> list[str]:

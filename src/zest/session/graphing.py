@@ -367,6 +367,7 @@ def expand_graph(
     evaluate: Evaluate,
     evaluator: Callable[[], SourceEvaluator],
     offers: Sequence[Offer] = (),
+    keep: Callable[[Graph], Sequence[RunId]] | None = None,
 ) -> Built:
     """Expand the requested tasks into a graph of runs, evaluating sources, and check it.
 
@@ -386,6 +387,9 @@ def expand_graph(
             evaluated.
         offers: What each executor in use can give. When there are some, a run that uses more of a resource than
             a pool or every executor can give is an error. A command that doesn't run tasks gives none.
+        keep: Chooses which of the expanded runs are the requested ones, from the graph after expansion. The graph
+            then holds only those runs and what they need, and the checks apply to that graph. Without it, the
+            runs of the requested tasks are the requested runs.
 
     Returns:
         The built graph.
@@ -430,6 +434,8 @@ def expand_graph(
                 evaluation.dropped.append((specs[waiting.requested].name, producer.name))
                 if not args.flag("plan"):
                     console.not_run(typed[waiting.requested])
+    if keep is not None:
+        expander.restrict(graph, keep(graph))
     growth = Growth(zestfiles, graph, offers)
     growth.check_graph(evaluation.results)
     built = Built(expander, graph, wanted, typed, evaluation, growth)
