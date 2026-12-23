@@ -65,6 +65,7 @@ _ZSH = r"""# zest tab completion for zsh. Load it with: eval "$(zest --completio
 _zest() {
     local candidate word description entry ret=1
     local -a lines found joined
+    # A word with an unclosed quote is passed on with the quote in it, so it completes nothing.
     lines=("${(@f)$(command zest __complete "${(@Q)words[2,CURRENT]}" 2>/dev/null)}")
     for candidate in "${lines[@]}"; do
         [[ -n $candidate ]] || continue

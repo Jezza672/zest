@@ -314,13 +314,14 @@ BASH_DRIVER = r"""
 source "$1"
 COMP_LINE=$ZEST_LINE
 COMP_POINT=${ZEST_POINT:-${#COMP_LINE}}
-COMP_WORDBREAKS=$' \t\n"'"'"'><=;|&(:'
+COMP_WORDBREAKS=${ZEST_WORDBREAKS-$' \t\n"'"'"'><=;|&(:'}
+compopt() { echo "$*" >> "$ZEST_COMPOPT_LOG"; }
 _zest_complete zest "" ""
 if ((${#COMPREPLY[@]})); then printf '%s\n' "${COMPREPLY[@]}"; fi
 """
 
 
-def press_tab_in_bash(tmp_path, line, bin_dir, point=None):
+def press_tab_in_bash(tmp_path, line, bin_dir, point=None, wordbreaks=None):
     if shutil.which("bash") is None:
         pytest.skip("bash isn't installed")
     script = tmp_path / "zest.bash"
@@ -330,7 +331,10 @@ def press_tab_in_bash(tmp_path, line, bin_dir, point=None):
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "ZEST_LINE": line,
         "ZEST_POINT": "" if point is None else str(point),
+        "ZEST_COMPOPT_LOG": str(tmp_path / "compopt"),
     }
+    if wordbreaks is not None:
+        env["ZEST_WORDBREAKS"] = wordbreaks
     done = subprocess.run(
         ["bash", "-c", BASH_DRIVER, "_", str(script)],
         capture_output=True,
@@ -495,3 +499,112 @@ def test_zsh_registers_the_completion(tmp_path):
     source = f"autoload -Uz compinit && compinit -u -D\nsource {script}\nprint -r -- $_comps[zest]\n"
     done = run_shell("zsh", source, tmp_path, "-f")
     assert done.stdout.strip() == "_zest", done.stderr
+
+
+# The zsh function is driven without a terminal: `_describe` is replaced by a function that prints the
+# candidates it is given, and `words` and `CURRENT` are set the way zsh sets them for the line.
+ZSH_DRIVER = r"""
+source "$1"
+_describe() { local -a items; items=("${(@P)4}"); print -r -- "describe $2 [${(j:|:)items}] ${(j: :)@[5,-1]}"; }
+words=(${(z)ZEST_LINE})
+[[ $ZEST_LINE == *' ' ]] && words+=('')
+CURRENT=${#words}
+_zest
+print -r -- "status: $?"
+"""
+
+
+def press_tab_in_zsh(tmp_path, line, bin_dir):
+    if shutil.which("zsh") is None:
+        pytest.skip("zsh isn't installed")
+    script = tmp_path / "zest.zsh"
+    script.write_text(completion_scripts.script("zsh").replace("compdef _zest zest", ""))
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "ZEST_LINE": line}
+    done = subprocess.run(
+        ["zsh", "-f", "-c", ZSH_DRIVER, "_", str(script)],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.splitlines()
+
+
+@pytest.fixture
+def recording_zest(tmp_path):
+    """A `zest` on PATH that logs its arguments and answers with a fixed set of candidates."""
+    bin_dir = tmp_path / "recbin"
+    bin_dir.mkdir()
+    fake = bin_dir / "zest"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$#:$*" > "$FAKE_ZEST_LOG"\n'
+        'printf "a:b\\tthe colon\\nw=\\ndir/\\nplain\\nback\\\\slash\\n"\n'
+    )
+    fake.chmod(0o755)
+    return bin_dir
+
+
+def test_zsh_passes_the_unquoted_words_after_zest(tmp_path, recording_zest, monkeypatch):
+    log = tmp_path / "log"
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(log))
+    press_tab_in_zsh(tmp_path, r"zest synth cfg=my\ fi", recording_zest)
+    assert log.read_text() == "3:__complete synth cfg=my fi\n"
+
+
+def test_zsh_escapes_colons_and_backslashes_and_keeps_descriptions(tmp_path, recording_zest, monkeypatch):
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(tmp_path / "log"))
+    out = press_tab_in_zsh(tmp_path, "zest synth ", recording_zest)
+    assert out[0] == r"describe zest [a\:b:the colon|plain|back\\slash] ", out
+
+
+def test_zsh_offers_prefixes_without_a_trailing_space(tmp_path, recording_zest, monkeypatch):
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(tmp_path / "log"))
+    out = press_tab_in_zsh(tmp_path, "zest synth ", recording_zest)
+    assert out[1] == "describe zest-prefix [w=|dir/] -S ", out
+    assert out[-1] == "status: 0"
+
+
+def test_zsh_reports_no_match_when_nothing_is_offered(tmp_path):
+    nothing = tmp_path / "nothing"
+    nothing.mkdir()
+    (nothing / "zest").write_text("#!/bin/sh\nexit 0\n")
+    (nothing / "zest").chmod(0o755)
+    out = press_tab_in_zsh(tmp_path, "zest zzz", nothing)
+    assert out == ["status: 1"]
+
+
+def test_fish_passes_the_words_and_an_empty_last_word(tmp_path, recording_zest, monkeypatch):
+    if shutil.which("fish") is None:
+        pytest.skip("fish isn't installed")
+    log = tmp_path / "log"
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(log))
+    script = tmp_path / "zest.fish"
+    script.write_text(completion_scripts.script("fish"))
+    source = f"set -x PATH {recording_zest} $PATH\nsource {script}\n"
+    run_shell("fish", source + "complete -C 'zest synth '\n", tmp_path, "--no-config")
+    assert log.read_text() == "3:__complete synth \n"
+    run_shell("fish", source + "complete -C 'zest synth cfg=my\\ fi'\n", tmp_path, "--no-config")
+    assert log.read_text() == "3:__complete synth cfg=my fi\n"
+    run_shell("fish", source + 'complete -C "zest synth \'cfg=my fi"\n', tmp_path, "--no-config")
+    assert log.read_text() == "3:__complete synth cfg=my fi\n"
+
+
+def test_bash_leaves_out_the_space_after_a_prefix_only(project, tmp_path, real_zest):
+    log = tmp_path / "compopt"
+    press_tab_in_bash(tmp_path, "zest synth wi", real_zest)
+    assert log.read_text().strip() == "-o nospace"
+    log.unlink()
+    press_tab_in_bash(tmp_path, "zest synth mode=f", real_zest)
+    assert not log.exists()
+
+
+def test_bash_keeps_a_colon_in_the_value_when_the_shell_doesnt_break_words_at_it(tmp_path, fake_zest, monkeypatch):
+    monkeypatch.setenv("FAKE_ZEST_LOG", str(tmp_path / "log"))
+    reply = press_tab_in_bash(tmp_path, "zest synth v=a:", fake_zest, wordbreaks=" \t\n=")
+    assert reply == ["a:b", "a:c"]
+    reply = press_tab_in_bash(tmp_path, "zest a:", fake_zest, wordbreaks=" \t\n")
+    assert reply == ["a:b"]
