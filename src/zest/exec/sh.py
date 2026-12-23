@@ -12,7 +12,7 @@ import sys
 from collections.abc import Iterable, Mapping
 from string.templatelib import Interpolation, Template, convert
 
-from zest.exec import capture
+from zest.exec import capture, procs
 from zest.state import logs
 
 
@@ -189,6 +189,8 @@ def sh(
 
     Raises:
         TypeError: `command` is neither a string nor a t-string.
+        zest.exec.procs.Halted: The run was stopped because another invocation took over what it writes, or the
+            job was cancelled. The task stops; nothing it does afterwards is kept.
         ShError: The command exited with a non-zero code and `check` is on.
         OSError: `cwd` doesn't exist, or `shell` can't be run. A command that doesn't exist exits with code 127
             and raises `ShError`.
@@ -244,6 +246,8 @@ def sh(
         """
         return subprocess.Popen(argv, shell=use_shell, cwd=cwd_arg, env=child_env, stdout=pipes, stderr=pipes)
 
+    if procs.halted():
+        raise procs.Halted(f"not running `{text}`: the run was stopped")
     try:
         proc = spawn(args, not shell)
     except OSError as e:
@@ -251,6 +255,11 @@ def sh(
             raise
         # a shell script without a #! line: a shell would run it with /bin/sh, so do the same
         proc = spawn(["/bin/sh", shell, "-c", text], False)
+    if procs.halted():
+        # the run was stopped between the check above and the start, after the children had been signalled
+        proc.kill()
+        proc.wait()
+        raise procs.Halted(f"not running `{text}`: the run was stopped")
     if on_terminal:
         return _finish_on_terminal(proc, text, check)
     assert proc.stdout is not None and proc.stderr is not None

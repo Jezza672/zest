@@ -3,6 +3,10 @@
 Each claimer creates its claim and markers before it looks for the other's, so whichever looks second sees the
 first. These tests start two claimers together over and over, with the thread switch interval at its smallest,
 for the pairs that matter: paths that nest, a path and a `@modifies` pattern, and two patterns.
+
+The claimers are threads of one process. Claims are made with plain system calls on files, and a thread that is
+switched out between two of them is in the same position as another process that runs between them, so threads
+reproduce the interleavings; they are far cheaper to start together than processes.
 """
 
 import os

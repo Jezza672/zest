@@ -4,7 +4,10 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+
+import pytest
 
 from zest.core.resources import CPUS, Capacity
 from zest.exec import procs, scheduler
@@ -331,3 +334,73 @@ def test_closing_the_workspace_removes_the_run_state_when_closing_the_executor_f
     assert steps == ["close", "orphans", "unregister"]
     assert stops == [False]
     assert not os.path.exists(run_dir)
+
+
+def run_script(code):
+    """Run Python code in a process of its own, where halting the children can't reach the test run."""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def test_halting_stops_the_children_without_collecting_them():
+    out = run_script(
+        "import subprocess\nfrom zest.exec import procs\n"
+        "child = subprocess.Popen(['sleep', '60'])\n"
+        "procs.halt()\n"
+        "print(child.wait())"
+    )
+    assert int(out) < 0  # the Popen object still has the exit status, so a command it runs doesn't look successful
+
+
+def test_after_halting_a_command_is_refused_until_the_next_run_resumes():
+    out = run_script(
+        "from zest.exec import procs\nfrom zest.exec.sh import sh\n"
+        "procs.halt()\n"
+        "try:\n    sh('echo hi')\nexcept procs.Halted:\n    print('refused', end=' ')\n"
+        "procs.resume()\n"
+        "print(sh('echo hi', quiet=True).code)"
+    )
+    assert out == "refused 0"
+
+
+def test_a_window_lets_another_thread_interrupt_the_task_inside_it_and_nothing_outside():
+    window = procs.TaskWindow()
+    inside = threading.Event()
+    outcome = []
+
+    def task():
+        try:
+            with window.open():
+                inside.set()
+                while True:
+                    time.sleep(0.005)
+        except procs.Halted:
+            outcome.append("interrupted")
+
+    window.interrupt()  # nobody is inside yet
+    thread = threading.Thread(target=task)
+    thread.start()
+    assert inside.wait(5)
+    window.interrupt()
+    thread.join(5)
+    assert outcome == ["interrupted"]
+    window.interrupt()  # nobody is inside any more
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_process_exists_while_it_runs_or_is_stopped_and_not_once_it_has_exited_even_before_it_is_collected():
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert adapter.process_exists(child.pid) is True
+        os.kill(child.pid, signal.SIGSTOP)
+        assert adapter.process_exists(child.pid) is True  # Ctrl-Z counts as alive
+        os.kill(child.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 5
+        while adapter.process_exists(child.pid) and time.monotonic() < deadline:
+            time.sleep(0.01)  # until it is a zombie, which nobody has collected yet
+        assert adapter.process_exists(child.pid) is False
+    finally:
+        child.kill()
+        child.wait()
+    assert adapter.process_exists(child.pid) is False

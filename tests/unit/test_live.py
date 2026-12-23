@@ -4,44 +4,10 @@ import os
 import time
 
 import pytest
+from liveness_fakes import FakeClock, FakeMachine
 
 from zest.state import live
 from zest.state.layout import Layout
-
-
-class FakeClock:
-    """A clock the test moves by hand."""
-
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += seconds
-
-
-class FakeMachine:
-    """A machine with a boot id, a PID namespace and a table of processes: pid -> start time, and stopped ones."""
-
-    def __init__(self, boot="boot-1", namespace="ns-1"):
-        self.boot = boot
-        self.namespace = namespace
-        self.processes: dict[int, int] = {}
-        self.stopped: set[int] = set()
-
-    def boot_id(self):
-        return self.boot
-
-    def pid_namespace(self):
-        return self.namespace
-
-    def is_alive(self, pid):
-        return pid in self.processes  # a stopped process still exists
-
-    def start_time(self, pid):
-        return self.processes.get(pid, -1)
 
 
 @pytest.fixture
@@ -105,8 +71,10 @@ def test_a_process_with_another_start_time_is_a_different_process_that_reused_th
 def test_a_process_stopped_with_ctrl_z_counts_as_alive(layout, clock, machine):
     machine.processes[100] = 7
     machine.stopped.add(100)
+    live.register(layout, "inv.run")
     watcher = observer(layout, clock, machine)
-    clock.advance(10_000)
+    assert watcher.alive(who()) is True
+    clock.advance(10_000)  # the heartbeat of a stopped process stands still; the process is asked about instead
     assert watcher.alive(who()) is True
 
 

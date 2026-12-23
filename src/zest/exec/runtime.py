@@ -46,6 +46,7 @@ class Runtime:
         self.layout = state_layout.Layout(root)
         self.index = FileIndex(self.layout)
         self._loaded: dict[str, loader.LoadedZestfile] = {}
+        self._window = procs.TaskWindow()
 
     def close(self) -> None:
         """Write what the file index learned, merging it with what other processes wrote."""
@@ -468,12 +469,23 @@ class Runtime:
         if not item.claims:
             return self._run(item, None)
         guard = claims.Guard(self.layout, item.claims, item.invocation, item.run)
+        adopted = guard.adopt(self._stop_task)
+        if adopted is None:
+            return _discarded(item, time.time(), "its claims were taken over before it started")
         try:
-            if not guard.adopt(procs.stop_orphans):
-                return _discarded(item, time.time(), "its claims were taken over before it started")
             return self._run(item, guard)
         finally:
-            guard.release()
+            adopted.release()
+            procs.resume()  # the heartbeat has stopped, so nothing stops the next item's commands
+
+    def _stop_task(self) -> None:
+        """Stop the task that is running, on the thread of the heartbeat that found its claims taken over.
+
+        The task's thread is interrupted, its commands are refused and the processes it started are stopped.
+        """
+        procs.refuse_commands()
+        self._window.interrupt()
+        procs.halt()
 
     def _run(self, item: WorkItem, guard: claims.Guard | None) -> ResultEnvelope:
         """Run one work item whose claims, if it has any, are the job's own.
@@ -509,10 +521,11 @@ class Runtime:
                     began = self._begin(item)
                     before = self._modified_before(item, started)
                     scratch = self._scratch(item)
-                    if guard is not None and not guard.check():
+                    if guard is not None and not _holds(guard):
                         guard.lost = True
                         raise _ClaimsLost
-                    result = self._call(item, scratch)
+                    with self._window.open():
+                        result = self._call(item, scratch)
                     try:
                         value = dump_result(result, base, found)
                     except Exception as e:  # noqa: BLE001 -- any pickling failure is reported
@@ -550,10 +563,9 @@ class Runtime:
                 for directory in scratch.values():
                     shutil.rmtree(directory, ignore_errors=True)
         duration = time.perf_counter() - t0
-        if guard is not None:
-            reason = self._lost_reason(guard)
-            if reason:
-                return _discarded(item, started, reason, tuple(warnings), duration)
+        reason = self._lost_reason(guard)
+        if reason:
+            return _discarded(item, started, reason, tuple(warnings), duration)
         stored: entries.Stored | None = None
         entry_name = None
         log = _store_log(self.layout, item) if item.assignment else None
@@ -615,20 +627,26 @@ class Runtime:
             duration=duration,
         )
 
-    def _lost_reason(self, guard: claims.Guard) -> str:
-        """Find out whether a run's claims are still its own and no earlier holder wrote beside it.
+    def _lost_reason(self, guard: claims.Guard | None) -> str:
+        """Find out whether a run may be stored.
+
+        It may when its job wasn't stopped, its claims are still its own and no earlier holder wrote beside it.
 
         A run that took over a claim from a dead holder reads that holder's heartbeat: if it moved, the holder may
         have written into the same place, so the run's result can't be trusted. The run then waits for that holder
         to stop, so that deciding the run again doesn't start it beside the holder.
 
         Args:
-            guard: The run's claims.
+            guard: The run's claims; None for a run that holds none.
 
         Returns:
             Why the result has to be discarded; empty when the run's claims are its own and nothing else wrote.
         """
-        if guard.lost or not guard.check():
+        if procs.halted():
+            return "the job was stopped"
+        if guard is None:
+            return ""
+        if guard.lost or not _holds(guard):
             return "its claims were taken over while it ran"
         if guard.previous_moved():
             observer = live.Observer(self.layout)
@@ -737,6 +755,22 @@ class _Outputs(NamedTuple):
     digest: bytes
     locations: tuple[entries.OutLocation, ...]
     records: dict
+
+
+def _holds(guard: claims.Guard) -> bool:
+    """Say whether a run still holds all its claims.
+
+    Args:
+        guard: The run's claims.
+
+    Returns:
+        True when they all name the run. False when one was taken over, and also when a claim can't be read, because
+        the run then isn't known to hold it.
+    """
+    try:
+        return guard.check()
+    except OSError:
+        return False
 
 
 def _discarded(

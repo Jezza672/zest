@@ -53,7 +53,7 @@ def _text(counter: int) -> bytes:
         counter: How many times the heartbeat has been written.
 
     Returns:
-        The bytes: the process, the machine's name, the start time and the counter.
+        The bytes: the process, the machine's name and the counter.
     """
     return f"pid {os.getpid()}\nhost {socket.gethostname()}\ncounter {counter}\n".encode()
 
@@ -113,7 +113,7 @@ class Heartbeat:
             path: The heartbeat file.
             check: Called on the heartbeat's thread before each rewrite. A run passes the check of its claims
                 here, so that after its machine was suspended for longer than the timeout the claims are
-                checked before the rewrite makes the run look alive again.
+                checked at the first beat, before the rewrite makes the run look alive again.
         """
         self.path = path
         self._check = check
@@ -134,15 +134,24 @@ class Heartbeat:
     def _loop(self) -> None:
         """Check, then rewrite the file, every interval until stopped."""
         while not self._stopped.wait(heartbeat_interval()):
-            if self._check is not None:
-                self._check()
-            self._counter += 1
+            self._beat()
+
+    def _beat(self) -> None:
+        """Run the check, then rewrite the file."""
+        if self._check is not None:
             try:
-                atomic.write_atomic(self.path, _text(self._counter))
+                self._check()
             except OSError:
-                # A heartbeat that can't be written makes waiters treat the holder as stopped after the timeout,
-                # which is the safe side. The run itself goes on.
+                # Whatever the check reads is unavailable for now. It is tried again at the next beat, and the
+                # heartbeat goes on, because a heartbeat that stops makes the holder look dead.
                 pass
+        self._counter += 1
+        try:
+            atomic.write_atomic(self.path, _text(self._counter))
+        except OSError:
+            # A heartbeat that can't be written makes waiters treat the holder as stopped after the timeout,
+            # which is the safe side. The run itself goes on.
+            pass
 
 
 class Identity(NamedTuple):

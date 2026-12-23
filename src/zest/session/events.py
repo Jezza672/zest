@@ -116,7 +116,8 @@ class RunEvents:
         """Tell the terminal that a run waits for another invocation, whose output is shown as the run's own.
 
         Names the `Unkeyed` values the holder was given that differ from this run's, because the output shown
-        was made with them.
+        was made with them. Nothing is said when the holder runs a different task, or a run whose result this one
+        won't use (it isn't cached, is `@always` or interactive, or is named by `--rerun`).
 
         Args:
             run_id: The run.
@@ -125,6 +126,8 @@ class RunEvents:
         run = self.graph.runs[run_id]
         name = self.zestfiles.specs[run.task].name
         self.console.run_started(run_id, name, run.own, run_id in self.graph.requested)
+        if holder.task != run.task or not holder.shared:
+            return  # the holder's result isn't what this run will use
         ours = {param: enc.text for param, enc in run.assignment}
         differing = [f"{param}={text}" for param, text, keyed in holder.values if not keyed and ours.get(param) != text]
         if differing:

@@ -5,6 +5,7 @@ The tests run `zest` as the integration tests do, but keep the processes in the 
 `ZEST_TEST_CLAIM_TIMEOUT` (see `zest.state.live`) to a few seconds.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ import pytest
 from zest.platform import adapter
 
 SUPPORT = Path(__file__).parent.parent / "integration" / "support"
+CONCURRENCY_SUPPORT = Path(__file__).parent / "support"
 
 
 def zest_command() -> list[str]:
@@ -40,13 +42,20 @@ class Zest:
         self.proc = proc
 
     def kill(self) -> None:
-        """Kill the invocation and every process below it with SIGKILL, as a crash or a power cut would."""
-        victims = [*adapter.descendants(self.proc.pid), self.proc.pid]
-        for pid in victims:
-            try:
+        """Kill the invocation and every process below it with SIGKILL, as a crash or a power cut would.
+
+        The invocation is stopped first. Otherwise it could notice that its worker is gone and give the worker's
+        claims back before it is killed itself, and the claims a test wants to find would be gone.
+        """
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(self.proc.pid, signal.SIGSTOP)
+        for pid in [*adapter.descendants(self.proc.pid), self.proc.pid]:
+            with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+
+    def interrupt(self) -> None:
+        """Send Ctrl-C to the invocation's process group, as the terminal does."""
+        os.killpg(self.proc.pid, signal.SIGINT)
 
     def stop(self) -> None:
         """Stop the invocation and every process below it with SIGSTOP, as Ctrl-Z does."""
@@ -120,6 +129,20 @@ class Project:
             time.sleep(0.02)
         raise TimeoutError(f"fewer than {count} {name!r} events within {timeout}s")
 
+    def release(self, name: str) -> None:
+        """Let the task bodies that wait for `name` (`claims_testing.wait_for_release`) go on."""
+        root = Path(self.env["ZEST_TEST_BARRIERS"]) / name
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "release").touch()
+
+    def wait_for(self, condition, what: str, timeout: float = 60) -> None:
+        """Wait until `condition()` is true."""
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{what} didn't happen within {timeout}s")
+            time.sleep(0.02)
+
     def claim_records(self) -> list[dict]:
         """The content of every claim file."""
         found = []
@@ -141,7 +164,9 @@ def project(tmp_path, monkeypatch):
         "XDG_CACHE_HOME": str(home / ".cache"),
         "ZEST_TEST_EVENTS": str(tmp_path / "events.jsonl"),
         "ZEST_TEST_BARRIERS": str(tmp_path / "barriers"),
-        "PYTHONPATH": os.pathsep.join(filter(None, [str(SUPPORT), os.environ.get("PYTHONPATH")])),
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, [str(SUPPORT), str(CONCURRENCY_SUPPORT), os.environ.get("PYTHONPATH")])
+        ),
         "NO_COLOR": "1",
         "COLUMNS": "200",
     }

@@ -667,3 +667,47 @@ def test_a_lazy_executor_is_made_by_its_first_start_and_closed_only_when_made(pr
     assert len(farm.threads("close")) == 1
     for job in farm.jobs:
         job.release.set()
+
+
+@pytest.fixture
+def stop_calls(monkeypatch):
+    """Record what a stop does and in what order, without stopping the test process."""
+    calls = []
+    monkeypatch.setattr(_job, "_stopping", threading.Event())
+    monkeypatch.setattr(procs, "refuse_commands", lambda: calls.append("refuse"))
+    monkeypatch.setattr(procs, "halt", lambda *a, **k: calls.append("halt"))
+    monkeypatch.setattr(procs, "interrupt", lambda ident: calls.append("interrupt"))
+    monkeypatch.setattr(_job.claims, "abandon", lambda: calls.append("abandon"))
+    return calls
+
+
+def test_a_stop_on_the_main_thread_stops_the_task_and_leaves_ending_the_item_to_the_runtime(stop_calls):
+    with pytest.raises(procs.Halted):
+        _job._stop()
+    assert stop_calls == ["refuse", "halt"]  # the claims aren't given back here: the task is still on this thread
+
+
+def test_a_stop_from_the_watching_thread_interrupts_the_main_thread_and_stops_commands_before_giving_claims_back(
+    stop_calls, monkeypatch
+):
+    monkeypatch.setattr(_job, "STOP_GRACE", 0.01)
+    ended = []
+
+    class Exit(BaseException):
+        pass
+
+    def fake_exit(code):
+        ended.append(code)
+        raise Exit
+
+    monkeypatch.setattr(_job.os, "_exit", fake_exit)
+
+    def watcher():
+        with contextlib.suppress(Exit):
+            _job._stop()
+
+    thread = threading.Thread(target=watcher)
+    thread.start()
+    thread.join(5)
+    assert stop_calls == ["refuse", "interrupt", "halt", "abandon"]
+    assert ended == [_job.CANCELLED]

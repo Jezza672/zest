@@ -132,7 +132,8 @@ class Decision(NamedTuple):
     """What the reason refers to.
 
     For `Reason.PENDING`, the id of the pending run. For `Reason.CLAIMED`, the id of the invocation that holds the
-    claim. For `RESTORE_AFTER`, `SKIP` and `COMPLETE`, the id of the `ModifiesRecord` to use. For `STOP`, the paths of the files that differ. Empty otherwise.
+    claim. For `RESTORE_AFTER`, `SKIP` and `COMPLETE`, the id of the `ModifiesRecord` to use. For `STOP`, the
+    paths of the files that differ. Empty otherwise.
     """
 
 

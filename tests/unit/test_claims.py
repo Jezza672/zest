@@ -2,42 +2,14 @@
 
 import os
 import threading
+import time
 
 import pytest
+from liveness_fakes import FakeClock, FakeMachine
 
 from zest.state import claims, live
 from zest.state.claims import Held, Kind, Taken, Wanted
 from zest.state.layout import Layout
-
-
-class FakeClock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += seconds
-
-
-class FakeMachine:
-    """Every process in `processes` exists; the others are gone."""
-
-    def __init__(self):
-        self.processes: dict[int, int] = {100: 7, 200: 7}
-
-    def boot_id(self):
-        return "boot"
-
-    def pid_namespace(self):
-        return "ns"
-
-    def is_alive(self, pid):
-        return pid in self.processes
-
-    def start_time(self, pid):
-        return self.processes.get(pid, -1)
 
 
 @pytest.fixture
@@ -49,7 +21,9 @@ def layout(tmp_path):
 
 @pytest.fixture
 def machine():
-    return FakeMachine()
+    found = FakeMachine("boot", "ns")
+    found.processes.update({100: 7, 200: 7})
+    return found
 
 
 @pytest.fixture
@@ -299,7 +273,9 @@ def test_a_dead_claim_below_what_a_run_wants_is_cleared(layout, watcher, machine
     del machine.processes[100]
     outcome = take(layout, watcher, [path("/p/out")], holder(pid=200, run="b", invocation="inv-b"))
     assert isinstance(outcome, Taken)
-    assert [n for n in listing(layout) if n.startswith("c-")] == [f"c-{claims._digest(Kind.PATH, '/p/out')}"]
+    assert [n for n in listing(layout) if n.startswith("c-")] == [
+        os.path.basename(claims.claim_file(layout, path("/p/out")))
+    ]
 
 
 def test_one_waiter_wins_the_take_over_marker(layout, machine, clock):
@@ -345,7 +321,7 @@ def test_a_waiter_that_won_the_marker_and_stopped_is_replaced_after_the_timeout(
 
 def test_a_claim_that_is_still_empty_counts_as_held_until_the_timeout(layout, watcher, clock):
     os.makedirs(layout.claims)
-    empty = os.path.join(layout.claims, f"c-{claims._digest(Kind.PATH, '/p/out')}")
+    empty = claims.claim_file(layout, path("/p/out"))
     open(empty, "wb").close()
     outcome = take(layout, watcher, [path("/p/out")], holder(pid=200))
     assert isinstance(outcome, Held)
@@ -388,6 +364,141 @@ def test_a_holder_that_was_only_queued_leaves_nothing_to_fence_against(layout, w
     assert second.refs[0].previous == ()
 
 
+def test_a_dead_pattern_claim_is_taken_over_at_the_first_try_and_its_heartbeat_noted(layout, watcher, machine):
+    live.register(layout, "inv-a.run-a")
+    first = take(layout, watcher, [pattern("/p/rtl/**/*.sv")], holder(beat="inv-a.run-a"))
+    assert isinstance(first, Taken)
+    del machine.processes[100]
+    second = take(layout, watcher, [pattern("/p/rtl/**/*.sv")], holder(pid=200, run="b", invocation="inv-b"))
+    assert isinstance(second, Taken)
+    (previous,) = second.refs[0].previous
+    assert previous.who.beat == "inv-a.run-a"
+
+
+def test_a_take_over_does_not_replace_a_live_claim_that_was_made_after_the_dead_one_was_judged(
+    layout, watcher, machine, monkeypatch
+):
+    take(layout, watcher, [path("/p/out")])
+    del machine.processes[100]
+    newcomer = holder(pid=200, run="n", invocation="inv-n")
+    file = claims.claim_file(layout, path("/p/out"))
+    won = claims._win_take_over
+
+    def newcomer_replaces_the_claim_first(*args, **kwargs):
+        # the claim is replaced by a live one between the waiter judging it dead and winning its marker
+        with open(file, "wb") as f:
+            f.write(claims._encode(path("/p/out"), "fresh", "g", newcomer))
+        return won(*args, **kwargs)
+
+    monkeypatch.setattr(claims, "_win_take_over", newcomer_replaces_the_claim_first)
+    machine.processes[300] = 7
+    outcome = take(layout, watcher, [path("/p/out")], holder(pid=300, run="w", invocation="inv-w"))
+    assert isinstance(outcome, Held)
+    assert outcome.holder.run == "n"
+    record = claims._read(file)
+    assert isinstance(record, claims.Record) and record.id == "fresh"
+
+
+def test_the_next_holder_keeps_its_markers_when_the_previous_holder_releases(layout, watcher, monkeypatch):
+    one = take(layout, watcher, [path("/p/a/b")])
+    assert isinstance(one, Taken)
+    removed = claims._remove
+    nxt = []
+
+    def next_holder_arrives_as_the_claim_file_goes(target):
+        removed(target)
+        if os.path.basename(target).startswith("c-") and not nxt:
+            nxt.append(take(layout, watcher, [path("/p/a/b")], holder(pid=200, run="b", invocation="inv-b")))
+
+    monkeypatch.setattr(claims, "_remove", next_holder_arrives_as_the_claim_file_goes)
+    claims.release(layout, one.refs)
+    monkeypatch.undo()
+    assert isinstance(nxt[0], Taken)
+    assert len([n for n in listing(layout) if n.startswith("m-")]) == 3  # /p/a, /p and /
+
+
+def test_a_take_that_fails_partway_leaves_no_claim_behind(layout, watcher, monkeypatch):
+    published = claims._publish
+    calls = []
+
+    def disk_full_on_the_second(lay, wanted, claim_id):
+        calls.append(wanted)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        published(lay, wanted, claim_id)
+
+    monkeypatch.setattr(claims, "_publish", disk_full_on_the_second)
+    with pytest.raises(OSError, match="No space"):
+        take(layout, watcher, [path("/p/a"), path("/p/b")])
+    assert listing(layout) == []
+
+
+def test_empty_claim_files_have_their_own_take_over_markers(layout, watcher, clock):
+    os.makedirs(layout.claims)
+    for name in ("/p/a", "/p/b"):
+        open(claims.claim_file(layout, path(name)), "wb").close()
+    for name in ("/p/a", "/p/b"):
+        assert isinstance(take(layout, watcher, [path(name)], holder(pid=200)), Held)
+    clock.advance(60)
+    assert isinstance(take(layout, watcher, [path("/p/a"), path("/p/b")], holder(pid=200)), Taken)
+
+
+def test_a_dead_holders_heartbeat_is_kept_when_the_take_over_is_given_back(layout, watcher, machine):
+    live.register(layout, "inv-a.run-a")
+    first = take(layout, watcher, [path("/p/a")], holder(beat="inv-a.run-a"))
+    assert isinstance(first, Taken)
+    del machine.processes[100]
+    machine.processes[300] = 7
+    blocker = take(layout, watcher, [path("/p/b")], holder(pid=300, run="c", invocation="inv-c"))
+    assert isinstance(blocker, Taken)
+    waiter = holder(pid=200, run="b", invocation="inv-b")
+    outcome = take(layout, watcher, [path("/p/a"), path("/p/b")], waiter)
+    assert isinstance(outcome, Held)
+    (previous,) = outcome.previous
+    assert previous.who.beat == "inv-a.run-a"
+    claims.release(layout, blocker.refs)
+    again = claims.take(layout, watcher, [path("/p/a"), path("/p/b")], waiter, previous=outcome.previous)
+    assert isinstance(again, Taken)
+    assert [p for ref in again.refs for p in ref.previous] == [previous]
+
+
+def test_a_claim_taken_over_from_a_dead_neighbour_still_notes_the_neighbours_heartbeat(layout, watcher, machine):
+    live.register(layout, "inv-a.run-a")
+    take(layout, watcher, [path("/p/out/sub")], holder(beat="inv-a.run-a"))
+    del machine.processes[100]
+    outcome = take(layout, watcher, [path("/p/out")], holder(pid=200, run="b", invocation="inv-b"))
+    assert isinstance(outcome, Taken)
+    assert [p.who.beat for p in outcome.refs[0].previous] == ["inv-a.run-a"]
+
+
+def test_a_failed_release_still_gives_back_the_other_claims(layout, watcher, monkeypatch):
+    taken = take(layout, watcher, [path("/p/a"), path("/p/b")])
+    assert isinstance(taken, Taken)
+    real = claims._unpublish
+    calls = []
+
+    def fails_once(lay, wanted, claim_id):
+        calls.append(wanted)
+        if len(calls) == 1:
+            raise OSError(5, "Input/output error")
+        real(lay, wanted, claim_id)
+
+    monkeypatch.setattr(claims, "_unpublish", fails_once)
+    with pytest.raises(OSError, match="Input/output"):
+        claims.release(layout, taken.refs)
+    assert len(calls) == 2
+
+
+def test_a_claim_that_names_the_invocation_is_released_when_only_unstarted_claims_are_asked_for(layout, watcher):
+    queued = take(layout, watcher, [path("/p/a")], holder(beat="inv-a"))
+    started = take(layout, watcher, [path("/p/b")], holder(run="r2", beat="inv-a.r2"))
+    assert isinstance(queued, Taken) and isinstance(started, Taken)
+    claims.release(layout, (*queued.refs, *started.refs), unstarted_only=True)
+    assert [n for n in listing(layout) if n.startswith("c-")] == [
+        os.path.basename(claims.claim_file(layout, path("/p/b")))
+    ]
+
+
 # asking without taking --------------------------------------------------------------------------------------
 
 
@@ -428,12 +539,20 @@ def adopted(layout, watcher, wanted, on_lost=lambda: None):
     taken = take(layout, watcher, wanted)
     assert isinstance(taken, Taken)
     guard = claims.Guard(layout, taken.refs, "inv-a", "run-a")
-    assert guard.adopt(on_lost)
-    return guard, taken
+    result = guard.adopt(on_lost)
+    assert result is not None
+    return guard, result
+
+
+def wait_until(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
 
 
 def test_adopting_makes_the_claims_name_the_run_and_its_own_heartbeat(layout, watcher, fast_beats):
-    guard, _ = adopted(layout, watcher, [path("/p/out")])
+    _, result = adopted(layout, watcher, [path("/p/out")])
     try:
         other = take(layout, watcher, [path("/p/out")], holder(pid=200, run="b"))
         assert isinstance(other, Held)
@@ -442,31 +561,48 @@ def test_adopting_makes_the_claims_name_the_run_and_its_own_heartbeat(layout, wa
         assert other.holder.started
         assert live.read_beat(layout, "inv-a.run-a") is not None
     finally:
-        guard.release()
+        result.release()
     assert live.read_beat(layout, "inv-a.run-a") is None
 
 
-def test_the_guard_notices_a_claim_that_was_taken_over_and_says_so_once(layout, watcher, machine, fast_beats):
-    import time
-
+def test_the_guard_notices_a_claim_that_was_taken_over_and_says_so_at_every_beat(layout, watcher, fast_beats):
     lost = []
-    guard, _ = adopted(layout, watcher, [path("/p/out")], on_lost=lambda: lost.append(1))
+    guard, result = adopted(layout, watcher, [path("/p/out")], on_lost=lambda: lost.append(1))
     try:
         # another invocation takes the claim over, as it does when this process looks dead to it
-        claim_file = claims._claim_file(layout, path("/p/out"))
-        os.unlink(claim_file)
+        os.unlink(claims.claim_file(layout, path("/p/out")))
         stolen = take(layout, watcher, [path("/p/out")], holder(pid=200, run="b"))
         assert isinstance(stolen, Taken)
         assert guard.check() is False
-        deadline = time.monotonic() + 5
-        while not lost and time.monotonic() < deadline:
-            time.sleep(0.01)
-        time.sleep(0.2)
-        assert lost == [1]
+        assert wait_until(lambda: len(lost) >= 3)  # a process that was told once could be told too early to stop
         assert guard.lost
     finally:
-        guard.release()
+        result.release()
     assert isinstance(take(layout, watcher, [path("/p/out")], holder(pid=200, run="c")), Held)  # b still holds it
+
+
+def test_a_beat_at_which_the_claims_cannot_be_read_is_skipped_and_the_heartbeat_goes_on(
+    layout, watcher, fast_beats, monkeypatch
+):
+    guard, result = adopted(layout, watcher, [path("/p/out")])
+    try:
+        real = claims._read
+        failing = [True]
+
+        def read(file):
+            if failing[0] and os.path.basename(file).startswith("c-"):
+                raise OSError(116, "Stale file handle")
+            return real(file)
+
+        monkeypatch.setattr(claims, "_read", read)
+        before = live.read_beat(layout, "inv-a.run-a")
+        assert wait_until(lambda: live.read_beat(layout, "inv-a.run-a") != before)
+        assert guard.lost is False
+        failing[0] = False
+        again = live.read_beat(layout, "inv-a.run-a")
+        assert wait_until(lambda: live.read_beat(layout, "inv-a.run-a") != again)
+    finally:
+        result.release()
 
 
 def test_a_claim_taken_over_before_the_job_starts_is_noticed_when_it_adopts(layout, watcher, machine):
@@ -475,29 +611,35 @@ def test_a_claim_taken_over_before_the_job_starts_is_noticed_when_it_adopts(layo
     del machine.processes[100]
     assert isinstance(take(layout, watcher, [path("/p/out")], holder(pid=200, run="b")), Taken)
     guard = claims.Guard(layout, taken.refs, "inv-a", "run-a")
-    assert guard.adopt(lambda: None) is False
+    assert guard.adopt(lambda: None) is None
     assert guard.lost
     assert live.read_beat(layout, "inv-a.run-a") is None
 
 
-def test_a_run_that_took_over_discards_its_result_when_the_old_heartbeat_moves(layout, watcher, machine, fast_beats):
+def test_adopting_removes_the_heartbeat_file_when_a_claim_cannot_be_rewritten(layout, watcher, monkeypatch):
+    taken = take(layout, watcher, [path("/p/out")])
+    assert isinstance(taken, Taken)
+    monkeypatch.setattr(claims.atomic, "write_atomic", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
+    guard = claims.Guard(layout, taken.refs, "inv-a", "run-a")
+    assert guard.adopt(lambda: None) is None
+    assert live.read_beat(layout, "inv-a.run-a") is None
+    assert claims._adopted == []
+
+
+def test_the_guard_says_the_old_heartbeat_moved_once_it_changes(layout, watcher, machine):
     old = holder(run="run-old", beat="inv-old.run-old")
     old = old._replace(invocation="inv-old")
     live.register(layout, "inv-old.run-old")
     first = take(layout, watcher, [path("/p/out")], old)
     assert isinstance(first, Taken)
     del machine.processes[100]
-    machine.processes[os.getpid()] = -1
     second = take(layout, watcher, [path("/p/out")], holder(pid=200, run="b", invocation="inv-b"))
     assert isinstance(second, Taken)
     guard = claims.Guard(layout, second.refs, "inv-b", "b")
-    try:
-        assert guard.previous_moved() is False
-        with open(os.path.join(layout.live, "inv-old.run-old"), "wb") as f:
-            f.write(b"counter 99\n")  # the old holder wasn't dead after all
-        assert guard.previous_moved() is True
-    finally:
-        guard.release()
+    assert guard.previous_moved() is False
+    with open(os.path.join(layout.live, "inv-old.run-old"), "wb") as f:
+        f.write(b"counter 99\n")  # the old holder wasn't dead after all
+    assert guard.previous_moved() is True
 
 
 def test_a_removed_old_heartbeat_counts_as_moved(layout, watcher, machine):
@@ -535,8 +677,15 @@ def test_a_run_without_earlier_holders_has_nothing_to_discard(layout, watcher):
 
 
 def test_abandoning_gives_back_what_the_process_holds(layout, watcher, fast_beats):
-    guard, _ = adopted(layout, watcher, [path("/p/out")])
+    _, result = adopted(layout, watcher, [path("/p/out")])
     claims.abandon()
     assert listing(layout) == []
     assert live.read_beat(layout, "inv-a.run-a") is None
-    guard.release()  # a second release does nothing
+    result.release()  # a second release does nothing
+
+
+def test_a_release_that_fails_leaves_the_claim_and_does_not_raise(layout, watcher, fast_beats, monkeypatch):
+    _, result = adopted(layout, watcher, [path("/p/out")])
+    monkeypatch.setattr(claims, "release", lambda *a, **k: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    result.release()
+    assert live.read_beat(layout, "inv-a.run-a") is None

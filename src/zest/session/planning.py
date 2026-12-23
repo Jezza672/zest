@@ -212,7 +212,6 @@ class Planner:
         self._durations: dict[str, float] = {}  # task id -> typical duration, read once for each task
         self._uncached: tuple[int, frozenset[RunId], frozenset[RunId]] = (-1, frozenset(), frozenset())
         self._observer = live.Observer(self.layout)
-        self._claimed: set[RunId] = set()  # runs that hold their claims; a `@modifies` run reads its files only then
 
     # decisions -------------------------------------------------------------------------------------------
 
@@ -260,7 +259,7 @@ class Planner:
         known = self.facts(run_id)
         return cacheable(spec) and not known.flags & ir.Flag.INTERACTIVE and not known.downstream_of_interactive
 
-    def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope]) -> Start | UpToDate | Restore:
+    def plan(self, run_id: RunId, results: Mapping[RunId, ResultEnvelope], holding: bool) -> Start | UpToDate | Restore:
         """Decide a run whose dependencies have finished (wiki Architecture §5).
 
         A run that has no cache key (`cacheable`) or that `--rerun` names has to run, so `plan` answers `Start`
@@ -272,6 +271,7 @@ class Planner:
         Args:
             run_id: The run.
             results: The envelope of each finished run, which holds the results of the run's dependencies.
+            holding: Whether the run holds its claims, which the scheduler knows.
 
         Returns:
             `UpToDate` with the run's envelope when its entry is in place, `Restore` with the job that puts the
@@ -286,7 +286,7 @@ class Planner:
             return Start()
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
-        if spec.outputs.modifies and run_id not in self._claimed:
+        if spec.outputs.modifies and not holding:
             return Start()  # the files' state is read once the claims are held (wiki Architecture §6, *Claims*)
         rerun = rerun_for(self.args, spec)
         prep = self.prepare(run_id, results) if self.has_key(run_id) else None
@@ -580,10 +580,10 @@ class Planner:
         spec = self.zestfiles.specs[run.task]
         base = self.facts(run_id)._replace(rerun=rerun_for(self.args, spec))
         pending = None if spec.kind == ir.Kind.SOURCE else self._pending(run_id, results)
-        if pending is not None:
-            return Forecast(decide.action_for(base._replace(pending=pending)))
         wanted = self.wanted(run_id) if self.workspace.exists else []
         held = self._held_by(wanted)
+        if pending is not None:
+            return Forecast(decide.action_for(base._replace(pending=pending, claim=held)))
         if held is not None:
             return Forecast(decide.action_for(base._replace(claim=held)))
         if not self.has_key(run_id) or base.rerun or not self.workspace.exists:
@@ -755,7 +755,9 @@ class Planner:
         return Forecast(decision)
 
     def wanted(self, run_id: RunId) -> list[claims.Wanted]:
-        """Find what a run writes, which it has to claim: its output directories, `@creates` paths and `@modifies` files.
+        """Find what a run writes, which it has to claim.
+
+        That is its output directories, `@creates` paths and `@modifies` files.
 
         A `@modifies` pattern is claimed as the pattern, because the files it matches aren't listed before the run's
         claims are held. A `@modifies` name without a wildcard is a path.
@@ -813,21 +815,28 @@ class Planner:
             self.items.log_path(run_id),
             values,
             live.identity(self.workspace.id),
+            run.task,
+            self.has_key(run_id) and not rerun_for(self.args, self.zestfiles.specs[run.task]),
         )
 
-        def take() -> claims.Taken | claims.Held:
-            """Take the run's claims, or find who holds one."""
-            outcome = claims.take(self.layout, self._observer, wanted, holder)
-            if isinstance(outcome, claims.Taken):
-                self._claimed.add(run_id)
-            return outcome
+        def take(previous: Sequence[claims.Previous]) -> claims.Taken | claims.Held:
+            """Take the run's claims, or find who holds one.
+
+            Args:
+                previous: The dead holders an earlier attempt took claims over from.
+            """
+            return claims.take(self.layout, self._observer, wanted, holder, previous)
 
         def release(refs: Sequence[claims.ClaimRef]) -> None:
-            """Give the run's claims back."""
+            """Give the run's claims back, and remove the run's heartbeat that its job may have left behind."""
             claims.release(self.layout, refs)
-            self._claimed.discard(run_id)
+            live.unregister(os.path.join(self.layout.live, f"{self.workspace.id}.{run_id}"))
 
-        return Claim(take, release)
+        def release_unstarted(refs: Sequence[claims.ClaimRef]) -> None:
+            """Give back the claims that still name this invocation."""
+            claims.release(self.layout, refs, unstarted_only=True)
+
+        return Claim(take, release, release_unstarted)
 
     def demand(self, run_id: RunId) -> Demand:
         """Find what a run uses.

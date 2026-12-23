@@ -1,5 +1,6 @@
 """The job runtime's side of claims: adopting them, checking them, and giving them back (J31)."""
 
+import json
 import os
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from zest.core import ir
 from zest.exec import procs, protocol
 from zest.exec.runtime import Runtime
 from zest.frontend import importhook
+from zest.platform import adapter
 from zest.state import claims, entries, layout, live
 from zest.state.claims import Kind, Wanted
 
@@ -19,7 +21,7 @@ from zest.state.claims import Kind, Wanted
 def stopped(monkeypatch):
     """What the runtime asked to stop: it must not stop this test process's children."""
     calls = []
-    monkeypatch.setattr(procs, "stop_orphans", lambda *a, **k: calls.append(1))
+    monkeypatch.setattr(procs, "halt", lambda *a, **k: calls.append(1))
     return calls
 
 
@@ -99,7 +101,7 @@ def test_the_job_makes_the_claims_its_own_while_the_task_runs_and_gives_them_bac
         refs,
     )
     assert envelope.status == protocol.Status.OK
-    pid, beat, mine = __import__("json").loads(seen.read_text())
+    pid, beat, mine = json.loads(seen.read_text())
     assert pid == mine
     assert beat == "inv.r1"
     assert claim_files(lay) == []
@@ -109,7 +111,7 @@ def test_the_job_makes_the_claims_its_own_while_the_task_runs_and_gives_them_bac
 def test_a_job_whose_claims_were_taken_over_before_it_starts_runs_nothing(project):
     lay = layout.Layout(str(project))
     refs = hold(lay, str(project / "out"))
-    os.unlink(claims._claim_file(lay, Wanted(Kind.PATH, str(project / "out"))))
+    os.unlink(claims.claim_file(lay, Wanted(Kind.PATH, str(project / "out"))))
     other = claims.Holder("other", "r9", "/log", (), live.identity("other"))
     taken = claims.take(lay, watcher(lay), [Wanted(Kind.PATH, str(project / "out"))], other)
     assert isinstance(taken, claims.Taken)
@@ -118,7 +120,7 @@ def test_a_job_whose_claims_were_taken_over_before_it_starts_runs_nothing(projec
     assert envelope.status == protocol.Status.CANCELLED
     assert envelope.error is not None and envelope.error.type == "ClaimLost"
     assert not ran.exists()
-    assert claim_files(lay) == [os.path.basename(claims._claim_file(lay, Wanted(Kind.PATH, str(project / "out"))))]
+    assert claim_files(lay) == [os.path.basename(claims.claim_file(lay, Wanted(Kind.PATH, str(project / "out"))))]
     assert isinstance(
         claims.take(lay, watcher(lay), [Wanted(Kind.PATH, str(project / "out"))], other._replace(run="r8")),
         claims.Held,
@@ -133,11 +135,12 @@ def test_a_task_that_loses_its_claim_while_it_runs_is_stopped_and_stores_nothing
         import os, time
         from zest.state import claims, live
         lay = {str(lay.zest)!r}
-        os.unlink({claims._claim_file(lay, Wanted(Kind.PATH, out))!r})
+        os.unlink({claims.claim_file(lay, Wanted(Kind.PATH, out))!r})
         who = live.identity("other")
         other = claims.Holder("other", "r9", "/log", (), who)
         from zest.state.layout import Layout
-        claims.take(Layout({str(project)!r}), live.Observer(Layout({str(project)!r})), [claims.Wanted(claims.Kind.PATH, {out!r})], other)
+        mine = Layout({str(project)!r})
+        claims.take(mine, live.Observer(mine), [claims.Wanted(claims.Kind.PATH, {out!r})], other)
         time.sleep(1.5)
     """
     key = "ab" * 32
@@ -187,7 +190,7 @@ def test_abandoning_a_job_gives_its_claims_back(project):
     lay = layout.Layout(str(project))
     refs = hold(lay, str(project / "out"))
     guard = claims.Guard(lay, refs, "inv", "r1")
-    assert guard.adopt(lambda: None)
+    assert guard.adopt(lambda: None) is not None
     claims.abandon()
     assert claim_files(lay) == []
 
@@ -196,3 +199,120 @@ def test_a_job_with_no_claims_makes_no_heartbeat(project):
     envelope, lay = run_item(project, "def t():\n    return 1\n", ())
     assert envelope.status == protocol.Status.OK
     assert not os.path.exists(lay.live) or os.listdir(lay.live) == []
+
+
+def test_a_task_that_loses_its_claim_is_interrupted_within_a_beat_and_a_later_command_is_refused(project, stopped):
+    lay = layout.Layout(str(project))
+    out = str(project / "out")
+    refs = hold(lay, out)
+    counted = project / "counted"
+    envelope, _ = run_item(
+        project,
+        f"""
+        import os, time
+        from zest.state import claims
+
+        def t():
+            os.unlink({claims.claim_file(lay, Wanted(Kind.PATH, out))!r})
+            for i in range(600):
+                time.sleep(0.01)
+                open({str(counted)!r}, "w").write(str(i))
+        """,
+        refs,
+    )
+    assert envelope.status == protocol.Status.CANCELLED
+    assert int(counted.read_text()) < 300  # a beat is 0.05 seconds; the loop would take six
+
+
+def test_the_claims_are_given_back_after_the_entry_is_stored(project, monkeypatch):
+    lay = layout.Layout(str(project))
+    refs = hold(lay, str(project / "out"))
+    order = []
+    store, release = Runtime._store, claims.release
+    monkeypatch.setattr(Runtime, "_store", lambda self, *a, **k: (order.append("store"), store(self, *a, **k))[1])
+    monkeypatch.setattr(claims, "release", lambda *a, **k: (order.append("release"), release(*a, **k))[1])
+    envelope, _ = run_item(project, "def t():\n    return 1\n", refs, cached=True, key="ef" * 32)
+    assert envelope.status == protocol.Status.OK
+    assert order == ["store", "release"]
+
+
+def test_a_job_that_cannot_read_a_claim_before_it_starts_runs_nothing(project, monkeypatch):
+    lay = layout.Layout(str(project))
+    refs = hold(lay, str(project / "out"))
+    real = claims._read
+
+    def unreadable(path):
+        if os.path.basename(path).startswith("c-"):
+            raise OSError(5, "Input/output error")
+        return real(path)
+
+    monkeypatch.setattr(claims, "_read", unreadable)
+    ran = project / "ran"
+    envelope, _ = run_item(project, f"def t():\n    open({str(ran)!r}, 'w').close()\n", refs)
+    assert envelope.status == protocol.Status.CANCELLED
+    assert not ran.exists()
+    assert live.read_beat(lay, "inv.r1") is None
+
+
+def test_a_run_that_took_over_waits_for_the_old_run_to_stop_before_it_reports(project):
+    lay = layout.Layout(str(project))
+    refs = hold(lay, str(project / "out"))
+    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.0)"])
+    try:
+        who = live.identity("old.run")._replace(pid=old.pid, start=adapter.process_start_time(old.pid))
+        live.register(lay, "old.run")
+        previous = claims.Previous(who, b"what it was when the claim was taken over")
+        refs = tuple(r._replace(previous=(previous,)) for r in refs)
+        envelope, _ = run_item(project, "def t():\n    return 1\n", refs)
+        assert envelope.status == protocol.Status.CANCELLED
+        assert old.poll() is not None  # it was waited for, so deciding the run again can't start it beside the old run
+    finally:
+        old.kill()
+        old.wait()
+
+
+def test_the_claims_are_checked_once_more_just_before_the_task_starts(project, monkeypatch):
+    lay = layout.Layout(str(project))
+    out = str(project / "out")
+    refs = hold(lay, out)
+    monkeypatch.setenv(live.TIMEOUT_VARIABLE, "600")  # no beat comes in time to notice
+
+    def take_over_while_the_run_is_prepared(self, item):
+        os.unlink(claims.claim_file(lay, Wanted(Kind.PATH, out)))
+        other = claims.Holder("other", "r9", "/log", (), live.identity("other"))
+        assert isinstance(claims.take(lay, watcher(lay), [Wanted(Kind.PATH, out)], other), claims.Taken)
+        return {}
+
+    monkeypatch.setattr(Runtime, "_scratch", take_over_while_the_run_is_prepared)
+    ran = project / "ran"
+    envelope, _ = run_item(project, f"def t():\n    open({str(ran)!r}, 'w').close()\n", refs)
+    assert envelope.status == protocol.Status.CANCELLED
+    assert not ran.exists()
+
+
+def test_the_claims_are_checked_once_more_when_the_task_has_ended(project, monkeypatch):
+    lay = layout.Layout(str(project))
+    out = str(project / "out")
+    refs = hold(lay, out)
+    monkeypatch.setenv(live.TIMEOUT_VARIABLE, "600")  # no beat comes in time to notice
+    key = "12" * 32
+    envelope, _ = run_item(
+        project,
+        f"""
+        import os
+        from zest.state import claims, live
+        from zest.state.layout import Layout
+
+        def t():
+            lay = Layout({str(project)!r})
+            os.unlink(claims.claim_file(lay, claims.Wanted(claims.Kind.PATH, {out!r})))
+            other = claims.Holder("other", "r9", "/log", (), live.identity("other"))
+            claims.take(lay, live.Observer(lay), [claims.Wanted(claims.Kind.PATH, {out!r})], other)
+            return 1
+        """,
+        refs,
+        cached=True,
+        key=key,
+    )
+    assert envelope.status == protocol.Status.CANCELLED
+    assert entries.read(layout.Layout(str(project)), ir.task_id(f"{project / 'Zestfile.py'}:t"), key) is None

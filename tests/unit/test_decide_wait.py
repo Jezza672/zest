@@ -36,5 +36,5 @@ def test_a_source_is_evaluated_whatever_is_claimed():
     assert decide.action_for(RunFacts(kind=Kind.SOURCE, claim=HOLDER)).action == Action.EVALUATE
 
 
-def test_without_a_claim_the_run_is_decided_as_before():
+def test_without_a_claim_the_run_is_decided_by_its_own_facts():
     assert decide.action_for(RunFacts(flags=Flag.CACHED)).action == Action.RUN
