@@ -24,7 +24,6 @@ if TYPE_CHECKING:
 _LATER = (
     "cache",
     "clear",
-    "completions",
 )
 
 
@@ -101,6 +100,17 @@ def _command(args: Args, console: Console) -> int:
 
     if args.flag("version"):
         console.text(f"zest {__version__}\n")
+        return 0
+    shell = args.value("completions")
+    if shell is not None:
+        # Imported here so that other commands don't load the script text.
+        from zest.surfaces import completion_scripts
+
+        try:
+            text = completion_scripts.script(shell)
+        except ValueError as e:
+            raise UsageError(f"`--completions`: {e}") from e
+        console.text(text)
         return 0
     for key in _LATER:
         if args.flag(key):
