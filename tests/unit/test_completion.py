@@ -1,6 +1,8 @@
 """`zest __complete`, the parameter and choice reports, and the commands that stop after loading."""
 
 import os
+import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -9,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from zest.frontend import importhook
-from zest.surfaces import completion, reports
+from zest.surfaces import cli, completion, completion_scripts, reports
 
 ZESTFILE = textwrap.dedent(
     '''
@@ -247,3 +249,36 @@ def test_parameters_of_dependencies_complete_and_a_choices_function_runs_once_pe
     (project / "calls").unlink(missing_ok=True)
     assert words("task", "top=") == ["top=soc", "top=alu"]
     assert (project / "calls").read_text() == "x\n"  # `top` of `dep`, once
+
+
+# --- `zest --completions SHELL` ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+def test_each_script_registers_completion_through_the_complete_command(shell):
+    text = completion_scripts.script(shell)
+    assert "zest __complete" in text
+    assert re.search(r"complete -F|compdef|complete -c zest", text)
+
+
+def test_an_unknown_shell_is_a_usage_error(capsys):
+    assert cli.main(["--completions", "powershell"]) == 2
+    assert "powershell" in capsys.readouterr().err
+
+
+def test_the_completions_flag_prints_the_script(capsys):
+    assert cli.main(["--completions", "bash"]) == 0
+    assert capsys.readouterr().out == completion_scripts.script("bash")
+
+
+@pytest.mark.parametrize(
+    ("shell", "check"),
+    [("bash", ["bash", "-n"]), ("zsh", ["zsh", "-n"]), ("fish", ["fish", "-n"])],
+)
+def test_each_script_parses_in_its_shell(shell, check, tmp_path):
+    if shutil.which(check[0]) is None:
+        pytest.skip(f"{shell} isn't installed")
+    path = tmp_path / f"script.{shell}"
+    path.write_text(completion_scripts.script(shell))
+    done = subprocess.run([*check, str(path)], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
