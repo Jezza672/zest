@@ -414,7 +414,7 @@ def test_a_task_cannot_swallow_the_stop_with_an_except_exception_handler():
             try:
                 window.interrupt()
                 time.sleep(0.01)
-            except Exception:
-                pass  # a retry loop in a task
+            except Exception:  # noqa: BLE001, S110 - the retry loop of a task
+                pass
             reached.append(1)
     assert len(reached) < 200
