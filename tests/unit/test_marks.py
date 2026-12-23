@@ -1,4 +1,4 @@
-"""`zest.mark`: records marks on tasks without importing pytest (J46)."""
+"""`zest.mark`: records marks on tasks without importing pytest (wiki Architecture justifications, J46)."""
 
 import subprocess
 import sys
@@ -99,7 +99,7 @@ def test_marks_of_keeps_the_arguments_of_a_pytest_mark():
     assert marks_of(task) == (Mark("timeout", (5,), (("method", "signal"),)),)
 
 
-def test_a_mark_is_a_task_for_pytest_to_mark_too():
+def test_a_task_has_the_name_of_its_function_so_that_pytest_can_mark_it():
     task = zest.test(plain)
     assert task.__name__ == "plain"
 
@@ -116,3 +116,14 @@ def test_importing_zest_and_using_mark_doesnt_import_pytest():
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
+
+
+def test_bind_copies_the_pytest_marks_of_the_task_to_the_alias():
+    def check(x: int = 1):
+        pass
+
+    task = pytest.mark.slow(zest.test(check))
+    alias = task.bind(x=2)
+    assert [m.name for m in marks_of(alias)] == ["slow"]
+    getattr(alias, "pytestmark").append(pytest.mark.skip.mark)  # noqa: B009
+    assert [m.name for m in marks_of(task)] == ["slow"]

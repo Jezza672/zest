@@ -9,7 +9,11 @@ one Zest session for each project root. Each Zest item is reported to pytest whe
 already known. See wiki Architecture §8, *pytest plugin*, and the guide's "Running tests with pytest".
 """
 
-from collections.abc import Iterator
+import os
+import platform
+import sys
+import warnings
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -27,7 +31,7 @@ SESSIONS = pytest.StashKey[dict[str, "PytestSession"]]()
 
 
 LINE_ENDED = pytest.StashKey[bool]()
-"""Whether the plugin has ended the last verbose line, so that the next item's line needs no newline before it."""
+"""Whether the plugin ended the last verbose line it wrote. Then the next item's line can start without a newline."""
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -45,19 +49,28 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> ZestfileCollector | None:
-    """Collect a `Zestfile.py`.
+@pytest.hookimpl(wrapper=True)
+def pytest_collect_file(
+    file_path: Path, parent: pytest.Collector
+) -> Generator[None, list[pytest.Collector], list[pytest.Collector]]:
+    """Collect a `Zestfile.py` as Zest tests only.
+
+    pytest also collects a file called `Zestfile.py` as a Python module when `python_files` matches it or the
+    command line names it. That would run its `test_*` functions as ordinary tests, so only the Zest collector is
+    kept.
 
     Args:
         file_path: A file pytest found.
         parent: The directory or package that holds it.
 
     Returns:
-        A collector for the file when it is called `Zestfile.py`; None for any other file.
+        A collector for the file when it is called `Zestfile.py`; what pytest's other plugins collected for any other
+        file.
     """
+    collected = yield
     if file_path.name == locate.ZESTFILE:
-        return ZestfileCollector.from_parent(parent, path=file_path)
-    return None
+        return [ZestfileCollector.from_parent(parent, path=file_path)]
+    return collected
 
 
 def _session_for(config: pytest.Config, root: str) -> PytestSession:
@@ -75,8 +88,41 @@ def _session_for(config: pytest.Config, root: str) -> PytestSession:
 
     sessions = config.stash.setdefault(SESSIONS, {})
     if root not in sessions:
-        sessions[root] = PytestSession(root, str(config.invocation_params.dir), config.getoption("zest_rerun"))
+        sessions[root] = PytestSession(
+            root, str(config.invocation_params.dir), config.getoption("zest_rerun"), _warner(config)
+        )
     return sessions[root]
+
+
+def _warner(config: pytest.Config) -> Callable[[str], None]:
+    """Make the function that records Zest's warnings with pytest.
+
+    The warnings then show in pytest's warnings summary and follow its warning filters. A filter that turns
+    warnings into errors can't raise in the middle of a Zest session, so the warning is recorded instead.
+
+    Args:
+        config: The pytest config.
+
+    Returns:
+        A function that takes the text of a warning.
+    """
+
+    def warn(text: str) -> None:
+        """Record one warning with pytest.
+
+        Args:
+            text: The warning.
+        """
+        warning = pytest.PytestWarning(text)
+        try:
+            config.issue_config_time_warning(warning, stacklevel=2)
+        except pytest.PytestWarning:
+            message = warnings.WarningMessage(warning, pytest.PytestWarning, "Zestfile.py", 1)
+            config.hook.pytest_warning_recorded.call_historic(
+                kwargs={"warning_message": message, "when": "config", "nodeid": "", "location": None}
+            )
+
+    return warn
 
 
 class ZestfileCollector(pytest.File):
@@ -91,7 +137,8 @@ class ZestfileCollector(pytest.File):
             The items, in the order the Zestfile defines the tests.
 
         Raises:
-            pytest.Collector.CollectError: The Zestfile or one of the sources can't be loaded.
+            pytest.Collector.CollectError: The Zestfile or one of the sources can't be loaded, or a test is marked
+                xfail.
         """
         # Imported here because these modules load the executor and the state layer.
         from zest.core.errors import ZestError
@@ -104,6 +151,11 @@ class ZestfileCollector(pytest.File):
         except (ZestError, StateError) as e:
             raise self.CollectError(str(e)) from e
         for point in points:
+            if any(mark.name == "xfail" for mark in point.marks):
+                raise self.CollectError(
+                    f"`{point.task}` is marked xfail, which Zest tests don't support: remove the mark, "
+                    "or mark the test skip to leave it out"
+                )
             name = f"{point.task}[{point.label}]" if point.label else point.task
             yield ZestItem.from_parent(self, name=name, point=point)
 
@@ -169,7 +221,7 @@ def _reports(item: ZestItem, result: ItemResult) -> list[pytest.TestReport]:
     """Make the reports of pytest's setup, call and teardown phases for a Zest item.
 
     A failed test fails in its call phase. A test that didn't run because of an error fails in its setup phase,
-    which pytest shows as an error.
+    which pytest shows as an error. A skipped test is skipped in its setup phase.
 
     Args:
         item: The item.
@@ -185,16 +237,16 @@ def _reports(item: ZestItem, result: ItemResult) -> list[pytest.TestReport]:
 
     def report(
         when: Literal["setup", "call", "teardown"],
-        outcome: Literal["passed", "failed"],
-        text: str = "",
+        outcome: Literal["passed", "failed", "skipped"],
+        longrepr: str | tuple[str, int, str] | None = None,
         cls: type[pytest.TestReport] = pytest.TestReport,
     ) -> pytest.TestReport:
         """Make one phase's report.
 
         Args:
             when: The phase: setup, call or teardown.
-            outcome: passed or failed.
-            text: What to show for a failed phase.
+            outcome: passed, failed or skipped.
+            longrepr: What to show for a phase that didn't pass.
             cls: The report class.
 
         Returns:
@@ -205,12 +257,15 @@ def _reports(item: ZestItem, result: ItemResult) -> list[pytest.TestReport]:
             location=item.location,
             keywords=keywords,
             outcome=outcome,
-            longrepr=text or None,
+            longrepr=longrepr or None,
             when=when,
             duration=result.duration if when == "call" else 0.0,
         )
 
-    text = reports.failed_test_report(result.failed, result.chain, result.repeated, result.log, result.message)
+    if result.verdict == Verdict.SKIPPED:
+        skipped = (str(item.path), 1, f"Skipped: {result.message}")
+        return [report("setup", "skipped", skipped), report("teardown", "passed")]
+    text = reports.failed_test_report(result.failures, result.message)
     if result.verdict == Verdict.ERROR:
         return [report("setup", "failed", text), report("teardown", "passed")]
     if result.verdict == Verdict.FAILED:
@@ -233,8 +288,11 @@ def _run_protocol(item: ZestItem, result: ItemResult) -> None:
     reporter = item.config.pluginmanager.get_plugin("terminalreporter")
     own_line = reporter is not None and reporter.showlongtestinfo
     if own_line:
-        # pytest 9.2 types the argument as its `NodeId`, which it accepts as a plain string too.
-        prefix = f"{item.config.cwd_relative_nodeid(item.nodeid)} "  # ty: ignore[invalid-argument-type]
+        # This relies on the terminal reporter's `currentfspath`, `write_ensure_prefix` and `ensure_newline`, which
+        # aren't documented. pytest 9 passes its structured node ID to `cwd_relative_nodeid` and earlier versions a
+        # string, which `item.id` and `item.nodeid` give.
+        node_id = getattr(item, "id", item.nodeid)
+        prefix = f"{item.config.cwd_relative_nodeid(node_id)} "  # ty: ignore[invalid-argument-type]
         if item.config.stash.get(LINE_ENDED, False) and reporter.currentfspath is None:
             reporter.write(prefix)
             reporter.currentfspath = prefix  # tells the reporter that the line is started, so it doesn't start another
@@ -250,6 +308,42 @@ def _run_protocol(item: ZestItem, result: ItemResult) -> None:
         item.config.stash[LINE_ENDED] = True
 
 
+def _skip_reason(item: ZestItem) -> str | None:
+    """Find out whether a skip or skipif mark leaves a test out.
+
+    A `skipif` condition is a bool or a string. A string is evaluated with `os`, `sys`, `platform` and `config`
+    in scope, as pytest does.
+
+    Args:
+        item: The item.
+
+    Returns:
+        Why the test is skipped; None when no mark applies.
+
+    Raises:
+        pytest.UsageError: A string condition can't be evaluated.
+    """
+    for mark in item.iter_markers("skip"):
+        return str(mark.kwargs.get("reason") or (mark.args[0] if mark.args else "unconditional skip"))
+    for mark in item.iter_markers("skipif"):
+        conditions = mark.args or ((mark.kwargs["condition"],) if "condition" in mark.kwargs else ())
+        for condition in conditions:
+            if isinstance(condition, str):
+                scope = {"os": os, "sys": sys, "platform": platform, "config": item.config}
+                try:
+                    applies = bool(eval(compile(condition, "<skipif condition>", "eval"), scope))
+                except Exception as e:
+                    raise pytest.UsageError(
+                        f"can't evaluate the skipif condition {condition!r} of `{item.name}`: {e}"
+                    ) from e
+            else:
+                applies = bool(condition)
+            if applies:
+                default = f"condition: {condition}" if isinstance(condition, str) else "condition is true"
+                return str(mark.kwargs.get("reason") or default)
+    return None
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtestloop(session: pytest.Session) -> bool | None:
     """Run the selected items: ordinary ones through pytest's protocol, then the Zest ones through Zest.
@@ -262,14 +356,15 @@ def pytest_runtestloop(session: pytest.Session) -> bool | None:
         session: The pytest session.
 
     Returns:
-        True when the plugin ran the items. None when there are no Zest items, so that pytest's own loop runs.
+        True when the plugin ran the items. None when there are no Zest items, or when this is a pytest-xdist
+        worker, so that pytest's own loop runs. The Zest items then fail, since only this loop can run them.
 
     Raises:
         pytest.Session.Interrupted: Collection had errors, or the run was stopped.
         pytest.Session.Failed: `--maxfail` failures happened.
     """
     zest_items = [item for item in session.items if isinstance(item, ZestItem)]
-    if not zest_items:
+    if not zest_items or hasattr(session.config, "workerinput"):
         return None
     if session.testsfailed and not session.config.option.continue_on_collection_errors:
         raise session.Interrupted(
@@ -282,9 +377,17 @@ def pytest_runtestloop(session: pytest.Session) -> bool | None:
         next_item = ordinary[index + 1] if index + 1 < len(ordinary) else None
         item.config.hook.pytest_runtest_protocol(item=item, nextitem=next_item)
         _stop_if_asked(session)
+    # Imported here because it loads the executor and the state layer; a Zest item exists only after it has been loaded.
+    from zest.session.pytest_session import ItemResult, Verdict
+
     by_root: dict[str, dict[tuple[str, str, str], ZestItem]] = {}
     for item in zest_items:
-        by_root.setdefault(item.point.root, {})[item.point.key] = item
+        reason = _skip_reason(item)
+        if reason is None:
+            by_root.setdefault(item.point.root, {})[item.point.key] = item
+        else:
+            _run_protocol(item, ItemResult(Verdict.SKIPPED, message=reason))
+            _stop_if_asked(session)
     for root, items in by_root.items():
         _run_root(session, root, items)
     return True

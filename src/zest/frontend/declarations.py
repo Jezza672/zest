@@ -175,6 +175,8 @@ class TaskDecl:
         alias.runs_on = self.runs_on
         alias.links = list(self.links)
         alias.marks = list(self.marks)
+        if hasattr(self, "pytestmark"):  # set on a task by `@pytest.mark`
+            setattr(alias, "pytestmark", list(getattr(self, "pytestmark")))  # noqa: B009, B010
         alias.static = self.static
         return alias
 

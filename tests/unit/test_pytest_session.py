@@ -274,10 +274,11 @@ def test_a_test_that_raises_failed_with_the_end_of_its_log(project):
     [point] = session.collect(path)
     result = run(session, [point])["broken"]
     assert result.verdict == Verdict.FAILED
-    assert result.chain == () and not result.repeated
-    assert result.failed is not None and result.failed.error.message == "nope"
-    assert result.failed.rerun.task == "broken"
-    assert "before the end" in result.log
+    [failure] = result.failures
+    assert failure.chain == () and not failure.repeated
+    assert failure.failed.error.message == "nope"
+    assert failure.failed.rerun.task == "broken"
+    assert "before the end" in failure.log
 
 
 def test_a_test_whose_dependency_failed_is_an_error_naming_it_and_only_the_first_has_the_report(project):
@@ -309,10 +310,12 @@ def test_a_test_whose_dependency_failed_is_an_error_naming_it_and_only_the_first
     assert found["unrelated"].verdict == Verdict.PASSED
     first, second = found["first"], found["second"]
     assert first.verdict == second.verdict == Verdict.ERROR
-    assert first.failed is not None and first.failed.task == "base_setup"
-    assert first.chain == ("first",) and second.chain == ("second",)
-    assert not first.repeated and second.repeated
-    assert "base log" in first.log and second.log == ""
+    [first_failure] = first.failures
+    [second_failure] = second.failures
+    assert first_failure.failed.task == "base_setup"
+    assert first_failure.chain == ("first",) and second_failure.chain == ("second",)
+    assert not first_failure.repeated and second_failure.repeated
+    assert "base log" in first_failure.log and second_failure.log == ""
 
 
 def test_the_test_that_failed_has_the_report_and_a_test_that_needs_it_refers_to_it(project):
@@ -332,9 +335,11 @@ def test_the_test_that_failed_has_the_report_and_a_test_that_needs_it_refers_to_
     )
     session = session_for(project)
     found = run(session, list(reversed(session.collect(path))))
-    assert found["base_test"].verdict == Verdict.FAILED and not found["base_test"].repeated
-    assert found["uses_test"].verdict == Verdict.ERROR and found["uses_test"].repeated
-    assert found["uses_test"].chain == ("uses_test",)
+    [own] = found["base_test"].failures
+    [other] = found["uses_test"].failures
+    assert found["base_test"].verdict == Verdict.FAILED and not own.repeated
+    assert found["uses_test"].verdict == Verdict.ERROR and other.repeated
+    assert other.chain == ("uses_test",)
 
 
 def test_only_the_selected_points_run_and_what_they_need(project):
@@ -363,6 +368,7 @@ def test_only_the_selected_points_run_and_what_they_need(project):
 
 
 def test_a_failing_test_doesnt_stop_the_others(project):
+    (project / "pyproject.toml").write_text("[tool.zest]\ncpus = 1\n")  # one test at a time, the failing one first
     path = write(
         project,
         """
@@ -375,11 +381,16 @@ def test_a_failing_test_doesnt_stop_the_others(project):
         @test
         def b_good():
             pass
+
+        @test
+        def c_good():
+            pass
         """,
     )
     session = session_for(project)
     found = run(session, session.collect(path))
-    assert found["a_bad"].verdict == Verdict.FAILED and found["b_good"].verdict == Verdict.PASSED
+    assert found["a_bad"].verdict == Verdict.FAILED
+    assert found["b_good"].verdict == found["c_good"].verdict == Verdict.PASSED
 
 
 def test_an_exception_from_the_report_stops_the_run_and_passes_through(project):
@@ -434,3 +445,273 @@ def test_a_check_error_is_reported_as_an_error_of_every_selected_point(project):
     found = run(session, session.collect(path))
     assert set(found) == {"first", "second"}
     assert all(r.verdict == Verdict.ERROR and "shared.txt" in r.message for r in found.values())
+
+
+def test_runs_whose_values_read_the_same_are_told_apart_and_each_runs(project):
+    marker = project / "ran.txt"
+    path = write(
+        project,
+        f"""
+        from zest import test, each
+
+        @test
+        def t(n=each([1, "1"])):
+            with open({str(marker)!r}, "a") as f:
+                f.write(repr(n) + " ")
+        """,
+    )
+    session = session_for(project)
+    points = session.collect(path)
+    labels = [p.label for p in points]
+    assert len(set(labels)) == 2 and all(label.startswith("n=1_") for label in labels)
+    found = run(session, points)
+    assert [r.verdict for r in found.values()] == [Verdict.PASSED, Verdict.PASSED]
+    assert sorted(marker.read_text().split()) == ["'1'", "1"]
+
+
+def test_a_line_break_in_a_swept_value_isnt_in_the_label(project):
+    path = write(
+        project,
+        """
+        from zest import test, each
+
+        @test
+        def t(text=each(["a\\nb"])):
+            pass
+        """,
+    )
+    [point] = session_for(project).collect(path)
+    assert "\n" not in point.label and point.label.startswith("text=")
+
+
+def test_a_test_that_needs_two_failing_dependencies_reports_both(project):
+    path = write(
+        project,
+        """
+        from zest import test, needs, TaskFailed
+
+        def d1():
+            raise TaskFailed("d1 exploded")
+
+        def d2():
+            raise TaskFailed("d2 exploded")
+
+        @test
+        def t(a=needs(d1), b=needs(d2)):
+            pass
+        """,
+    )
+    session = session_for(project)
+    reported = []
+    session.run(session.collect(path), lambda point, result: reported.append(result))
+    [result] = reported
+    assert result.verdict == Verdict.ERROR
+    assert sorted(f.failed.task for f in result.failures) == ["d1", "d2"]
+    assert all(f.chain == ("t",) and not f.repeated for f in result.failures)
+
+
+def test_a_test_that_needs_a_fan_out_with_several_failing_points_reports_every_failure(project):
+    path = write(
+        project,
+        """
+        from zest import test, needs, each, TaskFailed
+
+        def sim(seed: int = 1):
+            if seed != 1:
+                raise TaskFailed(f"seed {seed} broke")
+            return seed
+
+        @test
+        def regression(runs=needs(sim, seed=each(range(4)))):
+            pass
+        """,
+    )
+    session = session_for(project)
+    found = run(session, session.collect(path))
+    failures = found["regression"].failures
+    assert sorted(f.failed.error.message for f in failures) == ["seed 0 broke", "seed 2 broke", "seed 3 broke"]
+
+
+def test_a_source_that_passes_at_collection_and_fails_at_the_run_is_shown_in_full_once(project):
+    switch = project / "broken"
+    path = write(
+        project,
+        f"""
+        import os
+        from zest import test, each, source, TaskFailed
+
+        @source
+        def seeds():
+            if os.path.exists({str(switch)!r}):
+                raise TaskFailed("source boom")
+            return [1, 2]
+
+        @test
+        def one(seed: int = each(seeds)):
+            pass
+
+        @test
+        def two(seed: int = each(seeds)):
+            pass
+        """,
+    )
+    session = session_for(project)
+    points = session.collect(path)
+    assert len(points) == 4
+    switch.write_text("")
+    found = run(session, points)
+    assert all(r.verdict == Verdict.ERROR for r in found.values())
+    failures = [f for r in found.values() for f in r.failures]
+    assert {f.failed.task for f in failures} == {"seeds"}
+    assert [f.repeated for f in failures].count(False) == 1
+    assert next(iter(found.values())).failures[0].repeated is False
+
+
+def test_a_point_the_source_no_longer_gives_is_an_error_that_says_so(project):
+    values = project / "values.txt"
+    values.write_text("1 2")
+    path = write(
+        project,
+        f"""
+        from zest import test, each, source
+
+        @source
+        def seeds():
+            return [int(v) for v in open({str(values)!r}).read().split()]
+
+        @test
+        def t(seed: int = each(seeds)):
+            pass
+        """,
+    )
+    session = session_for(project)
+    points = session.collect(path)
+    values.write_text("1 3")
+    found = run(session, points)
+    assert found["t[seed=1]"].verdict == Verdict.PASSED
+    assert found["t[seed=2]"].verdict == Verdict.ERROR
+    assert "isn't one of the test's points any more" in found["t[seed=2]"].message
+    assert "didn't run because a run before it failed" not in found["t[seed=2]"].message
+
+
+def test_a_failing_source_that_two_tests_sweep_is_evaluated_once_and_shown_in_full_once(project):
+    counter = project / "evaluations.txt"
+    path = write(
+        project,
+        f"""
+        from zest import test, each, source, TaskFailed
+
+        @source
+        def seeds():
+            with open({str(counter)!r}, "a") as f:
+                f.write("x")
+            raise TaskFailed("source boom")
+
+        @test
+        def one(seed: int = each(seeds)):
+            pass
+
+        @test
+        def two(seed: int = each(seeds)):
+            pass
+        """,
+    )
+    session = session_for(project)
+    points = session.collect(path)
+    assert counter.read_text() == "x"
+    found = run(session, points)
+    failures = [f for r in found.values() for f in r.failures]
+    assert [f.repeated for f in failures] == [False, True]
+    assert [f.chain for f in failures] == [("one",), ("two",)]
+
+
+def test_a_source_two_tests_sweep_is_evaluated_once_while_collecting(project):
+    counter = project / "evaluations.txt"
+    path = write(
+        project,
+        f"""
+        from zest import test, each, source
+
+        @source
+        def seeds():
+            with open({str(counter)!r}, "a") as f:
+                f.write("x")
+            return [1, 2]
+
+        @test
+        def one(seed: int = each(seeds)):
+            pass
+
+        @test
+        def two(seed: int = each(seeds)):
+            pass
+        """,
+    )
+    assert len(session_for(project).collect(path)) == 4
+    assert counter.read_text() == "x"
+
+
+def test_the_rerun_command_of_a_failing_source_in_a_subdirectory_names_the_directory(project):
+    path = write(
+        project,
+        """
+        from zest import test, each, source, TaskFailed
+
+        @source
+        def seeds():
+            raise TaskFailed("source boom")
+
+        @test
+        def t(seed: int = each(seeds)):
+            pass
+        """,
+        "sub",
+    )
+    session = session_for(project)
+    found = run(session, session.collect(path))
+    [failure] = found["t"].failures
+    assert failure.failed.rerun.task == "sub:seeds"
+
+
+def test_a_warning_that_collecting_or_running_gives_goes_to_the_function_the_session_was_given(project):
+    path = write(
+        project,
+        """
+        from zest import test
+        from zest.exec import capture
+
+        @test
+        def t():
+            capture.warn("a task warning")
+        """,
+    )
+    warned = []
+    session = PytestSession(str(project), str(project), False, warned.append)
+    run(session, session.collect(path))
+    assert warned == ["a task warning"]
+
+
+def test_the_helper_modules_of_one_project_root_dont_reach_another(project, tmp_path):
+    import sys
+
+    paths = list(sys.path)
+    points = {}
+    for name, value in (("a", 1), ("b", 2)):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "pyproject.toml").write_text("")
+        (root / "helpers.py").write_text(f"VALUES = [{value}]\n")
+        zestfile = write(
+            root,
+            """
+            import helpers
+            from zest import test, each
+
+            @test
+            def t(n: int = each(helpers.VALUES)):
+                pass
+            """,
+        )
+        points[name] = [p.label for p in PytestSession(str(root), str(root), False).collect(zestfile)]
+    assert points == {"a": ["n=1"], "b": ["n=2"]}
+    assert sys.path == paths and "helpers" not in sys.modules
