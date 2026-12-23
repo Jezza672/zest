@@ -1,0 +1,358 @@
+"""The tidy-up: when it is due, how it starts, what it folds and removes, and what it leaves for live processes."""
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+from liveness_fakes import FakeMachine
+
+from zest._tidy import main
+from zest.state import claims, entries, history, layout, live, manifests, tidy, usage
+from zest.state.claims import Kind, Wanted
+
+DAY = tidy.DAY
+NOW = 1_800_000_000.0
+
+
+@pytest.fixture
+def lay(tmp_path):
+    return layout.ensure(str(tmp_path / "project"))
+
+
+@pytest.fixture
+def machine():
+    found = FakeMachine("boot", "ns")
+    found.processes[100] = 1
+    return found
+
+
+@pytest.fixture
+def watcher(lay, machine):
+    return live.Observer(lay, machine=machine)
+
+
+def beat(lay, name, pid, boot="boot", namespace="ns"):
+    """Write a heartbeat file by hand, so a test chooses which process it belongs to."""
+    os.makedirs(lay.live, exist_ok=True)
+    with open(os.path.join(lay.live, name), "w") as f:
+        f.write(f"pid {pid}\nhost h\nboot {boot}\nnamespace {namespace}\ncounter 0\n")
+
+
+def invocation_name(start, pid=100):
+    return f"{int(start * 1e9):x}-{pid:x}"
+
+
+def age(path, written):
+    os.utime(path, (written, written))
+
+
+def write(path, text="x"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
+# when a tidy-up is due -------------------------------------------------------------------------------------------
+
+
+def test_the_first_tidy_up_is_due_a_day_after_dot_zest_was_created(lay):
+    created = layout.created_at(lay)
+    assert created > 0
+    assert not tidy.due(lay, created + DAY - 1)
+    assert tidy.due(lay, created + DAY)
+
+
+def test_the_next_is_due_a_day_after_the_last_complete_one(lay):
+    created = layout.created_at(lay)
+    write(tidy.tidied_path(lay), f"{created + 5 * DAY}\n")
+    assert tidy.last_tidied(lay) == created + 5 * DAY
+    assert not tidy.due(lay, created + 6 * DAY - 1)
+    assert tidy.due(lay, created + 6 * DAY)
+
+
+def test_more_than_a_thousand_unfolded_usage_records_make_one_due(lay):
+    created = layout.created_at(lay)
+    os.makedirs(lay.sub("usage"))
+    for i in range(tidy.USAGE_RECORDS):
+        write(lay.sub("usage", f"r{i}"))
+    assert not tidy.due(lay, created)
+    write(lay.sub("usage", "one-more"))
+    assert tidy.due(lay, created)
+
+
+def test_a_dot_zest_whose_creation_record_has_no_time_uses_the_records_modification_time(lay):
+    write(lay.sub("state", "probed"), "1\n")
+    age(lay.sub("state", "probed"), 5000.0)
+    assert layout.created_at(lay) == 5000.0
+
+
+# starting it ----------------------------------------------------------------------------------------------------
+
+
+def test_the_tidy_up_starts_as_a_detached_process_with_no_pipes(lay, monkeypatch):
+    started = {}
+
+    class Fake:
+        def __init__(self, argv, **kwargs):
+            started["argv"] = argv
+            started.update(kwargs)
+
+        def wait(self):
+            started["waited"] = True
+
+    monkeypatch.setattr(subprocess, "Popen", Fake)
+    monkeypatch.delenv(tidy.TEST_VARIABLE, raising=False)
+    tidy.spawn(lay.root)
+    assert started["argv"] == [sys.executable, "-m", "zest._tidy", lay.root]
+    assert started["stdin"] == started["stdout"] == started["stderr"] == subprocess.DEVNULL
+    assert started["close_fds"] is True
+    assert started["start_new_session"] is True
+    assert "waited" not in started
+
+
+def test_the_test_hook_makes_the_start_wait_for_the_process(lay, monkeypatch):
+    write(lay.sub("usage", "gone"), "{}")
+    monkeypatch.setenv(tidy.TEST_VARIABLE, "1")
+    tidy.spawn(lay.root)
+    assert usage.unfolded(lay) == []
+
+
+def test_the_process_takes_the_project_root_and_nothing_else(capsys):
+    assert main([]) == 2
+    assert main(["a", "b"]) == 2
+    assert "started by zest" in capsys.readouterr().err
+
+
+# one at a time ---------------------------------------------------------------------------------------------------
+
+
+def test_a_second_tidy_up_does_nothing_while_one_holds_the_claim(lay, watcher):
+    own = live.register(lay, "tidy-other")
+    holder = claims.Holder("tidy-other", "", "", (), live.Identity("boot", "ns", 100, 1, "tidy-other"))
+    taken = claims.take(lay, watcher, [Wanted(Kind.KEY, tidy.NAME)], holder)
+    assert isinstance(taken, claims.Taken)
+    assert tidy.run_exclusive(lay.root, NOW) is None
+    claims.release(lay, taken.refs)
+    live.unregister(own)
+    assert tidy.run_exclusive(lay.root, NOW) is not None
+
+
+def test_a_complete_tidy_up_records_when_it_finished_and_gives_back_its_claim(lay):
+    done = tidy.run_exclusive(lay.root, NOW)
+    assert done is not None and done.complete
+    assert tidy.last_tidied(lay) == NOW
+    assert not [n for n in os.listdir(lay.claims) if n.startswith("c-")]
+    assert not [n for n in os.listdir(lay.live) if n.startswith("tidy-")]
+
+
+def test_a_tidy_up_that_stopped_at_its_limit_leaves_the_next_one_due(lay):
+    for i in range(3):
+        write(os.path.join(lay.trash, f"t{i}"))
+    done = tidy.run_exclusive(lay.root, NOW, tidy.Ages(slice=2))
+    assert done is not None and not done.complete and done.removed == 2
+    assert tidy.last_tidied(lay) == layout.created_at(lay)
+
+
+# what it folds and removes -----------------------------------------------------------------------------------------
+
+
+def test_it_folds_the_usage_records_and_empties_trash(lay, watcher):
+    usage.write(lay, usage.UsageRecord("inv-1", added=(usage.Added("t/aa", 4096, 2.0),)))
+    write(os.path.join(lay.trash, "entry-1"))
+    os.makedirs(os.path.join(lay.trash, "entry-2", "large"))
+    done = tidy.tidy(lay, watcher, NOW)
+    assert done.folded == 1
+    assert os.listdir(lay.trash) == []
+    assert usage.read_totals(lay)["t"].size == 4096
+
+
+def test_it_removes_the_manifests_of_locations_that_no_longer_exist(lay, watcher, tmp_path):
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    for location in (kept, tmp_path / "gone"):
+        manifests.begin(lay, str(location), "run", "/p/Zestfile.py:t")
+    age(manifests.path_of(lay, str(kept)), NOW - 100)
+    age(manifests.path_of(lay, str(tmp_path / "gone")), NOW - 100)
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(manifests.path_of(lay, str(kept)))
+    assert not os.path.exists(manifests.path_of(lay, str(tmp_path / "gone")))
+
+
+def test_it_removes_history_unused_for_several_weeks_and_keeps_newer(lay, watcher):
+    for name, written in (("old", NOW - 29 * DAY), ("recent", NOW - 27 * DAY)):
+        history.write(
+            lay, history.RunRecord("/p:t", "t", name, (), history.Outcome.OK, 1.0, 1.0, None, None, None, None, (), ())
+        )
+        age(history.record_path(lay, "t", name), written)
+    tidy.tidy(lay, watcher, NOW)
+    assert history.read(lay, "t", "old") is None
+    assert history.read(lay, "t", "recent") is not None
+
+
+def test_it_removes_rescued_files_older_than_a_week(lay, watcher):
+    old = write(lay.sub("rescued", "old", "f"))
+    new = write(lay.sub("rescued", "new", "f"))
+    age(lay.sub("rescued", "old"), NOW - 8 * DAY)
+    age(lay.sub("rescued", "new"), NOW - 6 * DAY)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(old) and os.path.exists(new)
+
+
+def stamped(lay, kind, name, written):
+    path = write(lay.sub(*kind, name))
+    age(path, written)
+    return path
+
+
+def test_it_removes_listings_logs_and_snapshots_nothing_refers_to(lay, watcher):
+    listing = stamped(lay, ("state", "listings"), "dead", NOW - 100)
+    log = stamped(lay, ("logs",), "dead-log", NOW - 100)
+    snapshot = stamped(lay, ("code", "src"), "abc.py", NOW - 100)
+    assert tidy.tidy(lay, watcher, NOW).complete
+    assert not os.path.exists(listing) and not os.path.exists(log) and not os.path.exists(snapshot)
+
+
+def test_it_keeps_what_an_entry_or_a_history_record_refers_to(lay, watcher, tmp_path):
+    held_listing = stamped(lay, ("state", "listings"), "l-hist", NOW - 100)
+    entry_listing = stamped(lay, ("state", "listings"), "l-entry", NOW - 100)
+    entry_log = stamped(lay, ("logs",), "log-entry", NOW - 100)
+    history_log = stamped(lay, ("logs",), "log-hist", NOW - 100)
+    snapshot = stamped(lay, ("code", "src"), "abc.py", NOW - 100)
+    history.write(
+        lay,
+        history.RunRecord(
+            "/p:t", "t", "asg", (), history.Outcome.OK, 1.0, 1.0, None, None, "log-hist", None, ("l-hist",), ("abc",)
+        ),
+    )
+    source = tmp_path / "src"
+    source.write_bytes(b"x")
+    out = entries.OutFile("f", entries.FileKind.FILE, 0o644, 1, b"d" * 32, None, str(source))
+    new = entries.NewEntry(
+        "/p:t", "t", "aa", (), b"r" * 32, 1.0, 1.0, "log-entry", ("l-entry",), b"v", (), {},
+        [entries.OutLocation(str(tmp_path / "out"), (out,))],
+    )  # fmt: skip
+    entries.store(lay, new)
+    tidy.tidy(lay, watcher, NOW)
+    for kept in (held_listing, entry_listing, entry_log, history_log, snapshot):
+        assert os.path.exists(kept), kept
+
+
+def test_a_listing_newer_than_the_oldest_live_invocation_stays(lay, watcher):
+    beat(lay, invocation_name(NOW - 50), 100)
+    before = stamped(lay, ("state", "listings"), "before", NOW - 80)
+    after = stamped(lay, ("state", "listings"), "after", NOW - 20)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(before), "older than every live invocation"
+    assert os.path.exists(after), "a live invocation may be about to refer to it"
+
+
+def test_once_that_invocation_has_stopped_the_listing_goes(lay, watcher, machine):
+    beat(lay, invocation_name(NOW - 50), 100)
+    after = stamped(lay, ("state", "listings"), "after", NOW - 20)
+    del machine.processes[100]
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(after)
+
+
+def test_it_removes_the_heartbeats_of_stopped_processes_and_keeps_live_ones(lay, watcher, machine):
+    machine.processes[200] = 1
+    alive = invocation_name(NOW - 50, 100)
+    dead = invocation_name(NOW - 60, 300)
+    beat(lay, alive, 100)
+    beat(lay, dead, 300)
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(os.path.join(lay.live, alive))
+    assert not os.path.exists(os.path.join(lay.live, dead))
+
+
+def test_it_keeps_the_heartbeat_of_a_process_on_another_machine(lay, watcher):
+    elsewhere = invocation_name(NOW - 50, 100)
+    beat(lay, elsewhere, 999, boot="other-boot")
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(os.path.join(lay.live, elsewhere))
+
+
+def test_the_run_directory_of_a_stopped_invocation_goes_unless_a_job_of_it_is_alive(lay, watcher, machine):
+    machine.processes[200] = 1
+    crashed = invocation_name(NOW - 50, 300)
+    with_job = invocation_name(NOW - 60, 301)
+    beat(lay, crashed, 300)
+    beat(lay, with_job, 301)
+    beat(lay, f"{with_job}.run-1", 200)
+    for name in (crashed, with_job):
+        write(os.path.join(lay.runs, name, "spec"))
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(os.path.join(lay.runs, crashed))
+    assert os.path.exists(os.path.join(lay.runs, with_job))
+
+
+def test_the_run_directory_of_an_invocation_that_ended_normally_goes_after_a_week(lay, watcher):
+    left = write(os.path.join(lay.runs, "ended", "spec"))
+    age(os.path.join(lay.runs, "ended"), NOW - 6 * DAY)
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(left)
+    tidy.tidy(lay, watcher, NOW + 2 * DAY)
+    assert not os.path.exists(os.path.join(lay.runs, "ended"))
+
+
+def test_it_removes_the_claims_of_stopped_processes_and_keeps_live_ones(lay, watcher, machine):
+    machine.processes[200] = 1
+    beat(lay, "live-inv", 100)
+    beat(lay, "dead-inv", 300)
+    who = live.Identity("boot", "ns", 100, 1, "live-inv")
+    gone = live.Identity("boot", "ns", 300, 1, "dead-inv")
+    keep = claims.take(lay, watcher, [Wanted(Kind.PATH, "/p/a")], claims.Holder("live-inv", "r", "", (), who))
+    drop = claims.take(lay, watcher, [Wanted(Kind.PATH, "/p/b")], claims.Holder("dead-inv", "r", "", (), gone))
+    assert isinstance(keep, claims.Taken) and isinstance(drop, claims.Taken)
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(claims.claim_file(lay, Wanted(Kind.PATH, "/p/a")))
+    assert not os.path.exists(claims.claim_file(lay, Wanted(Kind.PATH, "/p/b")))
+
+
+def test_it_removes_markers_whose_claim_is_gone_after_a_day_and_old_take_over_markers(lay, watcher):
+    os.makedirs(lay.claims)
+    orphan = write(os.path.join(lay.claims, "m-dir", "deadbeef-id"))
+    young = write(os.path.join(lay.claims, "m-dir", "cafe-id"))
+    take_over = write(os.path.join(lay.claims, "t-xyz-0"))
+    for path in (orphan, take_over):
+        age(path, NOW - 2 * DAY)
+    age(young, NOW - 60)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(orphan) and not os.path.exists(take_over)
+    assert os.path.exists(young)
+
+
+def test_a_fold_that_stopped_before_it_finished_leaves_records_the_tidy_up_removes_after_a_day(lay, watcher):
+    abandoned = write(lay.sub("usage", f"inv-1{usage.FOLDING}1-ab"))
+    age(abandoned, NOW - 2 * DAY)
+    recent = write(lay.sub("usage", f"inv-2{usage.FOLDING}1-cd"))
+    age(recent, NOW - 60)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(abandoned) and os.path.exists(recent)
+
+
+def test_a_heartbeat_names_who_writes_it(lay):
+    path = live.register(lay, "inv-x")
+    who = live.beat_identity(lay, "inv-x")
+    assert who is not None and who.pid == os.getpid() and who.beat == "inv-x"
+    live.unregister(path)
+    assert live.beat_identity(lay, "inv-x") is None
+    write(os.path.join(lay.live, "junk"), "no fields")
+    assert live.beat_identity(lay, "junk") is None
+
+
+def test_an_invocation_id_gives_its_start_and_other_names_give_none():
+    assert live.invocation_start(invocation_name(1234.5)) == pytest.approx(1234.5)
+    assert live.invocation_start(f"{invocation_name(99.0)}.run") == pytest.approx(99.0)
+    assert live.invocation_start("tidy-" + invocation_name(5.0)) is None
+    assert live.invocation_start("nothex-1") is None
+
+
+def test_the_totals_a_fold_wrote_are_json_the_scheduler_reads(lay):
+    usage.write(lay, usage.UsageRecord("inv-1", added=(usage.Added("t/aa", 4096, 2.0),)))
+    tidy.tidy(lay, live.Observer(lay), NOW)
+    with open(lay.sub("state", "tasks", "t")) as f:
+        assert json.load(f)["typical_duration"] == 2.0

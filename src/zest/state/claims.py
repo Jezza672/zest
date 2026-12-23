@@ -951,6 +951,117 @@ def holder_of(layout: Layout, observer: live.Observer, wanted: Sequence[Wanted])
     return None
 
 
+# sweeping ---------------------------------------------------------------------------------------------------
+
+
+def sweep(layout: Layout, observer: live.Observer, limit: int, older_than: float) -> int:
+    """Remove the claims of holders known to have stopped, and the markers that no claim needs.
+
+    A dead claim is removed the way a waiter takes it over: this call first wins the take-over marker, so a
+    waiter and the sweep can't both replace it. A claim whose holder may be alive, and one whose file isn't
+    complete yet, stay. A marker or registration whose claim file is gone, and a take-over marker, are removed
+    when they were last written before `older_than`.
+
+    Args:
+        layout: The project's `.zest/`.
+        observer: Judges whether holders are alive.
+        limit: How many files to remove at most.
+        older_than: The time, in seconds since the epoch, before which a marker must have been written to be
+            removed. A claimer that is making a claim writes its markers just after its file.
+
+    Returns:
+        How many files were removed, markers included.
+    """
+    removed = 0
+    try:
+        names = sorted(os.listdir(layout.claims))
+    except FileNotFoundError:
+        return removed
+    for name in names:
+        if removed >= limit:
+            break
+        path = os.path.join(layout.claims, name)
+        if name.startswith("c-"):
+            found = _read(path)
+            if isinstance(found, Record) and not observer.alive(found.holder.who):
+                removed += _remove_dead(layout, observer, found, path)
+        elif name.startswith("t-"):
+            removed += _remove_old(path, older_than)
+        elif name.startswith(("m-", "p-")):
+            removed += _sweep_markers(layout, path, older_than, limit - removed)
+    return removed
+
+
+def _remove_dead(layout: Layout, observer: live.Observer, found: Record, path: str) -> int:
+    """Remove a claim whose holder is dead, if this call wins the right to.
+
+    Args:
+        layout: The project's `.zest/`.
+        observer: Judges holders, and times how long a take-over marker has been there.
+        found: The dead claim, as it was read.
+        path: The claim file.
+
+    Returns:
+        1 when the claim was removed; 0 when another call won the take-over, or the claim was replaced or
+        released in the meantime.
+    """
+    if not _win_take_over(layout, observer, found, path):
+        return 0
+    now = _read(path)
+    if not isinstance(now, Record) or now.id != found.id:
+        return 0
+    _unpublish(layout, found.wanted, found.id)
+    _remove(path)
+    return 1
+
+
+def _remove_old(path: str, older_than: float) -> int:
+    """Remove a file that was last written before a time.
+
+    Args:
+        path: The file.
+        older_than: The time, in seconds since the epoch.
+
+    Returns:
+        1 when the file was removed; 0 when it is newer or already gone.
+    """
+    try:
+        if os.stat(path).st_mtime >= older_than:
+            return 0
+        os.unlink(path)
+    except FileNotFoundError:
+        return 0
+    return 1
+
+
+def _sweep_markers(layout: Layout, directory: str, older_than: float, limit: int) -> int:
+    """Remove the markers in a directory of markers or registrations whose claim file is gone.
+
+    Args:
+        layout: The project's `.zest/`.
+        directory: A directory of markers or registrations.
+        older_than: Only markers last written before this time, in seconds since the epoch, are removed.
+        limit: How many markers to remove at most.
+
+    Returns:
+        How many were removed. A directory that has been empty since before `older_than` is removed too, without counting.
+    """
+    removed = 0
+    for digest in sorted(set(_claim_names(directory))):
+        if removed >= limit:
+            break
+        if os.path.exists(os.path.join(layout.claims, f"c-{digest}")):
+            continue
+        for name in os.listdir(directory):
+            if name.partition("-")[0] == digest:
+                removed += _remove_old(os.path.join(directory, name), older_than)
+    with suppress(OSError):
+        # Not removed while it is non-empty, or while a claimer that has just made it may be about to put a marker in it.
+        if os.stat(directory).st_mtime < older_than:
+            os.rmdir(directory)
+    return removed
+
+
 # the run's side ---------------------------------------------------------------------------------------------
 
 

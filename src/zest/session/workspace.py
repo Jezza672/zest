@@ -10,6 +10,7 @@ is closed.
 
 import os
 import shutil
+import time
 from collections.abc import Mapping
 from contextlib import ExitStack
 from functools import cached_property, partial
@@ -25,8 +26,9 @@ from zest.exec.executors.local import LocalExecutor
 from zest.exec.executors.python import PythonExecutor
 from zest.exec.executors.template import TemplateExecutor
 from zest.frontend.declarations import ExecutorDecl
+from zest.frontend.settings import DEFAULT_CACHE_SIZE
 from zest.session.placement import capacity_of
-from zest.state import layout, live, usage
+from zest.state import evict, layout, live, logs, tidy, usage
 from zest.state.fileindex import FileIndex
 
 
@@ -34,25 +36,32 @@ class Workspace:
     """The `.zest/` of a project, the file index and the executors of one invocation.
 
     Use it as a context manager. Leaving it writes the usage record and the file index (when the executor was
-    made), closes the executors, removes the invocation's run directory and drops its live record.
+    made), evicts when the cache is over its size, starts a tidy-up when one is due, closes the executors, removes
+    the invocation's run directory and drops its live record.
     """
 
-    def __init__(self, root: str, capacity: Capacity) -> None:
+    def __init__(self, root: str, capacity: Capacity, cache_size: int = DEFAULT_CACHE_SIZE) -> None:
         """Describe the `.zest/` of a project without creating anything.
 
         Args:
             root: The project root.
             capacity: What the local executor can give, which it is made with.
+            cache_size: The `cache-size` setting in bytes, which eviction keeps the cache under.
         """
         self.root = root
         self.capacity = capacity
         self.layout = layout.Layout(root)
         self.index = FileIndex(self.layout)
         self.id = layout.new_invocation_id()
-        self.used: list[tuple[str, float]] = []
+        self.cache_size = cache_size
+        self.used: list[usage.Used] = []
         """The entries this invocation restored or found up to date, and the seconds each saved."""
-        self.stored: list[tuple[str, int]] = []
-        """The entries this invocation stored, and their sizes."""
+        self.stored: list[usage.Added] = []
+        """The entries this invocation stored, with their sizes and how long each run took."""
+        self.ran: list[str] = []
+        """The runs that executed in this invocation, each of which stored a log."""
+        self.tasks: dict[str, str] = {}
+        """The full path of each task whose entries appear in `used` and `stored`, by task id."""
         self._stack = ExitStack()
         self._farms: dict[str, LazyExecutor] = {}
 
@@ -171,12 +180,34 @@ class Workspace:
             shutil.rmtree(run_dir, ignore_errors=True)
 
     def _write_state(self) -> None:
-        """Write the usage record and the file index, which are the invocation's last writes to `.zest/`."""
+        """Write the file index and the usage record, evict when the cache is over its size, and start a tidy-up.
+
+        These are the invocation's last writes to `.zest/`. The usage record comes first, so that the size
+        check counts what this invocation stored.
+        """
         try:
             self.index.save()
-            usage.write(self.layout, self.id, [usage.Used(e, t) for e, t in self.used], self.stored)
+            logs_added = []
+            for run_id in self.ran:
+                log_id = f"{self.id}-{run_id}"
+                charged = logs.charged(self.layout, log_id)
+                if charged is not None:
+                    logs_added.append(usage.Sized(log_id, charged))
+            names = [u.entry for u in self.used] + [a.entry for a in self.stored]
+            record = usage.UsageRecord(
+                self.id,
+                used=tuple(self.used),
+                added=tuple(self.stored),
+                logs_added=tuple(logs_added),
+                tasks=usage.tasks_of(names, self.tasks),
+            )
+            usage.write(self.layout, record)
+            now = time.time()
+            evict.evict(self.layout, live.Observer(self.layout), self.cache_size, self.id, now)
+            if tidy.due(self.layout, now):
+                tidy.spawn(self.root)
         except OSError:
-            # The invocation's results are already out. The file index only saves hashing next time and the usage
-            # record only feeds the tidy-up's totals, so a `.zest/` that can't be written (read-only or full
-            # filesystem) loses those and nothing else.
+            # The invocation's results are already out. The file index only saves hashing next time, and the usage
+            # record, eviction and the tidy-up only keep the cache's size, so a `.zest/` that can't be written
+            # (read-only or full filesystem) loses those and nothing else.
             pass

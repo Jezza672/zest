@@ -30,6 +30,7 @@ FLAG_HELP = """\
   --why                 explain why tasks would rerun
   --log                 show the log of a task's most recent run
   --what <path>         show the task and values that produced a file or directory
+  --cache [--clear]     show how much space the cache uses and what it has saved; --clear empties it
   --keep-going, -k      keep running independent tasks after one fails
   -C <dir>              run as if zest were started in <dir>
   --version             print the version"""
@@ -129,6 +130,67 @@ def task_help(
     for path in outputs or []:
         parts.append(f"  outputs: {path}")
     return "\n".join(parts) + "\n"
+
+
+def size_text(size: int) -> str:
+    """Word a number of bytes as `512 B`, `48.2 KB`, `1.5 MB` or `2.3 GB`, in the units of the `cache-size` setting.
+
+    Args:
+        size: The size in bytes.
+
+    Returns:
+        The wording, in the largest unit that keeps the number at 1 or more; a unit is 1000 of the one before.
+    """
+    shown = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if shown < 1000 or unit == "GB":
+            return f"{size} B" if unit == "B" else f"{shown:.1f} {unit}"
+        shown /= 1000
+    raise AssertionError("unreachable")
+
+
+def seconds_text(seconds: float) -> str:
+    """Word a length of time as `0.2s`, `45s`, `3m12s` or `2h04m`.
+
+    Args:
+        seconds: The length in seconds.
+
+    Returns:
+        The wording; under ten seconds it has a decimal.
+    """
+    if seconds < 10:
+        return f"{max(seconds, 0.0):.1f}s"
+    total = round(seconds)
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m{total % 60:02d}s"
+    return f"{total // 3600}h{(total % 3600) // 60:02d}m"
+
+
+def cache_usage(rows: Sequence[tuple[str, int, int, float]], total: int, limit: int) -> str:
+    """Word `zest --cache`: the space and the saved time of each task, and the total against `cache-size`.
+
+    Args:
+        rows: One (task, size in bytes, number of entries, seconds saved) tuple for each task.
+        total: What the cache is charged in all, in bytes.
+        limit: The `cache-size` setting in bytes.
+
+    Returns:
+        The text, ending in a newline.
+    """
+    lines = ["Cache"]
+    if not rows:
+        lines.append("  (empty)")
+    else:
+        width = max(len(task) for task, *_ in rows)
+        for task, size, entries, saved in rows:
+            lines.append(
+                f"  {task.ljust(width)}  {size_text(size):>10}  {entries:>5} {'entry' if entries == 1 else 'entries'}"
+                f"  saved {seconds_text(saved)}"
+            )
+    lines.append(f"Total {size_text(total)} of {size_text(limit)}")
+    return "\n".join(lines) + "\n"
 
 
 def plan(rows: Sequence[tuple[str, str, str, str]]) -> str:

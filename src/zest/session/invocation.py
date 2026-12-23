@@ -73,7 +73,7 @@ class Invocation:
         Raises:
             UsageError: A setting has the wrong form.
         """
-        return Workspace(self.project.root, local_capacity(self.settings))
+        return Workspace(self.project.root, local_capacity(self.settings), self.settings.cache_size())
 
     def plan(self, full: bool = False) -> list[PlanRow] | None:
         """Work out what a run would do, for `--plan` and `--why` (wiki Architecture §1, *Lifecycle of an invocation*).

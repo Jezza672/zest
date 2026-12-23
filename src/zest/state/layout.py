@@ -179,10 +179,31 @@ def ensure(root: str) -> Layout:
         raise _cannot("create directories in", layout.zest, e) from e
     fsprobe.probe(layout.tmp)
     try:
-        atomic.write_atomic(marker, b"1\n")
+        atomic.write_atomic(marker, f"created {time.time()}\n".encode())
     except OSError as e:
         raise _cannot("write the probe record in", layout.sub("state"), e) from e
     return layout
+
+
+def created_at(layout: Layout) -> float:
+    """Find when `.zest/` was created, which says when the first tidy-up is due.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The time the filesystem probe was recorded, in seconds since the epoch. A `.zest/` whose record doesn't
+        say gets the record's modification time. Zero when there is no record.
+    """
+    marker = layout.sub("state", "probed")
+    try:
+        with open(marker, "rb") as f:
+            word, _, stamp = f.read().decode(errors="replace").partition(" ")
+        if word == "created":
+            return float(stamp)
+        return os.stat(marker).st_mtime
+    except FileNotFoundError, ValueError:
+        return 0.0
 
 
 def new_invocation_id() -> str:

@@ -1,61 +1,149 @@
-"""Usage records, one for each invocation (wiki Architecture §6).
+"""Usage records and per-task totals (wiki Architecture §6, *Usage, eviction and the tidy-up*, and J35).
 
-A record names the entries the invocation used, the time each saved and the bytes it stored. It isn't changed
-after it is written. The tidy-up folds the records into per-task totals; nothing here keeps counters.
+An invocation writes one usage record when it ends: the entries it used and the time each saved, the entries and
+logs it stored with their sizes, and what eviction removed. A record isn't changed after it is written. Nothing
+keeps a shared counter. The tidy-up folds the records into the totals of each task, `state/tasks/<task id>`, and
+the size of the cache is the totals plus the records that aren't folded yet.
+
+The logs have totals of their own under the name `LOGS`, because a log belongs to no task once the entry that
+referred to it is gone.
 """
 
 import json
 import os
-from collections.abc import Sequence
+import uuid
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from zest.state import atomic, records
 from zest.state.layout import Layout
 
-FORMAT = 1
+FORMAT = 2
+"""The format of a usage record."""
 TOTALS_FORMAT = 1
-"""The format of a task's totals file, `state/tasks/<task id>`. The tidy-up writes these files, folding the
-usage records into them; this module only reads them."""
+"""The format of a task's totals file, `state/tasks/<task id>`."""
+LOGS = "logs"
+"""The name the totals of the stored logs go under. A task's id is a hex digest, so it can't be this."""
+FOLDING = ".folding-"
+"""What a record's name gets, followed by a unique suffix, when a fold claims it."""
 
 
 class Used(NamedTuple):
     """An entry an invocation restored or found up to date, and the seconds that saved."""
 
     entry: str
+    """The entry's name, `<task id>/<key>`."""
     saved: float
 
 
+class Added(NamedTuple):
+    """An entry an invocation stored."""
+
+    entry: str
+    """The entry's name, `<task id>/<key>`."""
+    size: int
+    """What the entry is charged, in bytes."""
+    duration: float
+    """How long the run that stored it took, in seconds."""
+
+
+class Sized(NamedTuple):
+    """An entry or a log, and what it is charged."""
+
+    name: str
+    """The entry's name, `<task id>/<key>`, or the log's id."""
+    size: int
+    """What it is charged, in bytes."""
+
+
 class UsageRecord(NamedTuple):
-    """What one invocation used and stored."""
+    """What one invocation used, stored and removed."""
 
     invocation: str
-    """The invocation's id."""
-    used: tuple[Used, ...]
+    """The record's name: the invocation's id, or the id with a suffix for a record that only eviction writes."""
+    used: tuple[Used, ...] = ()
     """The entries it restored or found up to date."""
-    stored: tuple[tuple[str, int], ...]
-    """Entry and its size, for each entry the invocation stored."""
+    added: tuple[Added, ...] = ()
+    """The entries it stored."""
+    removed: tuple[Sized, ...] = ()
+    """The entries it evicted or cleared."""
+    logs_added: tuple[Sized, ...] = ()
+    """The logs it stored."""
+    logs_removed: tuple[Sized, ...] = ()
+    """The logs it evicted."""
+    tasks: tuple[tuple[str, str], ...] = ()
+    """The task id and full path of every task the record names an entry of, for the totals to show."""
 
 
-def write(layout: Layout, invocation: str, used: Sequence[Used], stored: Sequence[tuple[str, int]]) -> str:
+class Totals(NamedTuple):
+    """What the cache holds for one task, or for the logs, and what it has saved."""
+
+    task: str
+    """The task's full path: its Zestfile's absolute path, a colon and its name. `LOGS` for the logs."""
+    size: int = 0
+    """What the entries are charged, in bytes."""
+    entries: int = 0
+    """How many entries there are."""
+    saved: float = 0.0
+    """The seconds the entries have saved by being restored or found up to date."""
+    ran: int = 0
+    """How many runs stored an entry."""
+    ran_seconds: float = 0.0
+    """How long those runs took in all."""
+
+    @property
+    def typical_duration(self) -> float:
+        """How long the task usually takes, in seconds; 0 when no run has stored an entry."""
+        return self.ran_seconds / self.ran if self.ran else 0.0
+
+
+def task_of(entry: str) -> str:
+    """Find the task an entry belongs to.
+
+    Args:
+        entry: The entry's name, `<task id>/<key>`.
+
+    Returns:
+        The task's id.
+    """
+    return entry.partition("/")[0]
+
+
+def totals_path(layout: Layout, name: str) -> str:
+    """Find the totals file of a task.
+
+    Args:
+        layout: The project's `.zest/`.
+        name: The task's id, or `LOGS`.
+
+    Returns:
+        The path under `state/tasks/`.
+    """
+    return layout.sub("state", "tasks", name)
+
+
+def write(layout: Layout, record: UsageRecord) -> str:
     """Write the record of an invocation.
 
     Args:
         layout: The project's `.zest/`.
-        invocation: The invocation's id.
-        used: The entries it restored or found up to date.
-        stored: The entries it stored, with their sizes.
+        record: What to write.
 
     Returns:
         The record's path.
     """
     directory = layout.sub("usage")
     os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, invocation)
+    path = os.path.join(directory, record.invocation)
     raw = {
         "format": FORMAT,
-        "invocation": invocation,
-        "used": [list(u) for u in used],
-        "stored": [list(s) for s in stored],
+        "invocation": record.invocation,
+        "used": [list(u) for u in record.used],
+        "added": [list(a) for a in record.added],
+        "removed": [list(r) for r in record.removed],
+        "logs_added": [list(n) for n in record.logs_added],
+        "logs_removed": [list(n) for n in record.logs_removed],
+        "tasks": [list(t) for t in record.tasks],
     }
     atomic.write_atomic(path, json.dumps(raw).encode())
     return path
@@ -76,8 +164,240 @@ def read(path: str) -> UsageRecord | None:
     return UsageRecord(
         raw["invocation"],
         tuple(Used(e, s) for e, s in raw["used"]),
-        tuple((e, int(n)) for e, n in raw["stored"]),
+        tuple(Added(e, int(n), d) for e, n, d in raw["added"]),
+        tuple(Sized(e, int(n)) for e, n in raw["removed"]),
+        tuple(Sized(e, int(n)) for e, n in raw["logs_added"]),
+        tuple(Sized(e, int(n)) for e, n in raw["logs_removed"]),
+        tuple((i, p) for i, p in raw["tasks"]),
     )
+
+
+def unfolded(layout: Layout) -> list[str]:
+    """List the usage records that no fold has claimed.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The paths of the records. A file being written, and a record a fold has claimed, aren't listed.
+    """
+    try:
+        names = os.listdir(layout.sub("usage"))
+    except FileNotFoundError:
+        return []
+    return [layout.sub("usage", n) for n in names if ".tmp-" not in n and FOLDING not in n]
+
+
+def read_totals(layout: Layout) -> dict[str, Totals]:
+    """Read the totals of every task and of the logs.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The totals by task id, and under `LOGS` for the logs. A file that is missing, doesn't parse or has
+        another format is left out.
+    """
+    found = {}
+    try:
+        names = os.listdir(layout.sub("state", "tasks"))
+    except FileNotFoundError:
+        return found
+    for name in names:
+        if ".tmp-" in name:
+            continue
+        raw = records.read_json(totals_path(layout, name), TOTALS_FORMAT)
+        if raw is not None:
+            found[name] = Totals(raw["task"], raw["size"], raw["entries"], raw["saved"], raw["ran"], raw["ran_seconds"])
+    return found
+
+
+def _write_totals(layout: Layout, name: str, totals: Totals) -> None:
+    """Replace the totals file of a task.
+
+    Args:
+        layout: The project's `.zest/`.
+        name: The task's id, or `LOGS`.
+        totals: The totals to write.
+    """
+    raw = {"format": TOTALS_FORMAT, **totals._asdict(), "typical_duration": totals.typical_duration}
+    path = totals_path(layout, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    atomic.write_atomic(path, json.dumps(raw).encode())
+
+
+def _bump(
+    totals: dict[str, Totals],
+    name: str,
+    task: str,
+    size: int = 0,
+    entries: int = 0,
+    saved: float = 0.0,
+    ran: int = 0,
+    seconds: float = 0.0,
+) -> None:
+    """Change one task's totals, which start empty when it has none.
+
+    Sizes and counts may go below zero while records are being added, because a record that removes an entry
+    can be applied before the record that stored it; `settled` brings them back to zero afterwards.
+
+    Args:
+        totals: The totals by task id, changed in place.
+        name: The task's id, or `LOGS`.
+        task: The task's full path, kept when the totals have none yet.
+        size: Bytes to add to the size.
+        entries: Entries to add to the count.
+        saved: Seconds to add to the time saved.
+        ran: Runs to add to the count of runs.
+        seconds: Seconds to add to the time the runs took.
+    """
+    was = totals.get(name) or Totals(task)
+    totals[name] = Totals(
+        was.task or task,
+        was.size + size,
+        was.entries + entries,
+        was.saved + saved,
+        was.ran + ran,
+        was.ran_seconds + seconds,
+    )
+
+
+def settled(totals: Totals) -> Totals:
+    """Bring totals that went below zero while records were added back to zero.
+
+    A record can name an entry that was removed twice, for example by a clear that raced with an eviction.
+
+    Args:
+        totals: The totals after every record was added.
+
+    Returns:
+        The totals with no negative size or count.
+    """
+    return totals._replace(size=max(0, totals.size), entries=max(0, totals.entries))
+
+
+def apply(totals: dict[str, Totals], record: UsageRecord) -> set[str]:
+    """Add a usage record to totals.
+
+    Args:
+        totals: The totals by task id, changed in place.
+        record: The record to take in.
+
+    Returns:
+        The names of the totals that changed.
+    """
+    paths = dict(record.tasks)
+    changed = set()
+    for entry, saved in record.used:
+        task = task_of(entry)
+        _bump(totals, task, paths.get(task, ""), saved=saved)
+        changed.add(task)
+    for entry, size, duration in record.added:
+        task = task_of(entry)
+        _bump(totals, task, paths.get(task, ""), size=size, entries=1, ran=1, seconds=duration)
+        changed.add(task)
+    for entry, size in record.removed:
+        task = task_of(entry)
+        _bump(totals, task, paths.get(task, ""), size=-size, entries=-1)
+        changed.add(task)
+    for _, size in record.logs_added:
+        _bump(totals, LOGS, LOGS, size=size, entries=1)
+        changed.add(LOGS)
+    for _, size in record.logs_removed:
+        _bump(totals, LOGS, LOGS, size=-size, entries=-1)
+        changed.add(LOGS)
+    return changed
+
+
+def current(layout: Layout) -> dict[str, Totals]:
+    """Work out the totals as they are now, with the records that aren't folded yet counted in memory.
+
+    This is what `zest --cache` and the size check read. It reads the totals files and the unfolded records, and
+    no entry. It writes nothing.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The totals by task id, and under `LOGS` for the logs.
+    """
+    totals = read_totals(layout)
+    for path in unfolded(layout):
+        record = read(path)
+        if record is not None:
+            apply(totals, record)
+    return {name: settled(found) for name, found in totals.items()}
+
+
+def cache_size(layout: Layout) -> int:
+    """Work out what the cache is charged: its entries and its logs.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The size in bytes, from the totals and the records that aren't folded yet.
+    """
+    return sum(t.size for t in current(layout).values())
+
+
+def fold(layout: Layout) -> int:
+    """Fold the usage records into the totals, claiming each record by renaming it.
+
+    A record that another fold renamed first is skipped, so two folds that run at once count each record once.
+    The totals are replaced as a whole, so only one fold at a time may run: the tidy-up holds a claim for that.
+    A record that doesn't parse, or is of another format, is dropped.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        How many records this call claimed.
+    """
+    totals = read_totals(layout)
+    changed: set[str] = set()
+    claimed = []
+    for path in unfolded(layout):
+        mine = f"{path}{FOLDING}{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        try:
+            atomic.fs.rename(path, mine)
+        except FileNotFoundError:
+            continue  # another fold claimed it first
+        claimed.append(mine)
+        record = read(mine)
+        if record is not None:
+            changed |= apply(totals, record)
+    for name in changed:
+        _write_totals(layout, name, settled(totals[name]))
+    for mine in claimed:
+        atomic.fs.unlink(mine)
+    return len(claimed)
+
+
+def abandoned(layout: Layout, older_than: float) -> list[str]:
+    """List the records that a fold claimed and didn't finish with.
+
+    Args:
+        layout: The project's `.zest/`.
+        older_than: Only records whose modification time is before this, in seconds since the epoch, are listed.
+
+    Returns:
+        The paths of the claimed records, left by a fold that stopped before it removed them.
+    """
+    found = []
+    try:
+        names = os.listdir(layout.sub("usage"))
+    except FileNotFoundError:
+        return found
+    for name in names:
+        if FOLDING in name:
+            path = layout.sub("usage", name)
+            try:
+                if os.stat(path).st_mtime < older_than:
+                    found.append(path)
+            except FileNotFoundError:
+                continue
+    return found
 
 
 def typical_duration(layout: Layout, task_id: str) -> float:
@@ -95,5 +415,19 @@ def typical_duration(layout: Layout, task_id: str) -> float:
     Returns:
         The typical duration in seconds; 0 when the task has no totals.
     """
-    raw = records.read_json(layout.sub("state", "tasks", task_id), TOTALS_FORMAT)
+    raw = records.read_json(totals_path(layout, task_id), TOTALS_FORMAT)
     return 0.0 if raw is None else float(raw["typical_duration"])
+
+
+def tasks_of(entries: Iterable[str], paths: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """Pair the tasks that entries belong to with their full paths, for a usage record.
+
+    Args:
+        entries: Entry names, `<task id>/<key>`.
+        paths: The full path of each task id that is known.
+
+    Returns:
+        One pair for each distinct task of the entries whose path is known, in order of first appearance.
+    """
+    seen = dict.fromkeys(task_of(e) for e in entries)
+    return tuple((task, paths[task]) for task in seen if task in paths)

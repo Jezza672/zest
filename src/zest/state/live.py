@@ -10,6 +10,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable
+from functools import cache
 from typing import NamedTuple, Protocol
 
 from zest.platform import PlatformError, adapter
@@ -46,6 +47,20 @@ def heartbeat_interval() -> float:
     return heartbeat_timeout() / BEATS_PER_TIMEOUT
 
 
+@cache
+def _machine_text() -> str:
+    """Describe where this process runs, for the lines of a heartbeat that tell a reader whether to ask the system.
+
+    Returns:
+        The `boot` and `namespace` lines of a heartbeat; a value the platform can't give is left empty.
+    """
+    try:
+        boot, namespace = adapter.boot_id(), adapter.pid_namespace()
+    except PlatformError:
+        boot, namespace = "", ""
+    return f"boot {boot}\nnamespace {namespace}\n"
+
+
 def _text(counter: int) -> bytes:
     """Make the content of a heartbeat file, which differs for every counter value.
 
@@ -53,9 +68,9 @@ def _text(counter: int) -> bytes:
         counter: How many times the heartbeat has been written.
 
     Returns:
-        The bytes: the process, the machine's name and the counter.
+        The bytes: the process, the machine's name, where the process runs and the counter.
     """
-    return f"pid {os.getpid()}\nhost {socket.gethostname()}\ncounter {counter}\n".encode()
+    return f"pid {os.getpid()}\nhost {socket.gethostname()}\n{_machine_text()}counter {counter}\n".encode()
 
 
 def register(layout: Layout, name: str) -> str:
@@ -100,6 +115,45 @@ def read_beat(layout: Layout, name: str) -> bytes | None:
         with open(os.path.join(layout.live, name), "rb") as f:
             return f.read()
     except FileNotFoundError:
+        return None
+
+
+def beat_identity(layout: Layout, name: str) -> Identity | None:
+    """Read who writes a heartbeat file, as a holder that `Observer.alive` can judge.
+
+    Args:
+        layout: The project's `.zest/`.
+        name: The heartbeat's name, as `register` was given it.
+
+    Returns:
+        The process that writes the file; None when there is no such file or its bytes aren't a heartbeat.
+        The process's start time isn't in a heartbeat, so it is -1.
+    """
+    content = read_beat(layout, name)
+    if content is None:
+        return None
+    fields = dict(line.partition(" ")[::2] for line in content.decode(errors="replace").splitlines())
+    try:
+        pid = int(fields["pid"])
+    except KeyError, ValueError:
+        return None
+    return Identity(fields.get("boot", ""), fields.get("namespace", ""), pid, -1, name)
+
+
+def invocation_start(name: str) -> float | None:
+    """Read when an invocation started from the name of its heartbeat.
+
+    Args:
+        name: A heartbeat's name: an invocation's id, or an invocation's id and a run's id joined by a dot.
+
+    Returns:
+        The start in seconds since the epoch; None when the name isn't made from an invocation's id, which
+        the tidy-up's own heartbeat isn't.
+    """
+    stamp, _, rest = name.partition(".")[0].partition("-")
+    try:
+        return int(stamp, 16) / 1e9 if rest else None
+    except ValueError:
         return None
 
 
@@ -329,3 +383,34 @@ class Observer:
                 return False
             return who.start < 0 or self._machine.start_time(who.pid) == who.start
         return not self.stalled(f"beat:{who.beat}", read_beat(self.layout, who.beat))
+
+    def heartbeat_alive(self, name: str) -> bool:
+        """Say whether the process that writes a heartbeat file is alive.
+
+        Args:
+            name: The heartbeat's name.
+
+        Returns:
+            False when there is no such file, or its writer is known to have stopped, by the rules of `alive`. True
+            otherwise, so a heartbeat from another machine counts as alive until it has stayed the same for the
+            timeout.
+        """
+        who = beat_identity(self.layout, name)
+        return who is not None and self.alive(who)
+
+    def oldest_live_start(self) -> float | None:
+        """Find when the oldest live invocation started.
+
+        Returns:
+            The start in seconds since the epoch; None when no invocation is alive.
+        """
+        starts = []
+        try:
+            names = os.listdir(self.layout.live)
+        except FileNotFoundError:
+            return None
+        for name in names:
+            started = invocation_start(name)
+            if started is not None and ".tmp-" not in name and self.heartbeat_alive(name):
+                starts.append(started)
+        return min(starts, default=None)

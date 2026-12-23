@@ -183,6 +183,19 @@ def stat_of(path: str, info: os.stat_result) -> FileStat:
     )
 
 
+def recorded_location(path: str) -> str | None:
+    """Read which output location a manifest file is for.
+
+    Args:
+        path: A file under `state/outputs/`.
+
+    Returns:
+        The location's absolute path; None when the file is missing, doesn't parse or is of another format.
+    """
+    raw = records.read_json(path, FORMAT)
+    return None if raw is None else raw["location"]
+
+
 def read(layout: Layout, location: str) -> Manifest | None:
     """Read the manifest of an output location.
 

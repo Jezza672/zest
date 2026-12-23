@@ -14,7 +14,7 @@ from compression import zstd
 from enum import Enum
 from typing import NamedTuple
 
-from zest.state import atomic
+from zest.state import atomic, entries
 from zest.state.layout import Layout
 
 
@@ -178,3 +178,19 @@ def read_stored(layout: Layout, log_id: str) -> list[LogRecord] | None:
     except FileNotFoundError, zstd.ZstdError:
         return None
     return parse(data)[0]
+
+
+def charged(layout: Layout, log_id: str) -> int | None:
+    """Find what a stored log is charged against `cache-size`.
+
+    Args:
+        layout: The project's `.zest/`.
+        log_id: The log's id.
+
+    Returns:
+        The log's size rounded up to whole blocks; None when the log isn't stored.
+    """
+    try:
+        return entries.charged(os.stat(stored_path(layout, log_id)).st_size)
+    except FileNotFoundError:
+        return None

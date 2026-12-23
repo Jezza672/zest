@@ -74,13 +74,17 @@ def test_a_listing_is_stored_once_and_read_back(layout):
 
 
 def test_a_usage_record_reads_back(layout):
-    used = [usage.Used("tid/ab", 3.5)]
-    path = usage.write(layout, "inv-1", used, [("tid/ab", 4096)])
-    found = usage.read(path)
-    assert found is not None
-    assert found.invocation == "inv-1"
-    assert found.used == (usage.Used("tid/ab", 3.5),)
-    assert found.stored == (("tid/ab", 4096),)
+    record = usage.UsageRecord(
+        "inv-1",
+        used=(usage.Used("tid/ab", 3.5),),
+        added=(usage.Added("tid/ab", 4096, 1.5),),
+        removed=(usage.Sized("tid/cd", 8192),),
+        logs_added=(usage.Sized("inv-1-run", 4096),),
+        logs_removed=(usage.Sized("old-log", 4096),),
+        tasks=(("tid", "/p/Zestfile.py:task"),),
+    )
+    path = usage.write(layout, record)
+    assert usage.read(path) == record
 
 
 # the content of a directory input -----------------------------------------------------------------------------

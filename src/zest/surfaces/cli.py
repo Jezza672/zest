@@ -16,16 +16,12 @@ from zest.core.errors import HasExitCode, UsageError
 if TYPE_CHECKING:
     # Imported only for annotations: the fast path imports these modules inside the functions that need them (J43).
     from zest.core.resources import Offer
-    from zest.session.loading import Zestfiles
+    from zest.session.loading import Project, Zestfiles
     from zest.surfaces.args import Args
     from zest.surfaces.console import Console
 
 # Flags in the grammar that have no behaviour; using one is an error that says so.
-_LATER = (
-    "cache",
-    "clear",
-    "completions",
-)
+_LATER = ("completions",)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -120,6 +116,8 @@ def _command(args: Args, console: Console) -> int:
     from zest.session import loading, ports
 
     project = loading.locate_project(args, os.getcwd())
+    if args.flag("cache") or args.flag("clear"):
+        return _cache(args, project, console)
     what = args.value("what")
     if what is not None:
         if args.tasks:
@@ -146,6 +144,39 @@ def _command(args: Args, console: Console) -> int:
             console.text(reports.plan(rows))
         return 1 if inv.outcome.failed else 0
     return _answer(loading.load(project, args, loading.project_settings(project, args)), args, console)
+
+
+def _cache(args: Args, project: Project, console: Console) -> int:
+    """Answer `--cache`: show what the cache holds, or with `--clear` empty it.
+
+    Args:
+        args: The parsed command line.
+        project: The located project.
+        console: Where output goes.
+
+    Returns:
+        0.
+
+    Raises:
+        UsageError: `--clear` is given without `--cache`, or a task is named.
+    """
+    if not args.flag("cache"):
+        raise UsageError("`--clear` goes with `--cache`: `zest --cache --clear`")
+    if args.tasks:
+        raise UsageError("`--cache` takes no task: `zest --cache [--clear]`")
+    # Reading the totals needs the state layer, which the commands that stop after loading keep out (J45).
+    from zest.session import cache, loading
+    from zest.surfaces import reports
+
+    zestfiles = loading.load(project, args, loading.project_settings(project, args))
+    if args.flag("clear"):
+        removed = cache.clear(project)
+        console.text(f"removed {removed} cache {'entry' if removed == 1 else 'entries'}\n")
+        return 0
+    found = cache.usage_of(project, zestfiles.settings.cache_size())
+    rows = [(row.task, row.size, row.entries, row.saved) for row in found.tasks]
+    console.text(reports.cache_usage(rows, found.total, found.limit))
+    return 0
 
 
 def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
@@ -178,7 +209,9 @@ def _answer(zestfiles: Zestfiles, args: Args, console: Console) -> int:
             from zest.session.running import Runner
             from zest.session.workspace import Workspace
 
-            workspace = cleanup.enter_context(Workspace(zestfiles.project.root, local_capacity(zestfiles.settings)))
+            workspace = cleanup.enter_context(
+                Workspace(zestfiles.project.root, local_capacity(zestfiles.settings), zestfiles.settings.cache_size())
+            )
             return Runner(zestfiles, args, console, workspace, outcome)
 
         def build(evaluate: graphing.Evaluate, offers: Sequence[Offer] = ()) -> graphing.Built:
