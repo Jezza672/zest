@@ -2,29 +2,55 @@
 
 Each script registers completion for the `zest` command. When the user presses Tab, the script runs
 `zest __complete WORD...` (see `zest.surfaces.completion`) and offers the lines it prints as candidates.
-This module imports nothing, so printing a script costs no more than starting Python.
+This module imports nothing.
 """
 
-SHELLS = ("bash", "zsh", "fish")
-
-_BASH = r"""# zest tab completion for bash. Load it with: source <(zest --completions bash)
+_BASH = r"""# zest tab completion for bash. Load it with: eval "$(zest --completions bash)"
 _zest_complete() {
-    # COMP_WORDS is split at `=`, so the words are rebuilt from the text before the cursor.
-    local line=${COMP_LINE:0:COMP_POINT} words cur out candidate
-    read -r -a words <<< "$line"
-    case "$line" in *[[:space:]]) words+=("") ;; esac
+    # COMP_WORDS is split at `=` and `:`, so the words are rebuilt from the text before the cursor.
+    # Backslashes and single or double quotes group and escape characters as the shell does; an
+    # escape inside double quotes is treated as it is outside them, and `$` isn't expanded.
+    local line=${COMP_LINE:0:COMP_POINT} cur= have=0 quote= esc=0 i ch out candidate prefix= quoted
+    local -a words=()
+    for ((i = 0; i < ${#line}; i++)); do
+        ch=${line:i:1}
+        if ((esc)); then
+            cur+=$ch esc=0 have=1
+        elif [[ $quote == "'" ]]; then
+            if [[ $ch == "'" ]]; then quote=; else cur+=$ch; fi
+        elif [[ $ch == '\' ]]; then
+            esc=1 have=1
+        elif [[ -n $quote ]]; then
+            if [[ $ch == "$quote" ]]; then quote=; else cur+=$ch; fi
+        elif [[ $ch == "'" || $ch == '"' ]]; then
+            quote=$ch have=1
+        elif [[ $ch == [[:space:]] ]]; then
+            if ((have)); then words+=("$cur"); cur=; have=0; fi
+        else
+            cur+=$ch have=1
+        fi
+    done
+    words+=("$cur")
     COMPREPLY=()
-    [ "${#words[@]}" -gt 0 ] || return 0
-    cur=${words[${#words[@]}-1]}
+    [ "${#words[@]}" -gt 1 ] || return 0
     out=$(command zest __complete "${words[@]:1}" 2>/dev/null) || return 0
+    # Readline replaces only the text after the last word-break character of the word being completed.
+    for ((i = ${#cur} - 1; i >= 0; i--)); do
+        ch=${cur:i:1}
+        case "$ch" in
+            = | :)
+                case "$COMP_WORDBREAKS" in
+                    *"$ch"*) prefix=${cur:0:i+1}; break ;;
+                esac
+                ;;
+        esac
+    done
     while IFS= read -r candidate; do
         [ -n "$candidate" ] || continue
         candidate=${candidate%%$'\t'*}
-        # Readline replaces only the text after `=` when `=` separates words.
-        case "$cur" in
-            *=*) case "$COMP_WORDBREAKS" in *=*) candidate=${candidate#*=} ;; esac ;;
-        esac
-        COMPREPLY+=("$candidate")
+        candidate=${candidate#"$prefix"}
+        printf -v quoted %q "$candidate"
+        COMPREPLY+=("$quoted")
     done <<< "$out"
     if [ "${#COMPREPLY[@]}" -eq 1 ]; then
         case "${COMPREPLY[0]}" in
@@ -36,25 +62,28 @@ complete -F _zest_complete zest
 """
 
 _ZSH = r"""# zest tab completion for zsh. Load it with: eval "$(zest --completions zsh)"
+# The line goes after `compinit` in ~/.zshrc, because it registers the function with `compdef`.
 _zest() {
-    local line candidate word description
-    local -a found keep joined
-    line=("${(@f)$(command zest __complete "${(@)words[2,CURRENT]}" 2>/dev/null)}")
-    for candidate in "${line[@]}"; do
+    local candidate word description entry ret=1
+    local -a lines found joined
+    lines=("${(@f)$(command zest __complete "${(@Q)words[2,CURRENT]}" 2>/dev/null)}")
+    for candidate in "${lines[@]}"; do
         [[ -n $candidate ]] || continue
         word=${candidate%%$'\t'*}
         description=
         [[ $candidate == *$'\t'* ]] && description=${candidate#*$'\t'}
-        word=${word//:/\\:}
+        entry=${word//\\/\\\\}
+        entry=${entry//:/\\:}
+        [[ -n $description ]] && entry+=":${description}"
         if [[ $word == */ || $word == *= ]]; then
-            joined+=("${word}:${description}")
+            joined+=("$entry")
         else
-            found+=("${word}:${description}")
+            found+=("$entry")
         fi
     done
-    (( ${#found} )) && _describe -t zest 'zest' found
-    (( ${#joined} )) && _describe -t zest-prefix 'zest' joined -S ''
-    return 0
+    (( ${#found} )) && _describe -t zest 'zest' found && ret=0
+    (( ${#joined} )) && _describe -t zest-prefix 'zest' joined -S '' && ret=0
+    return ret
 }
 compdef _zest zest
 """
@@ -63,12 +92,17 @@ _FISH = r"""# zest tab completion for fish. Load it with: zest --completions fis
 function __zest_complete
     set -l words (commandline -opc)
     set -e words[1]
-    command zest __complete $words (commandline -ct) 2>/dev/null
+    # An empty word still has to reach `zest` as one empty argument.
+    set -l cur (commandline -ct | string unescape)
+    test (count $cur) -gt 0; or set cur ''
+    command zest __complete $words $cur[1] 2>/dev/null
 end
 complete -c zest -f -a '(__zest_complete)'
 """
 
 _SCRIPTS = {"bash": _BASH, "zsh": _ZSH, "fish": _FISH}
+
+SHELLS = tuple(_SCRIPTS)
 
 
 def script(shell: str) -> str:
@@ -84,9 +118,8 @@ def script(shell: str) -> str:
         ValueError: The shell isn't one of `SHELLS`.
 
     Examples:
-        `source <(zest --completions bash)` in `~/.bashrc` loads the bash script.
+        `eval "$(zest --completions bash)"` in `~/.bashrc` loads the bash script.
     """
-    try:
-        return _SCRIPTS[shell]
-    except KeyError:
-        raise ValueError(f"unknown shell `{shell}`: use one of {', '.join(SHELLS)}") from None
+    if shell not in _SCRIPTS:
+        raise ValueError(f"unknown shell `{shell}`: use one of {', '.join(SHELLS)}")
+    return _SCRIPTS[shell]

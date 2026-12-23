@@ -699,6 +699,12 @@ $ zest <task>... [key=value]... [flags] [-- args]
 | `-C <dir>` | Runs as if `zest` were started in `<dir>`. |
 | `--completions <shell>` | Prints a tab-completion script for bash, zsh or fish. |
 
+To load the completion script, put the line for your shell in its startup file:
+
+- bash: `eval "$(zest --completions bash)"` in `~/.bashrc`.
+- zsh: `eval "$(zest --completions zsh)"` in `~/.zshrc`, after `compinit`.
+- fish: `zest --completions fish | source` in `~/.config/fish/config.fish`.
+
 Tab completion covers task names, parameter names and choice values, and completes `Path` values as files.
 
 Zest doesn't ask questions while it runs. When something needs your decision, it stops with an error that says what to do. Warnings go to stderr, start with `warning:`, and don't change the exit status.

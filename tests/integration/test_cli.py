@@ -995,7 +995,7 @@ class TestCompletionsFlag:
         assert r.out.strip(), r
         assert "zest" in r.out and re.search(r"\bcomplete\b|compdef", r.out), r
         if shutil.which(shell) is None:
-            return  # the script is checked above; loading it needs the shell itself
+            pytest.skip(f"{shell} isn't installed")  # the script is checked above; loading it needs the shell
         script = tmp_path / f"zest-completion.{shell}"
         script.write_text(r.out)
         check = subprocess.run(

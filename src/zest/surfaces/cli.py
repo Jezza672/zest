@@ -103,7 +103,7 @@ def _command(args: Args, console: Console) -> int:
         return 0
     shell = args.value("completions")
     if shell is not None:
-        # Printing a script needs nothing but the script text (J43).
+        # Imported here so that other commands don't load the script text.
         from zest.surfaces import completion_scripts
 
         try:
