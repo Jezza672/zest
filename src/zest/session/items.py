@@ -186,6 +186,17 @@ class WorkItems:
         self.demands = demands
         self._values: dict[RunId, tuple[tuple, tuple]] = {}
 
+    def log_path(self, run_id: RunId) -> str:
+        """Find where a run writes its live log.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The absolute path, in the invocation's run directory.
+        """
+        return os.path.join(self.state.run_dir(self.invocation), f"{run_id}.log")
+
     def values(self, run_id: RunId) -> tuple[tuple, tuple]:
         """Convert the values and pass-through arguments of a run, as a work item carries them.
 
@@ -271,7 +282,7 @@ class WorkItems:
             invocation=self.invocation,
             run=run_id,
             task=protocol.TaskRef(spec.full_path, spec.locator, snapshots),
-            log=os.path.join(self.state.run_dir(self.invocation), f"{run_id}.log"),
+            log=self.log_path(run_id),
             values=values,
             args=args,
             outs=outputs.outs,

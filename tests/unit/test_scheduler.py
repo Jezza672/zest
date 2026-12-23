@@ -108,6 +108,9 @@ class FakePlanner:
             return scheduler.Start()
         return scheduler.UpToDate(found._replace(run=run_id))
 
+    def claim(self, run_id, results):
+        return None
+
     def demand(self, run_id):
         return Demand({"cpus": 1}, {})
 

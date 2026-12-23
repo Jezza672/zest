@@ -1,0 +1,431 @@
+"""The scheduler's handling of claims: taking them on the I/O pool, waiting, deciding again and giving them back."""
+
+import pickle
+import threading
+from collections import Counter
+from typing import NamedTuple
+
+import pytest
+
+from zest.core import ir
+from zest.core.encoding import encode
+from zest.core.expand import Expander
+from zest.core.ir import Each, EachKind, Link, ParamSlot, TaskSpec
+from zest.core.resources import Capacity, Demand
+from zest.exec import protocol, scheduler
+from zest.exec.executors.base import End, Handle
+from zest.exec.protocol import ResultEnvelope, WorkItem
+from zest.state import claims, live, logs
+
+NO_FLAGS = ir.Flag(0)
+
+
+def spec(name, params=()):
+    return TaskSpec(
+        id=ir.task_id(name),
+        full_path=name,
+        locator=ir.Locator("/z", "m", name),
+        kind=ir.Kind.TASK,
+        flags=NO_FLAGS,
+        name=name,
+        params=tuple(params),
+        links=(),
+    )
+
+
+def value(name):
+    return ParamSlot(name, ir.Role.VALUE, "", None, True, True)
+
+
+class Ask:
+    def convert(self, task, name, raw):
+        return encode(raw)
+
+    def each(self, callback, assignment):
+        return []
+
+
+HOLDER = claims.Holder("inv-other", "run-x", "", (), live.Identity("b", "n", 1, 1, "inv-other"))
+
+
+class Executor:
+    """Reports every item as finished at once; `outcome` is what it reports, `name` what it is called."""
+
+    capacity = Capacity({"cpus": 1})
+
+    def __init__(self, name="local", outcome=None):
+        self.name = name
+        self.outcome = outcome
+        self.started: list[WorkItem] = []
+        self._ended: list[End] = []
+        self.cancelled = 0
+
+    def start(self, item, amounts):
+        self.started.append(item)
+        handle = Handle(len(self.started), item)
+        outcome = self.outcome(item, len(self.started)) if self.outcome else "done"
+        if isinstance(outcome, ResultEnvelope) or outcome is None:
+            envelope = outcome
+        else:
+            envelope = ResultEnvelope(item.run, protocol.Status.OK, value=pickle.dumps(outcome))
+        self._ended.append(End(handle, envelope))
+        return handle
+
+    def poll(self, timeout):
+        ended, self._ended = self._ended, []
+        return ended
+
+    def cancel(self, handle):
+        self.cancelled += 1
+
+    def close(self):
+        pass
+
+
+class Planner:
+    """Answers from `answers`: a list per task of what `plan` returns in turn, the last repeating.
+
+    `claim_for` maps a task name to a function that makes its `Claim`; a task not in it claims nothing.
+    """
+
+    def __init__(self, graph, table, answers, claim_for):
+        self.graph = graph
+        self.table = table
+        self.answers = answers
+        self.claim_for = claim_for
+        self.plans = Counter()
+        self.items: list[scheduler.Start] = []
+
+    def _name(self, run_id):
+        return self.table[self.graph.runs[run_id].task].name
+
+    def plan(self, run_id, results):
+        name = self._name(run_id)
+        turn = self.plans[name]
+        self.plans[name] += 1
+        options = self.answers.get(name, [scheduler.Start()])
+        answer = options[min(turn, len(options) - 1)]
+        if isinstance(answer, scheduler.UpToDate):
+            return answer._replace(envelope=answer.envelope._replace(run=run_id))
+        return answer
+
+    def claim(self, run_id, results):
+        make = self.claim_for.get(self._name(run_id))
+        return make(run_id) if make else None
+
+    def demand(self, run_id):
+        return Demand({"cpus": 1}, {})
+
+    def typical_duration(self, run_id):
+        return 0.0
+
+    def item(self, run_id, results, start):
+        self.items.append(start)
+        return WorkItem(
+            "i", run_id, protocol.TaskRef("", ir.Locator("", "", ""), ()), self.log_path(run_id), claims=start.claims
+        )
+
+    def log_path(self, run_id):
+        return "/nonexistent/log"
+
+
+class Growth:
+    def fan_out(self, node, results):
+        return {}
+
+    def check_added(self, runs):
+        return None
+
+    def check_source(self, run_id, envelope):
+        return None
+
+
+class Events:
+    def __init__(self):
+        self.waiting_for: list[tuple[str, claims.Holder]] = []
+        self.records: list[tuple[str, logs.LogRecord]] = []
+        self.finished_runs: list[str] = []
+        self.failures: list[str] = []
+        self.started_runs: list[str] = []
+
+    def waiting(self, run_id, holder):
+        self.waiting_for.append((run_id, holder))
+
+    def started(self, run_id, terminal):
+        self.started_runs.append(run_id)
+
+    def record(self, run_id, record):
+        self.records.append((run_id, record))
+
+    def finished(self, run_id, envelope):
+        self.finished_runs.append(run_id)
+
+    def failed(self, run_id, error):
+        self.failures.append(error.message)
+
+
+class Gate:
+    """Claims for one task, kept in `log`: what was taken and released, and what the next `take` answers."""
+
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.taken = 0
+        self.released: list[tuple[claims.ClaimRef, ...]] = []
+
+    def __call__(self, run_id):
+        ref = claims.ClaimRef(claims.Kind.PATH, f"/out/{run_id}", f"id-{run_id}", "g")
+
+        def take():
+            self.taken += 1
+            outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            if callable(outcome):
+                outcome = outcome()
+            return claims.Taken((ref,)) if outcome == "taken" else claims.Held(outcome)
+
+        return scheduler.Claim(take, lambda refs: self.released.append(tuple(refs)))
+
+
+class Ran(NamedTuple):
+    summary: scheduler.Summary
+    executor: Executor
+    planner: Planner
+    events: Events
+    graph: object
+
+
+def run(specs, requested, answers=None, claim_for=None, executor=None, **kwargs):
+    table = {s.id: s for s in specs}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id(r) for r in requested])
+    executor = executor or Executor()
+    planner = Planner(graph, table, answers or {}, claim_for or {})
+    events = Events()
+    sched = scheduler.Scheduler(graph, table, expander, [executor], planner, Growth(), events, **kwargs)
+    summary = sched.run()
+    return Ran(summary, executor, planner, events, graph)
+
+
+@pytest.fixture(autouse=True)
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(scheduler, "CLAIM_RETRY_FIRST", 0.01)
+    monkeypatch.setattr(scheduler, "CLAIM_RETRY_LAST", 0.02)
+
+
+def the_only_run(graph):
+    (run_id,) = graph.runs
+    return run_id
+
+
+def test_a_run_takes_its_claims_before_it_starts_and_its_item_carries_them():
+    gate = Gate(["taken"])
+    ran = run([spec("a")], ["a"], claim_for={"a": gate})
+    assert gate.taken == 1
+    (item,) = ran.executor.started
+    assert [r.text for r in item.claims] == [f"/out/{the_only_run(ran.graph)}"]
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.DONE]
+
+
+def test_the_job_gives_the_claims_back_so_the_scheduler_does_not():
+    gate = Gate(["taken"])
+    run([spec("a")], ["a"], claim_for={"a": gate})
+    assert gate.released == []
+
+
+def test_a_run_that_writes_nothing_takes_no_claims():
+    ran = run([spec("a")], ["a"])
+    assert len(ran.executor.started) == 1
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.DONE]
+
+
+def test_an_up_to_date_run_takes_no_claims():
+    gate = Gate(["taken"])
+    envelope = ResultEnvelope("", protocol.Status.OK, restored=True)
+    ran = run([spec("a")], ["a"], answers={"a": [scheduler.UpToDate(envelope)]}, claim_for={"a": gate})
+    assert gate.taken == 0
+    assert ran.executor.started == []
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.DONE]
+
+
+def test_a_run_waits_while_a_claim_is_held_and_runs_once_it_is_free():
+    gate = Gate([HOLDER, HOLDER, "taken"])
+    ran = run([spec("a")], ["a"], claim_for={"a": gate})
+    assert gate.taken == 3
+    assert ran.events.waiting_for == [(the_only_run(ran.graph), HOLDER)]  # said once, not at every look
+    assert len(ran.executor.started) == 1
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.DONE]
+
+
+def test_a_run_is_decided_again_after_each_wait_so_a_stored_result_is_restored():
+    gate = Gate([HOLDER, "taken"])
+    stored = ResultEnvelope("", protocol.Status.OK, restored=True, entry="e")
+    answers = {"a": [scheduler.Start(), scheduler.UpToDate(stored)]}
+    ran = run([spec("a")], ["a"], answers=answers, claim_for={"a": gate})
+    assert ran.planner.plans["a"] == 2
+    assert ran.executor.started == []  # the holder's result was found, so nothing runs here
+    assert ran.events.finished_runs == [the_only_run(ran.graph)]
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.DONE]
+
+
+def test_a_run_that_holds_its_claims_is_decided_once_more_and_gives_them_back_when_it_is_up_to_date():
+    gate = Gate(["taken"])
+    stored = ResultEnvelope("", protocol.Status.OK, restored=True, entry="e")
+    answers = {"a": [scheduler.Start(), scheduler.UpToDate(stored)]}
+    ran = run([spec("a")], ["a"], answers=answers, claim_for={"a": gate})
+    assert ran.planner.plans["a"] == 2
+    assert ran.executor.started == []
+    assert len(gate.released) == 1
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.DONE]
+
+
+def test_the_scheduler_goes_on_with_other_runs_while_one_waits():
+    held = Gate([HOLDER, HOLDER, HOLDER, "taken"])
+    other_started_while_waiting = []
+
+    def check(item, count):
+        other_started_while_waiting.append(held.taken)
+        return "done"
+
+    executor = Executor(outcome=check)
+    ran = run([spec("slow"), spec("quick")], ["slow", "quick"], claim_for={"slow": held}, executor=executor)
+    assert len(ran.executor.started) == 2
+    assert other_started_while_waiting[0] < 4  # quick started before slow had its claim
+    assert set(ran.summary.status.values()) == {scheduler.RunStatus.DONE}
+
+
+def test_a_waiting_run_shows_what_the_holder_writes(tmp_path):
+    log = tmp_path / "holder.log"
+    writer = logs.LogWriter(str(log))
+    writer.write(logs.LogKind.STDOUT, b"from the holder\n")
+    writer.close()
+    holder = HOLDER._replace(log=str(log))
+    gate = Gate([holder, holder, "taken"])
+    ran = run([spec("a")], ["a"], claim_for={"a": gate})
+    shown = [(r, rec.data) for r, rec in ran.events.records]
+    assert shown == [(the_only_run(ran.graph), b"from the holder\n")]
+
+
+def test_a_claim_that_cannot_be_taken_fails_the_run_and_says_what_to_do():
+    gate = Gate([OSError("disk full")])
+    ran = run([spec("a")], ["a"], claim_for={"a": gate})
+    assert ran.executor.started == []
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.FAILED]
+    assert "disk full" in ran.events.failures[0]
+
+
+def test_a_run_that_cannot_work_out_its_claims_fails():
+    def broken(run_id):
+        raise OSError("no such directory")
+
+    ran = run([spec("a")], ["a"], claim_for={"a": broken})
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.FAILED]
+
+
+def test_claims_are_given_back_when_a_worker_ends_without_a_result():
+    gate = Gate(["taken"])
+    ran = run([spec("a")], ["a"], claim_for={"a": gate}, executor=Executor(outcome=lambda i, n: None))
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.FAILED]
+    assert len(gate.released) == 1
+
+
+def test_a_farm_job_that_ended_without_a_result_keeps_its_claims_until_they_expire():
+    gate = Gate(["taken"])
+    farm = Executor(name="farm", outcome=lambda i, n: None)
+    run([spec("a")], ["a"], claim_for={"a": gate}, executor=farm)
+    assert gate.released == []
+
+
+def test_a_run_whose_claims_were_taken_over_is_decided_again():
+    gate = Gate(["taken", HOLDER, "taken"])
+    lost = ResultEnvelope("", protocol.Status.CANCELLED)
+
+    def outcome(item, count):
+        return lost._replace(run=item.run) if count == 1 else "done"
+
+    ran = run([spec("a")], ["a"], claim_for={"a": gate}, executor=Executor(outcome=outcome))
+    assert len(ran.executor.started) == 2  # started, lost its claims, waited, started again
+    assert gate.taken == 3
+    assert len(gate.released) == 1  # what the first start held is let go
+    assert list(ran.summary.status.values()) == [scheduler.RunStatus.DONE]
+    assert ran.events.failures == []
+
+
+def test_a_restore_takes_its_claims_first_and_gives_them_back_when_it_is_done():
+    gate = Gate(["taken"])
+    order = []
+    done = ResultEnvelope("", protocol.Status.OK, restored=True)
+
+    def restoring():
+        order.append(("restore", gate.taken, len(gate.released)))
+        return done._replace(run=next(iter(graph_holder)))
+
+    graph_holder = []
+    table = {s.id: s for s in [spec("a")]}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id("a")])
+    graph_holder.extend(graph.runs)
+    planner = Planner(graph, table, {"a": [scheduler.Restore(restoring)]}, {"a": gate})
+    events = Events()
+    summary = scheduler.Scheduler(graph, table, expander, [Executor()], planner, Growth(), events).run()
+    assert order == [("restore", 1, 0)]  # the claims were held while it ran
+    assert len(gate.released) == 1  # and are given back after
+    assert list(summary.status.values()) == [scheduler.RunStatus.DONE]
+
+
+def test_runs_whose_claims_are_being_taken_keep_the_room_they_were_given():
+    """With room for one run, the second run's claims aren't asked for while the first run's are being taken."""
+    release = threading.Event()
+    asked = []
+
+    def make(run_id):
+        def take():
+            asked.append(run_id)
+            release.wait(5)
+            return claims.Taken((claims.ClaimRef(claims.Kind.PATH, f"/o/{run_id}", run_id, "g"),))
+
+        return scheduler.Claim(take, lambda refs: None)
+
+    each = (Each("n", EachKind.LIST, tuple(encode(i) for i in range(2))),)
+    consumer = spec("c", [ParamSlot("runs", ir.Role.NEEDS, "", None, True, False)])
+    consumer = consumer._replace(links=(Link("runs", ir.task_id("p"), each=each),))
+    table = {s.id: s for s in [spec("p", [value("n")]), consumer]}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id("c")])
+    planner = Planner(graph, table, {}, {"p": make})
+    executor = Executor()
+    sched = scheduler.Scheduler(graph, table, expander, [executor], planner, Growth(), Events())
+    asked_before_release = []
+
+    def free():
+        asked_before_release.append(len(asked))
+        release.set()
+
+    timer = threading.Timer(0.5, free)
+    timer.start()
+    try:
+        summary = sched.run()
+    finally:
+        timer.cancel()
+    assert asked_before_release == [1]  # the second run's claims were asked for only after the first run's came
+    assert len(asked) == 2
+    assert [i.run for i in executor.started][:1] == [asked[0]]
+    assert set(summary.status.values()) == {scheduler.RunStatus.DONE}
+
+
+def test_claims_that_are_held_when_the_scheduler_is_stopped_are_given_back():
+    gate = Gate(["taken"])
+    boom = RuntimeError("stop")
+
+    class Failing(Events):
+        def started(self, run_id, terminal):
+            raise boom
+
+    table = {s.id: s for s in [spec("a")]}
+    expander = Expander(table, {}, Ask())
+    graph = expander([ir.task_id("a")])
+    planner = Planner(graph, table, {}, {"a": gate})
+    sched = scheduler.Scheduler(graph, table, expander, [Executor()], planner, Growth(), Failing())
+    with pytest.raises(RuntimeError):
+        sched.run()
+    assert len(gate.released) == 1

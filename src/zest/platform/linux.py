@@ -20,6 +20,7 @@ from zest.platform._posix import (
     wait_stopped,
     window_size,
 )
+from zest.platform._posix import process_exists as _process_exists
 from zest.platform._posix import stop_tree as _stop_tree
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "open_pty",
     "pass_typing_through",
     "pid_namespace",
+    "process_exists",
     "process_start_time",
     "reap",
     "restore_mode",
@@ -106,6 +108,27 @@ def stop_tree(pid: int, grace: float = 3.0, proc: subprocess.Popen | None = None
         proc: The Popen object of `pid`, when the caller has one (see `_posix.stop_tree`).
     """
     _stop_tree(pid, descendants, grace, proc)
+
+
+def process_exists(pid: int) -> bool:
+    """Say whether a process is running, without collecting it when it is an exited child of ours.
+
+    A process that has exited and waits to be collected (a zombie) isn't running, so it doesn't count.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        True when the process exists and isn't a zombie; a stopped process counts.
+    """
+    if not _process_exists(pid):
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            data = f.read().decode(errors="replace")
+    except OSError:
+        return False
+    return data.rpartition(")")[2].split()[0] != "Z"
 
 
 def boot_id() -> str:

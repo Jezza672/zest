@@ -16,6 +16,7 @@ from types import FrameType
 from typing import NoReturn
 
 from zest.exec import procs, protocol, runtime
+from zest.state import claims
 
 CANCELLED = 130
 """The exit status of a job that stopped because the invocation was cancelled."""
@@ -131,8 +132,9 @@ def _on_signal(signum: int, frame: FrameType | None) -> NoReturn:
 
 
 def _stop() -> NoReturn:
-    """Stop every process the running task started, then end the job without storing anything."""
+    """Stop every process the running task started, give back the job's claims, then end the job without storing anything."""
     procs.stop_orphans()
+    claims.abandon()
     sys.stderr.flush()
     os._exit(CANCELLED)
 

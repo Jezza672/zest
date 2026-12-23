@@ -52,6 +52,28 @@ def is_alive(pid: int) -> bool:
     return True
 
 
+def process_exists(pid: int) -> bool:
+    """Say whether a process exists, without collecting it when it is an exited child of ours.
+
+    Another process's liveness is asked this way, because collecting a child would take its exit status away
+    from whoever started it.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        True when the process exists, including one that is stopped, one that this user may not signal and a
+        child that has exited but hasn't been collected.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def wait_stopped(pids: Iterable[int], timeout: float) -> list[int]:
     """Wait until none of some processes is alive, or the time runs out.
 

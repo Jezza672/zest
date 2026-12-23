@@ -81,8 +81,9 @@ class Workspace:
     def executor(self) -> LocalExecutor:
         """Start the local executor on first use.
 
-        The first use creates `.zest/`, registers this invocation as live and starts the first worker, so that
-        its start-up overlaps whatever the invocation does next. The executor is closed when the workspace exits.
+        The first use creates `.zest/`, registers this invocation as live, starts its heartbeat and starts the first
+        worker, so that its start-up overlaps whatever the invocation does next. The executor is closed when the
+        workspace exits.
 
         Returns:
             The executor.
@@ -91,7 +92,11 @@ class Workspace:
             StateError: `.zest/` can't be created, or its filesystem fails the probe.
         """
         layout.ensure(self.root)
-        self._stack.callback(live.unregister, live.register(self.layout, self.id))
+        record = live.register(self.layout, self.id)
+        self._stack.callback(live.unregister, record)
+        beat = live.Heartbeat(record)
+        beat.start()
+        self._stack.callback(beat.stop)
         run_dir = self.layout.run_dir(self.id)
         os.makedirs(run_dir, exist_ok=True)
         self._stack.callback(self._remove_run_dir, run_dir)

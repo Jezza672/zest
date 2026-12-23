@@ -23,6 +23,7 @@ from zest.session.planning import Planner
 from zest.session.ports import CommandLine, FailedRun, Rerun, Terminal
 from zest.session.workspace import Workspace
 from zest.state import logs
+from zest.state.claims import Holder
 from zest.state.logs import LogRecord
 
 
@@ -110,6 +111,27 @@ class RunEvents:
             run_id in self.graph.requested,
             terminal=terminal and capture.has_terminal(),
         )
+
+    def waiting(self, run_id: RunId, holder: Holder) -> None:
+        """Tell the terminal that a run waits for another invocation, whose output is shown as the run's own.
+
+        Names the `Unkeyed` values the holder was given that differ from this run's, because the output shown
+        was made with them.
+
+        Args:
+            run_id: The run.
+            holder: The invocation, run and values that hold the claim the run needs.
+        """
+        run = self.graph.runs[run_id]
+        name = self.zestfiles.specs[run.task].name
+        self.console.run_started(run_id, name, run.own, run_id in self.graph.requested)
+        ours = {param: enc.text for param, enc in run.assignment}
+        differing = [f"{param}={text}" for param, text, keyed in holder.values if not keyed and ours.get(param) != text]
+        if differing:
+            self.console.warning(
+                f"`{name}` is being run by another invocation with other values for {', '.join(differing)}. "
+                "They don't change what it makes, so the result is used here, and the output shown comes from that run"
+            )
 
     def record(self, run_id: RunId, record: LogRecord) -> None:
         """Show a log record.
