@@ -13,12 +13,28 @@ import queue
 import random
 import time
 import traceback
+import uuid
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
+from unittest import mock
 
 import faulty_fs
 
-from zest.state import atomic, claims, entries, fileindex, history, live, manifests
+from zest.platform import adapter
+from zest.state import (
+    atomic,
+    claims,
+    entries,
+    evict,
+    fileindex,
+    history,
+    live,
+    logs,
+    manifests,
+    restore,
+    tidy,
+    usage,
+)
 from zest.state.claims import Kind, Taken, Wanted
 from zest.state.entries import FileKind, NewEntry, OutFile, OutLocation
 from zest.state.layout import Layout
@@ -817,3 +833,389 @@ def claim_taker(crew: Crew, index: int, root: str, rounds: int, gates: Sequence[
         result = claims.take(layout, observer, [claims.Wanted(claims.Kind.PATH, f"/p{number}/x")], holder)
         won.append(isinstance(result, claims.Taken))
     return won
+
+
+# eviction, restore and the tidy-up -------------------------------------------------------------------------
+
+
+class Cache(NamedTuple):
+    """What `fill_cache` put in a project's cache."""
+
+    entries: dict[str, int]
+    """What each entry is charged, by its name (`<task id>/<key>`)."""
+    logs: dict[str, int]
+    """What each stored log is charged, by its id."""
+
+
+def fill_cache(root: str, scratch: str, count: int, log_count: int = 0, size: int = 6000) -> Cache:
+    """Store entries and logs in a project's cache and fold the usage records that say so into the totals.
+
+    The entries differ in how long their runs took, so that eviction has an order. Each has one inline file of `size`
+    bytes. The logs are referenced by nothing and are older than anything alive.
+
+    Args:
+        root: The project root.
+        scratch: A directory for the files the entries are made from.
+        count: How many entries to store.
+        log_count: How many stored logs to write.
+        size: The size of each entry's output file.
+
+    Returns:
+        What was stored.
+    """
+    layout = Layout(root)
+    os.makedirs(scratch, exist_ok=True)
+    stored: dict[str, int] = {}
+    added = []
+    for n in range(count):
+        task_id, key = f"task{n % 3}", f"{n:032x}"
+        source = os.path.join(scratch, f"src-{n}")
+        with open(source, "wb") as f:
+            f.write(payload(n % 250, size))
+        out = OutFile("f", FileKind.FILE, 0o644, size, b"d" * 32, None, source)
+        new = NewEntry(
+            f"/project/Zestfile.py:{task_id}", task_id, key, (), b"r" * 32, 1.0 + n, 1.0, None, (), b"v", (), {},
+            [OutLocation(os.path.join(scratch, "out"), (out,))],
+        )  # fmt: skip
+        found = entries.store(layout, new)
+        name = entries.entry_id(task_id, key)
+        stored[name] = found.size
+        added.append(usage.Added(name, found.size, 1.0 + n))
+    stored_logs: dict[str, int] = {}
+    os.makedirs(layout.sub("logs"), exist_ok=True)
+    for n in range(log_count):
+        log_id = f"log-{n}"
+        path = logs.stored_path(layout, log_id)
+        with open(path, "wb") as f:
+            f.write(payload(n, 5000))
+        os.utime(path, (1.0 + n, 1.0 + n))
+        charged = logs.charged(layout, log_id)
+        assert charged is not None
+        stored_logs[log_id] = charged
+    paths = tuple((f"task{n}", f"/project/Zestfile.py:task{n}") for n in range(3))
+    usage.write(
+        layout,
+        usage.UsageRecord(
+            "seed",
+            added=tuple(added),
+            logs_added=tuple(usage.Sized(i, c) for i, c in stored_logs.items()),
+            tasks=paths,
+        ),
+    )
+    assert usage.fold(layout) == 1
+    return Cache(stored, stored_logs)
+
+
+def evictor(crew: Crew, index: int, root: str, limit: int) -> evict.Evicted | None:
+    """Evict from the shared cache down to the low-water mark of `limit`, as an invocation that found it too big does.
+
+    Args:
+        crew: What the processes share.
+        index: The evictor's number, which names its usage record.
+        root: The project root.
+        limit: The `cache-size` setting in bytes.
+
+    Returns:
+        What it removed; None when the cache was under the limit.
+    """
+    layout = Layout(root)
+    return evict.evict(layout, live.Observer(layout), limit, f"evict-{index}", time.time())
+
+
+RESTORED = {"a.bin": 1, "b.bin": 2, "small.txt": 3}
+"""The files of the entry that the restore tests restore, with the byte each is made of."""
+LARGE_FILE = entries.LARGE + 4096
+"""The size of the large files of that entry."""
+
+
+def restorable_entry(source: str, location: str) -> NewEntry:
+    """Make a directory entry that restores two large files and a small one into a location.
+
+    Args:
+        source: A directory to make the files in.
+        location: The output location the entry restores to.
+
+    Returns:
+        What to hand to `entries.store`. Its run took so little time for its size that eviction removes it first.
+    """
+    files = [OutFile("", FileKind.DIR, 0o755)]
+    for rel, byte in RESTORED.items():
+        size = LARGE_FILE if rel.endswith(".bin") else 100
+        path = os.path.join(source, rel)
+        with open(path, "wb") as f:
+            f.write(payload(byte, size))
+        files.append(OutFile(rel, FileKind.FILE, 0o644, size, bytes([byte]) * 32, None, path))
+    return NewEntry(
+        "/project/Zestfile.py:task", TASK_ID, KEY, (), b"r" * 32, 0.001, 1.0, None, (), b"v", (), {},
+        [OutLocation(location, tuple(files))],
+    )  # fmt: skip
+
+
+def store_restorable(root: str, source: str, location: str) -> str:
+    """Store the entry of `restorable_entry` and write the usage record that says so.
+
+    Args:
+        root: The project root.
+        source: A directory to make the files in.
+        location: The output location the entry restores to.
+
+    Returns:
+        The entry's name.
+    """
+    layout = Layout(root)
+    os.makedirs(source, exist_ok=True)
+    stored = entries.store(layout, restorable_entry(source, location))
+    name = entries.entry_id(TASK_ID, KEY)
+    usage.write(
+        layout,
+        usage.UsageRecord(
+            f"stored-{uuid.uuid4().hex[:8]}",
+            added=(usage.Added(name, stored.size, 0.001),),
+            tasks=((TASK_ID, "/project/Zestfile.py:task"),),
+        ),
+    )
+    return name
+
+
+def check_location(location: str) -> int:
+    """Check that what is in a restored location is only whole files of the restored entry.
+
+    Args:
+        location: The output location.
+
+    Returns:
+        How many of the entry's files are there.
+
+    Raises:
+        AssertionError: A file isn't one the entry holds, or has other content than the entry gives it.
+    """
+    try:
+        names = os.listdir(location)
+    except FileNotFoundError:
+        return 0
+    for name in names:
+        assert name in RESTORED, f"{name} isn't a file of the entry"
+        with open(os.path.join(location, name), "rb") as f:
+            data = f.read()
+        size = LARGE_FILE if name.endswith(".bin") else 100
+        assert data == payload(RESTORED[name], size), f"{name} is torn: {len(data)} bytes"
+    return len(names)
+
+
+class Restores(NamedTuple):
+    """What a restoring process saw."""
+
+    hits: int
+    """How many restores completed."""
+    misses: int
+    """How many times the entry wasn't there to restore, or went while it was restored."""
+
+
+def restore_once(layout: Layout, location: str, run: str) -> bool:
+    """Restore the shared entry, and check what the restore left behind.
+
+    A restore that completes leaves the whole entry in the location and a manifest that names it. One that finds the
+    entry gone, or loses it half way, leaves a manifest that names no entry. Neither leaves a torn file.
+
+    Args:
+        layout: The project's `.zest/`.
+        location: The output location.
+        run: The run the restore is for.
+
+    Returns:
+        True when the restore completed; False when the entry was a miss.
+
+    Raises:
+        AssertionError: The location or its manifest is in a state that a restore doesn't leave.
+    """
+    name = entries.entry_id(TASK_ID, KEY)
+    found = entries.read(layout, TASK_ID, KEY)
+    if found is None:
+        check_location(location)
+        return False
+    try:
+        restore.restore(layout, found, run, name, {})
+    except entries.EntryGone:
+        made = manifests.read(layout, location)
+        assert made is not None and made.entry is None, "a restore that lost its entry names no entry"
+        check_location(location)
+        return False
+    made = manifests.read(layout, location)
+    assert made is not None and made.entry == name and made.state == manifests.ManifestState.WRITTEN
+    assert check_location(location) == len(RESTORED), "a restore that completed left a file out"
+    return True
+
+
+def restorer(crew: Crew, index: int, root: str, location: str) -> Restores:
+    """Restore the shared entry over and over until the other processes have finished, and check every outcome.
+
+    Args:
+        crew: What the processes share.
+        index: The restorer's number.
+        root: The project root.
+        location: The output location.
+
+    Returns:
+        How many restores completed and how many were misses.
+
+    Raises:
+        AssertionError: A location or a manifest was left in a state that a restore doesn't leave.
+    """
+    layout = Layout(root)
+    hits = misses = 0
+    while not crew.done.is_set() or hits + misses == 0:
+        if restore_once(layout, location, f"run-{index}-{hits + misses}"):
+            hits += 1
+        else:
+            misses += 1
+    return Restores(hits, misses)
+
+
+def gated_restorer(crew: Crew, index: int, root: str, location: str, rounds: int, gate: Any) -> Restores:
+    """Restore the shared entry once in each round, starting at the moment the cycler starts to evict it.
+
+    Args:
+        crew: What the processes share.
+        index: The restorer's number.
+        root: The project root.
+        location: The output location.
+        rounds: The number of rounds.
+        gate: A barrier for this process and the cycler, passed twice in each round: before the restore and after.
+
+    Returns:
+        How many restores completed and how many were misses.
+    """
+    layout = Layout(root)
+    hits = 0
+    for n in range(rounds):
+        gate.wait(30)
+        hits += restore_once(layout, location, f"run-{index}-{n}")
+        gate.wait(30)
+    return Restores(hits, rounds - hits)
+
+
+STAGGER = 0.0004
+"""How many more seconds than in the round before the cycler waits to evict, to meet the restore at another stage."""
+
+
+def cycler(crew: Crew, index: int, root: str, source: str, location: str, rounds: int, gate: Any) -> int:
+    """Store the shared entry and evict it again, round after round, while another process restores it.
+
+    Args:
+        crew: What the processes share.
+        index: The cycler's number.
+        root: The project root.
+        source: A directory to make the entry's files in.
+        location: The output location the entry restores to.
+        rounds: How many times to store and evict it.
+        gate: A barrier for this process and the restorer, passed twice in each round: when the entry is stored, and when
+            the eviction has finished.
+
+    Returns:
+        How many entries the evictions removed.
+    """
+    layout = Layout(root)
+    observer = live.Observer(layout)
+    removed = 0
+    for n in range(rounds):
+        store_restorable(root, source, location)
+        gate.wait(30)
+        # The eviction starts a little later in each round, so that it meets the restore at every stage of it.
+        start = time.perf_counter()
+        while time.perf_counter() - start < n * STAGGER:
+            pass
+        found = evict.evict(layout, observer, 1, f"cycle-{index}-{n}", time.time())
+        assert found is not None
+        removed += found.entries
+        gate.wait(30)
+    return removed
+
+
+def restore_stopping_at_the_second_file(
+    crew: Crew, index: int, root: str, location: str, reached: Any, evicted: Any
+) -> str:
+    """Restore the shared entry, and wait before the second large file is copied until the entry has been evicted.
+
+    Args:
+        crew: What the processes share.
+        index: The restorer's number.
+        root: The project root.
+        location: The output location.
+        reached: Set when the restore is about to copy its second large file.
+        evicted: Set by the evictor when it has removed the entry.
+
+    Returns:
+        "miss" when the restore reported that the entry went, and "hit" when it completed.
+    """
+    layout = Layout(root)
+    original = adapter.clone_file
+    copied = []
+
+    def clone(src: str, dst: str) -> None:
+        if copied:
+            reached.set()
+            assert evicted.wait(30), "the evictor didn't finish"
+        copied.append(dst)
+        original(src, dst)
+
+    found = entries.read(layout, TASK_ID, KEY)
+    assert found is not None
+    with mock.patch.object(adapter, "clone_file", clone):
+        try:
+            restore.restore(layout, found, f"run-{index}", entries.entry_id(TASK_ID, KEY), {})
+        except entries.EntryGone:
+            return "miss"
+    return "hit"
+
+
+def evictor_after(crew: Crew, index: int, root: str, reached: Any, evicted: Any) -> evict.Evicted | None:
+    """Evict everything once another process has signalled, then signal back.
+
+    Args:
+        crew: What the processes share.
+        index: The evictor's number.
+        root: The project root.
+        reached: Set by the restorer when it has started copying its files.
+        evicted: Set when the eviction has finished.
+
+    Returns:
+        What the eviction removed.
+    """
+    assert reached.wait(30), "the restorer didn't get to its second file"
+    try:
+        return evictor(crew, index, root, 1)
+    finally:
+        evicted.set()
+
+
+# tidy-up ---------------------------------------------------------------------------------------------------
+
+
+def tidier(crew: Crew, index: int, root: str, now: float) -> tidy.Tidied | None:
+    """Run the tidy-up as the detached process does.
+
+    Args:
+        crew: What the processes share.
+        index: The tidier's number.
+        root: The project root.
+        now: The time to tidy at.
+
+    Returns:
+        What it did; None when another tidy-up held the claim.
+    """
+    return tidy.run_exclusive(root, now)
+
+
+def stopped_invocation(root: str, name: str, path: str) -> None:
+    """Register a heartbeat and take a claim, and end, as an invocation that crashed leaves them.
+
+    Args:
+        root: The project root.
+        name: The invocation's id.
+        path: The path the invocation claims.
+    """
+    layout = Layout(root)
+    live.register(layout, name)
+    holder = claims.Holder(name, "run", "", (), live.identity(name))
+    taken = claims.take(layout, live.Observer(layout), [Wanted(Kind.PATH, path)], holder)
+    assert isinstance(taken, Taken)

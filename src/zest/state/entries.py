@@ -441,7 +441,10 @@ def _publish(layout: Layout, scratch: str, final: str, directory: bool, replace:
         if not directory and os.path.isfile(final):
             os.replace(scratch, final)
             return True
-        atomic.move_to_trash(layout.trash, final)
+        try:
+            atomic.move_to_trash(layout.trash, final)
+        except FileNotFoundError:
+            pass  # another writer replacing the same entry moved it first
     if directory:
         return atomic.publish_dir(scratch, final)
     return atomic.publish_link(scratch, final)

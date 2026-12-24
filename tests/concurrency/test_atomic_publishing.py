@@ -152,17 +152,10 @@ def test_directory_entries_replaced_by_many_processes_are_always_read_whole_and_
     sources = tmp_path / "sources"
     sources.mkdir()
     large = entries.LARGE + 4096
-    try:
-        stored, read = concurrency_workers.run_crew(
-            [(concurrency_workers.entry_writer, (str(tmp_path), str(sources), large, True))] * WRITERS,
-            [(concurrency_workers.replaced_directory_entry_reader, (str(tmp_path), large))] * READERS,
-        )
-    except AssertionError as error:
-        # `entries.store` with `replace` moves the old directory entry to `trash/`, and raises FileNotFoundError when
-        # another writer has moved it first. Any other failure is a real one.
-        if "FileNotFoundError" in str(error) and "move_to_trash" in str(error):
-            pytest.xfail("two writers replacing the same directory entry race in `atomic.move_to_trash`")
-        raise
+    stored, read = concurrency_workers.run_crew(
+        [(concurrency_workers.entry_writer, (str(tmp_path), str(sources), large, True))] * WRITERS,
+        [(concurrency_workers.replaced_directory_entry_reader, (str(tmp_path), large))] * READERS,
+    )
     assert any(published for _, published in stored)
     for seen in read:
         assert None not in seen  # the name can be absent while the old entry is moved away, but a file is never torn
