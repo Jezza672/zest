@@ -178,6 +178,8 @@ class Settings:
 
         Returns:
             The `scratch-dir` setting as an absolute path; None when none sets it, which means the temp directory.
+            A relative path starts from the project root, wherever `zest` was started and wherever the setting is
+            written, so the directories are always in the same place.
 
         Raises:
             UsageError: The setting isn't text.
@@ -187,7 +189,7 @@ class Settings:
             return None
         if not isinstance(found, str) or not found:
             raise UsageError(f"`scratch-dir` has to be {PATH_FORM}, not {found!r}")
-        return os.path.abspath(found)
+        return os.path.abspath(os.path.join(self.root, found))
 
     def _find(self, name: str, form: str, textual: bool = False) -> object | None:
         """Find where a setting is set and read its value.

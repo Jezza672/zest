@@ -20,7 +20,7 @@ from zest.exec.executors.local import LocalExecutor
 from zest.exec.executors.template import TemplateExecutor
 from zest.exec.protocol import TaskRef, WorkItem
 from zest.frontend.declarations import ExecutorDecl
-from zest.session.placement import Placement
+from zest.session.placement import ExecutorScopes, Placement
 from zest.state import logs
 from zest.state.layout import Layout
 from zest.surfaces.console import Console
@@ -121,7 +121,7 @@ def runs_on(*names, required=False):
 
 
 def placed(chosen=None, **executors):
-    return Placement(executors, Capacity({"cpus": 4}, max_jobs=4), chosen)
+    return Placement(ExecutorScopes({"/z": executors}, {}, "/z"), Capacity({"cpus": 4}, max_jobs=4), chosen)
 
 
 def test_an_interactive_run_goes_to_an_executor_with_an_interactive_template():

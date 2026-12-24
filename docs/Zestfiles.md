@@ -45,6 +45,7 @@ result.code   # exit code
 - `cwd=` sets the working directory for the command.
 - `env=` adds variables to the environment the command inherits. A value of `None` removes a variable.
 - `shell=` chooses the shell. Otherwise the system default is used.
+- When a task returns, Zest stops any process it left running, such as a daemon a command started, and warns that it did. Finding processes that detached relies on the platform (Linux can; macOS and Windows may miss some). A task that needs a process to outlive it should run in a different task or tool.
 
 Use a t-string to put values into a command. `sh` quotes each value for you, and expands a list (or any other iterable) into separate arguments:
 
@@ -254,6 +255,8 @@ Each time the task runs, Zest records the content of the matching files before a
 - If some of the files match that run's *before* state and the rest its *after* state, for example because you reverted one file, Zest restores the *after* state of the reverted ones.
 - Otherwise the task runs. In particular, it always runs on file content Zest hasn't seen before.
 
+A skipped task needs no cache entry, so evicting its entry doesn't stop the skip. If the task also has an output directory or `@creates` paths, Zest checks that they are intact on disk, and stops with an error when they have changed.
+
 Each change, therefore, is applied at most once per file state. That makes edits like "insert this block" safe to request again and again. A task that should apply again every time it's run, such as bumping a version number, should be `@always`. If you force a rerun of a `@modifies` task with `--rerun`, and Zest sees the files change again, it warns that running the task twice isn't the same as running it once.
 
 ## Rules for outputs
@@ -449,7 +452,7 @@ pools(licence_a=4)
 
 A pool's limit applies to the tasks of the Zestfile that declares it, but the amount in use is counted across the whole invocation. Say `cores/cpu` declares `pools(licence_a=6)` and `cores/gpu` declares `pools(licence_a=4)`. A `cores/gpu` task only starts if that keeps the number of licences in use at 4 or fewer, and a `cores/cpu` task if it keeps it at 6 or fewer. An included Zestfile that uses a pool without declaring it takes the limit from the Zestfile that includes it.
 
-A task that asks for more CPUs than an executor has runs on its own there, using all of them. If a task needs more of any other resource, including a pool, than any executor in use can give it, Zest reports an error before anything runs, naming the task and the resource. `--force` runs such a task anyway, on its own, ignoring the limits it exceeds.
+A task that asks for more CPUs than an executor has runs on its own there, using all of them. If a task needs more of any other resource, including a pool, than any executor in use can give it, Zest reports an error before anything runs, naming the task and the resource. `--force` doesn't change that.
 
 While tasks run, Zest shows a live status line of what is running. The tasks you named on the command line show their output as it happens. When more than one of them is running, each line starts with the task's name and parameters. The other tasks stay quiet unless they fail, in which case their output is printed when they finish. Every task's output is in its log (`--log`). An interactive run has the terminal to itself.
 
@@ -465,7 +468,7 @@ executor("farm",
          max_jobs=500)
 ```
 
-`{command}` is the command that runs the task, and the other placeholders are the task's `@uses` amounts. A template executor submits one job per task, and `max_jobs` limits how many tasks it has at once.
+`{command}` is the command that runs the task, and the other placeholders are the task's `@uses` amounts. A template executor submits one job per task, and `max_jobs` limits how many tasks it has at once. A task has to use every resource that a template of an executor it may go to has a placeholder for. This holds even when an earlier executor in `--on` could run the task without, so that the error shows before anything runs.
 
 An executor can also say what it has, in the same terms as `@uses`, for example `executor("bighost", ..., cpus=64, mem_gb=256)`. Zest then only gives it tasks that fit in what it has left. A resource an executor doesn't list is unlimited on it.
 
@@ -490,6 +493,7 @@ Zest calls `wait` from its own threads and makes every other call from one threa
 - The `executor` [setting](#settings), or `--on` on the command line, chooses the executors for an invocation, instead of each task's default: `--on=farm`, `--on=local,farm`, or `--on=all` for every executor, with `local` first. Zest puts each task on the first executor in the list that has room for it, so work spills from one to the next.
 - `@runs_on("farm", required=True)` is for tasks that only work on certain executors. They run only on those, whatever `--on` says. If none of them is in use, Zest reports an error before anything runs.
 - Sources always run locally, because Zest needs their results to plan. `@runs_on` on a source is an error.
+- An executor name means the one declared by the nearest Zestfile that declares it: the task's own Zestfile first, then the Zestfile that includes it, and so on out to the project's Zestfile. A Zestfile can therefore declare its own `farm` without changing what `farm` means for the rest of the project. A task whose Zestfile sees no executor of that name is an error before anything runs.
 - Interactive runs use the executor's `interactive` command or `submit_interactive`. If the executor doesn't have one, they run locally.
 - Pools such as licences are shared by all executors.
 - Ctrl-C cancels running jobs.
@@ -531,7 +535,7 @@ $ zest say_hello name=John times=2
 ## One set of values per invocation
 A `key=value` on the command line applies to every task in the invocation that has a parameter with that name, including dependencies. For example, `zest check_timing top=alu` passes `top` to both `synth` and `design_files`. A task's command-line parameters are therefore its own plus those of everything it depends on. `zest check_timing --help` lists them all, along with the task each one comes from.
 
-To give a value to just one task, or to just one included Zestfile, add a prefix: `synth.width=16`, `cmodel.top=model`.
+To give a value to just one task, or to just one included Zestfile, add a prefix: `synth.width=16`, `cmodel.top=model`. A prefix names the Zestfile's own tasks only, not those of the Zestfiles it includes: `outer.top=x` leaves `outer.inner.build` alone, and `outer.inner.top=x` sets it.
 
 Parameters link by name because they are command-line names. Tasks don't link by name (see [Dependencies](#dependencies)).
 
@@ -672,7 +676,7 @@ Settings apply to the whole project, so they are read only from the [project roo
 | `executor` | `--on` | each task's own | The executors to use, in order of preference: one name, a list such as `["local", "farm"]` (`--on=local,farm`), or `all`. See [Compute farms](#compute-farms). |
 | `local-resources` | | none | Other limits on the local machine, such as `{ mem_gb = 16 }`. See [Parallel jobs](#parallel-jobs). |
 | `output-dir` | | `zest-out` | Where default output directories go. A relative path is resolved next to each Zestfile. An absolute path gets each Zestfile's path within the project added beneath it. See [Output directories](#output-directories). |
-| `scratch-dir` | | the temp directory | Where `Scratch` directories go. |
+| `scratch-dir` | | the temp directory | Where `Scratch` directories go. A relative path starts from the project root. |
 
 # Command line
 ```console
@@ -694,7 +698,7 @@ $ zest <task>... [key=value]... [flags] [-- args]
 | `-j <n>` | Lets local tasks use `n` CPUs in total. This is the `cpus` [setting](#settings). |
 | `--on <executors>` | Runs tasks with the given executors, e.g. `--on=farm`, `--on=local,farm` or `--on=all`. This is the `executor` [setting](#settings). |
 | `--preset <name>` | Applies a preset. |
-| `--force` | Goes ahead where Zest would otherwise stop: restoring from the cache may replace or remove files that Zest has no copy of, and tasks that don't fit any executor in use run anyway, on their own. |
+| `--force` | Goes ahead where Zest would otherwise stop: restoring from the cache may replace or remove files that Zest has no copy of. |
 | `--cache [--clear]` | Shows cache usage. `--clear` empties the cache. |
 | `-C <dir>` | Runs as if `zest` were started in `<dir>`. |
 | `--completions <shell>` | Prints a tab-completion script for bash, zsh or fish. |
@@ -706,6 +710,8 @@ To load the completion script, put the line for your shell in its startup file:
 - fish: `zest --completions fish | source` in `~/.config/fish/config.fish`.
 
 Tab completion covers task names, parameter names and choice values, and completes `Path` values as files.
+
+Zest exits with 0 when everything succeeded, 1 when a task fails, 2 for an error found before any task runs (a mistake in a Zestfile or on the command line, a conflict between outputs, or a task that no executor can run), and 130 after Ctrl-C. An error that a task meets while it is being run, such as a restore that would replace a file Zest has no copy of, exits with 1.
 
 Zest doesn't ask questions while it runs. When something needs your decision, it stops with an error that says what to do. Warnings go to stderr, start with `warning:`, and don't change the exit status.
 

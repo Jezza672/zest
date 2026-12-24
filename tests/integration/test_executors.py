@@ -1052,3 +1052,88 @@ class TestPythonExecutor:
         assert r.ok, r
         assert project.count("ui") == 1
         assert project.count("py.submit") == 0
+
+
+class TestExecutorNamesInIncludedZestfiles:
+    """ "An executor name means the executor of the nearest Zestfile that declares it: the task's own Zestfile,
+    then the Zestfiles that include it, then the project's Zestfile." """
+
+    ROOT = """
+        from zest import executor, include, runs_on
+
+        executor("farm", submit="fake-farm --queue root --wait -- {command}")
+        lib = include("lib")
+
+        @runs_on("farm")
+        def top():
+            record("top")
+    """
+
+    LIB_WITH_FARM = """
+        from zest import executor, runs_on
+
+        executor("farm", submit="fake-farm --queue lib --wait -- {command}")
+
+        @runs_on("farm")
+        def inner():
+            record("inner")
+    """
+
+    LIB_WITHOUT_FARM = """
+        from zest import runs_on
+
+        @runs_on("farm")
+        def inner():
+            record("inner")
+    """
+
+    @staticmethod
+    def _queues(project):
+        return sorted(e["options"][1] for e in project.events("fake-farm.submit"))
+
+    def test_each_zestfile_uses_the_executor_it_declares(self, project):
+        project.zestfile(ACTIVITY + textwrap.dedent(self.ROOT))
+        project.zestfile(ACTIVITY + textwrap.dedent(self.LIB_WITH_FARM), dir="lib")
+        r = project.zest("top", "lib.inner")
+        assert r.ok, r
+        assert self._queues(project) == ["lib", "root"]
+        assert project.count("inner") == 1 and project.count("top") == 1
+
+    def test_an_included_zestfile_without_the_executor_uses_the_one_that_includes_it(self, project):
+        project.zestfile(ACTIVITY + textwrap.dedent(self.ROOT))
+        project.zestfile(ACTIVITY + textwrap.dedent(self.LIB_WITHOUT_FARM), dir="lib")
+        r = project.zest("lib.inner")
+        assert r.ok, r
+        assert self._queues(project) == ["root"]
+        assert project.count("inner") == 1
+
+    def test_a_name_that_no_zestfile_in_sight_declares_is_an_error_before_anything_runs(self, project):
+        project.zestfile(ACTIVITY + textwrap.dedent("from zest import include\nlib = include('lib')\n"))
+        project.zestfile(ACTIVITY + textwrap.dedent(self.LIB_WITHOUT_FARM), dir="lib")
+        r = project.zest("lib.inner")
+        assert not r.ok, r
+        assert "farm" in r.output, r
+        assert project.count("inner") == 0
+
+
+class TestPlaceholdersOfEveryExecutorInUse:
+    """ "A task has to use every resource that the template of each executor it may go to has a placeholder for,
+    even when an earlier executor in `--on` could run it without, so that the error shows before anything runs." """
+
+    def test_a_placeholder_the_task_doesnt_fill_is_an_error_before_anything_runs(self, project):
+        zestfile(
+            project,
+            """
+            from zest import executor
+
+            executor("farm", submit="fake-farm --mem {mem_gb}G --wait -- {command}")
+
+            def job():
+                record("job")
+        """,
+        )
+        r = project.zest("job", "--on=local,farm")
+        assert r.code == 2, r
+        assert "mem_gb" in r.output, r
+        assert project.count("job") == 0
+        assert project.zest("job").ok

@@ -791,7 +791,7 @@ def test_preset_flag(project):
 
 class TestForceFlag:
     """ "| `--force` | Goes ahead where Zest would otherwise stop: restoring from the cache may replace or remove
-    files that Zest has no copy of, and tasks that don't fit any executor in use run anyway, on their own. |" """
+    files that Zest has no copy of. |" """
 
     # gen/out.txt is a fixed-place output. Running with spec "A", then "B", then "A" again makes
     # the third run a cache hit that has to restore gen/out.txt over a file the user has edited.

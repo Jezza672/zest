@@ -100,6 +100,25 @@ def stop_orphans(grace: float = 1.0) -> None:
         adapter.stop_tree(pid, grace)
 
 
+def stop_left_behind(grace: float = 1.0) -> int:
+    """Stop the processes a task started and left running when it returned.
+
+    A worker runs one task at a time and a task's commands have ended when it returns, so every process below the
+    worker belongs to a task that has finished. These are detached processes such as daemons, which the worker
+    is a parent of because it is a subreaper (J7). Processes that have exited and wait to be collected aren't counted.
+
+    Args:
+        grace: How long to wait, in seconds, for a process to end before killing it.
+
+    Returns:
+        How many processes were running.
+    """
+    running = [pid for pid in adapter.descendants(os.getpid()) if adapter.process_exists(pid)]
+    for pid in running:
+        adapter.stop_tree(pid, grace)
+    return len(running)
+
+
 class Halted(BaseException):
     """Raised in a task that has to stop because its claims were taken over, or because the job was cancelled.
 
