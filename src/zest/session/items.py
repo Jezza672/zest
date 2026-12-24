@@ -92,7 +92,7 @@ class Pickles:
                 payload = pickle.dumps(value)
             except Exception:  # noqa: BLE001 -- any pickling failure means the worker converts it
                 payload = None
-            if not encoded.tag.startswith("unencodable:"):
+            if encoded.data:
                 self._pickled[key] = payload
         return payload
 

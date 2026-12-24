@@ -1539,10 +1539,9 @@ class TestEveryRunInTheGraphIsRunOrRestored:
 
 
 class TestKeyedValuesWithoutAnEncoding:
-    """ "A `str` is just a string" and the key is made of canonical values: a keyed parameter that holds an
-    object with no canonical encoding is keyed by a digest of the object's pickle, so the task is restored
-    while the pickle is unchanged and reruns when it changes. An object that can't be pickled is refused
-    before anything runs."""
+    """ "A default in a task's signature that Zest can't encode counts by a digest of its pickle": the task is
+    restored while the pickle is unchanged and reruns, with the new object, when it changes. A default that
+    can't be pickled is refused before anything runs."""
 
     SOURCE = """
         from pathlib import Path
@@ -1554,31 +1553,122 @@ class TestKeyedValuesWithoutAnEncoding:
                 self.tag = tag
 
         def build(opts: object = Opaque("one"), *, out: Out) -> Path:
-            record("build")
-            (out / "r.txt").write_text("r")
+            record("build", tag=opts.tag)
+            (out / "r.txt").write_text(opts.tag)
             return out / "r.txt"
     """
+
+    def _tags(self, project):
+        return [e["tag"] for e in project.events("build")]
 
     def test_an_unchanged_object_is_restored(self, project):
         _zf(project, self.SOURCE)
         assert project.zest("build").ok
+        where = project.zest("build", "--where").out
         r = project.zest("build")
         assert r.ok, r
-        assert project.count("build") == 1
+        assert self._tags(project) == ["one"]
+        assert project.zest("build", "--where").out == where
 
-    def test_a_changed_object_reruns(self, project):
+    def test_a_changed_object_reruns_with_the_new_object_in_another_directory(self, project):
         _zf(project, self.SOURCE)
         assert project.zest("build").ok
+        before = project.zest("build", "--where").out
         _zf(project, self.SOURCE.replace('Opaque("one")', 'Opaque("two")'))
         r = project.zest("build")
         assert r.ok, r
-        assert project.count("build") == 2
+        assert self._tags(project) == ["one", "two"]
+        assert project.zest("build", "--where").out != before
+
+    def test_an_object_in_a_list_counts_too(self, project):
+        _zf(
+            project,
+            self.SOURCE.replace('opts: object = Opaque("one")', 'opts: list = [Opaque("one")]').replace(
+                "opts.tag", "opts[0].tag"
+            ),
+        )
+        assert project.zest("build").ok
+        assert project.zest("build").ok
+        assert self._tags(project) == ["one"]
+
+    def test_a_dependency_receives_its_own_default_under_the_key_of_the_value_it_was_given(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out, needs
+            from zest_testing import record
+
+            class Opaque:
+                def __init__(self, tag):
+                    self.tag = tag
+
+            def leaf(opts: object = Opaque("leaf"), *, out: Out) -> Path:
+                record("leaf", tag=opts.tag)
+                (out / "r.txt").write_text(opts.tag)
+                return out / "r.txt"
+
+            def flow(opts: object = Opaque("flow"), leaf_result=needs(leaf), *, out: Out) -> Path:
+                record("flow", tag=opts.tag)
+                (out / "r.txt").write_text(opts.tag)
+                return out / "r.txt"
+            """,
+        )
+        assert project.zest("flow").ok
+        assert [e["tag"] for e in project.events("leaf")] == ["flow"]
 
     def test_a_cached_task_with_an_unpicklable_default_is_refused(self, project):
         _zf(project, self.SOURCE.replace('Opaque("one")', "lambda: 1"))
         r = project.zest("build")
         assert not r.ok, r
-        assert "build" in r.output and "opts" in r.output and "Unkeyed" in r.output, r
+        assert "build" in r.output and "opts" in r.output and "pickled" in r.output and "Unkeyed" in r.output, r
+        assert project.count("build") == 0
+
+    def test_an_unpicklable_default_is_fine_when_unkeyed(self, project):
+        _zf(
+            project,
+            self.SOURCE.replace("opts: object", "opts: Unkeyed[object]")
+            .replace('Opaque("one")', "lambda: 1")
+            .replace("opts.tag", "1")
+            .replace("from zest import Out", "from zest import Out, Unkeyed")
+            .replace("tag=1", "tag='x'")
+            .replace("write_text(1)", "write_text('x')"),
+        )
+        assert project.zest("build").ok
+        assert project.zest("build").ok
+        assert project.count("build") == 1
+
+    def test_a_shared_parameter_default_is_refused(self, project):
+        _zf(
+            project,
+            """
+            from pathlib import Path
+            from zest import Out, parameter
+            from zest_testing import record
+
+            class Opaque:
+                pass
+
+            @parameter
+            def board(name: object = Opaque()):
+                return name
+
+            def build(board, *, out: Out) -> Path:
+                record("build")
+                (out / "r.txt").write_text("r")
+                return out / "r.txt"
+            """,
+        )
+        r = project.zest("build")
+        assert not r.ok, r
+        assert "board" in r.output and "Unkeyed" in r.output, r
+        assert project.count("build") == 0
+
+    def test_a_bound_value_is_refused(self, project):
+        _zf(project, self.SOURCE + '\n        small = build.bind(opts=Opaque("bound"))\n')
+        r = project.zest("small")
+        assert not r.ok, r
+        assert "opts" in r.output, r
         assert project.count("build") == 0
 
 

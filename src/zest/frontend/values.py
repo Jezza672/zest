@@ -10,7 +10,6 @@ the same choice lists that `--help` and completion use.
 
 import hashlib
 import os
-import pickle
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import PurePath
@@ -170,7 +169,7 @@ def absolute(value: Any, directory: str) -> Any:  # noqa: ANN401 -- a value from
 def encode_value(value: Any, directory: str) -> Encoded:  # noqa: ANN401 -- a value from a Zestfile
     """Encode a default or bound value, with relative paths taken against a directory.
 
-    A value with no canonical encoding gets a stand-in that names its type.
+    A value with no canonical encoding gets a stand-in that names its type and carries a digest of its pickle.
 
     Args:
         value: The value.
@@ -199,6 +198,9 @@ def _stand_in(value: object) -> Encoded:
         A stand-in with a digest; with no bytes when the value can't be pickled.
     """
     name = type(value).__name__
+    # Deferred so that the commands that stop after loading don't import pickle (wiki Implementation, J45).
+    import pickle
+
     try:
         return unencodable(name, hashlib.sha256(pickle.dumps(value)).digest())
     except Exception:  # noqa: BLE001 -- any pickling failure leaves the value without a key
@@ -544,7 +546,7 @@ def default_encoding(slot: Slot, directory: str) -> Encoded | None:
         try:
             return encode_param(slot.shared.owner, slot.name, encode(absolute(slot.default, directory)))
         except NotEncodable:
-            return _stand_in(slot.default)
+            return unencodable(type(slot.default).__name__)
     return encode_value(slot.default, directory)
 
 

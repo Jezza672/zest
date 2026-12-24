@@ -557,7 +557,7 @@ The type hint decides how a value is read from the command line:
 | `X \| Y` | tried in order |
 | anything else | needs a `@parameter` to convert it |
 
-A parameter of a type that needs a `@parameter` but has none is an error only when a value for it is given on the command line, so a Zestfile that never sets it loads and runs as usual.
+A parameter of a type that needs a `@parameter` but has none is an error only when a value for it is given, on the command line, in a preset or in `zest.local.toml`, so a Zestfile that never sets it loads and runs as usual.
 
 Zest uses the choices from `Literal` and `Enum` for tab completion, `--help`, and "did you mean" errors.
 
@@ -599,7 +599,7 @@ def synth(top: str, jobs: Unkeyed[int] = 8, *, out: Out):
 
 Only do this when the outputs don't depend on the value - Zest doesn't have any way to check that this is correct for you.
 
-A value that Zest can't encode, such as an instance of a class you wrote, counts by a digest of its pickle. A task whose parameter holds such a value is restored while the pickle is unchanged and reruns when it changes. A pickle that differs from one run to the next, for example one that holds a set of strings, makes the task rerun needlessly. A value that can't be pickled is an error before anything runs, which says to use a simpler type, define a `@parameter`, or mark the parameter `Unkeyed`.
+A default in a task's signature that Zest can't encode, such as an instance of a class you wrote, counts by a digest of its pickle. A task with such a default is restored while the pickle is unchanged and reruns when it changes. The pickle holds the object's data, so it leaves out the code of the object's class or of a function it refers to, and the content of files it points to: use `@cached(version=...)` or a `Path` parameter for those. A pickle that differs from one run to the next, for example one that holds a set of strings, reruns the task needlessly, and gives each run a new output directory. A default that can't be pickled, and any value of this kind from `bind`, `needs(...)`, a preset or a `@parameter`, is an error before anything runs, which says to use a simpler type, define a `@parameter`, or mark the parameter `Unkeyed`.
 
 ## Presets and personal defaults
 A project with many parameters can define presets:
