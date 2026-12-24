@@ -19,6 +19,7 @@ from zest.core.errors import UsageError
 from zest.core.graph import Graph, Run
 from zest.core.ir import RunId, TaskSpec
 from zest.core.resources import Demand
+from zest.core.times import duration_text
 from zest.exec import protocol
 from zest.exec.protocol import ResultEnvelope, WorkItem
 from zest.exec.scheduler import Claim, Restore, Start, UpToDate
@@ -143,6 +144,8 @@ class Forecast(NamedTuple):
     """Names the earlier run that `changes` is relative to, such as "since the last run with these parameters"."""
     unchanged: str = ""
     """Says why the run has to run when `changes` is empty and the decision's reason doesn't say enough."""
+    last_took: float = 0.0
+    """How many seconds the earlier run that `changes` is relative to took. It is 0 when `changes` is empty."""
 
 
 def cacheable(spec: TaskSpec) -> bool:
@@ -652,7 +655,7 @@ class Planner:
             else f"compared with the last run of `{spec.name}`, which had other parameters"
         )
         if found:
-            return Forecast(decision, found, since)
+            return Forecast(decision, found, since, last_took=compared.record.duration)
         if modifies:
             return Forecast(decision)
         if compared.record.outcome == history.Outcome.FAILED and compared.same:
@@ -1411,7 +1414,8 @@ def _reason(forecast: Forecast, graph: Graph, specs: Mapping[str, TaskSpec], lim
         shown = forecast.changes if limit is None else forecast.changes[:limit]
         more = len(forecast.changes) - len(shown)
         text = "; ".join(shown) + (f"; and {more} more" if more else "")
-        return f"{text} {forecast.since}"
+        took = f" (last took {duration_text(forecast.last_took)})" if forecast.last_took > 0 else ""
+        return f"{text} {forecast.since}{took}"
     return forecast.unchanged or _REASONS[decision.reason]
 
 

@@ -14,6 +14,7 @@ from collections.abc import Generator, Iterable, Sequence
 from typing import TYPE_CHECKING, TextIO, cast
 
 from zest.core.encoding import Encoded
+from zest.core.times import duration_text
 from zest.surfaces import reports
 
 if TYPE_CHECKING:
@@ -497,7 +498,7 @@ class Console:
             saved: The seconds the restore saved.
         """
         with self._plain():
-            self.out.write(f"{label}  restored \u2014 ran {_ago(started)}, saved {_duration(saved)}\n")
+            self.out.write(f"{label}  restored \u2014 ran {_ago(started)}, saved {duration_text(saved)}\n")
             self.out.flush()
 
     def not_run(self, chain: str) -> None:
@@ -520,23 +521,6 @@ class Console:
         with self._plain():
             self.out.write(text)
             self.out.flush()
-
-
-def _duration(seconds: float) -> str:
-    """Word a length of time as `0s`, `45s`, `3m12s` or `2h04m`.
-
-    Args:
-        seconds: The length in seconds.
-
-    Returns:
-        The wording.
-    """
-    total = max(0, round(seconds))
-    if total < 60:
-        return f"{total}s"
-    if total < 3600:
-        return f"{total // 60}m{total % 60:02d}s"
-    return f"{total // 3600}h{(total % 3600) // 60:02d}m"
 
 
 def _ago(started: float) -> str:
