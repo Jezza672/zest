@@ -5,6 +5,7 @@ Each test or class docstring quotes the sentence(s) of the guide that it checks.
 as JSON, so quoting and expansion can be checked.
 """
 
+import subprocess
 from pathlib import Path
 
 HEAD = """
@@ -428,3 +429,45 @@ class TestQuotingWarnings:
         r = self._run(project, "t\"fake-tool argv 'literal text' {v}\"", 'v = "x"')
         assert r.ok, r
         assert "warning:" not in r.output.lower(), r
+
+
+class TestProcessesLeftBehind:
+    """ "When a task returns, Zest stops any process it left running, such as a daemon a command started, and
+    warns that it did." """
+
+    def _daemon_zestfile(self, project, ending: str) -> None:
+        project.zestfile(
+            HEAD
+            + f"""
+    def daemon():
+        sh("setsid sleep 300 > /dev/null 2>&1 & echo $! > daemon.pid")
+        {ending}
+"""
+        )
+
+    def test_a_daemon_is_stopped_with_a_warning(self, project):
+        self._daemon_zestfile(project, "record('done')")
+        r = project.zest("daemon")
+        assert r.ok, r
+        assert "left 1 process running" in r.output and "stopped them" in r.output, r
+        assert not _alive(int(project.read("daemon.pid")))
+
+    def test_a_task_that_fails_leaves_nothing_running_either(self, project):
+        self._daemon_zestfile(project, "raise RuntimeError('boom')")
+        r = project.zest("daemon")
+        assert not r.ok, r
+        assert "left 1 process running" in r.output, r
+        assert not _alive(int(project.read("daemon.pid")))
+
+    def test_a_task_that_leaves_nothing_running_gets_no_warning(self, project):
+        project.zestfile(HEAD + "\n    def quiet():\n        sh('true')\n")
+        r = project.zest("quiet")
+        assert r.ok, r
+        assert "left" not in r.output, r
+
+
+def _alive(pid: int) -> bool:
+    """Say whether a process is running, a process that has exited and waits to be collected not counting."""
+    found = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    state = found.stdout.strip()
+    return bool(state) and not state.startswith("Z")

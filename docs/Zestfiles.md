@@ -45,6 +45,7 @@ result.code   # exit code
 - `cwd=` sets the working directory for the command.
 - `env=` adds variables to the environment the command inherits. A value of `None` removes a variable.
 - `shell=` chooses the shell. Otherwise the system default is used.
+- When a task returns, Zest stops any process it left running, such as a daemon a command started, and warns that it did. A task that needs a process to outlive it should run in a different task or tool.
 
 Use a t-string to put values into a command. `sh` quotes each value for you, and expands a list (or any other iterable) into separate arguments:
 
