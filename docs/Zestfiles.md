@@ -468,7 +468,7 @@ executor("farm",
          max_jobs=500)
 ```
 
-`{command}` is the command that runs the task, and the other placeholders are the task's `@uses` amounts. A template executor submits one job per task, and `max_jobs` limits how many tasks it has at once.
+`{command}` is the command that runs the task, and the other placeholders are the task's `@uses` amounts. A template executor submits one job per task, and `max_jobs` limits how many tasks it has at once. A task has to use every resource that the template of each executor it may go to has a placeholder for, even when an earlier executor in `--on` could run it without, so that the error shows before anything runs.
 
 An executor can also say what it has, in the same terms as `@uses`, for example `executor("bighost", ..., cpus=64, mem_gb=256)`. Zest then only gives it tasks that fit in what it has left. A resource an executor doesn't list is unlimited on it.
 
@@ -535,7 +535,7 @@ $ zest say_hello name=John times=2
 ## One set of values per invocation
 A `key=value` on the command line applies to every task in the invocation that has a parameter with that name, including dependencies. For example, `zest check_timing top=alu` passes `top` to both `synth` and `design_files`. A task's command-line parameters are therefore its own plus those of everything it depends on. `zest check_timing --help` lists them all, along with the task each one comes from.
 
-To give a value to just one task, or to just one included Zestfile, add a prefix: `synth.width=16`, `cmodel.top=model`.
+To give a value to just one task, or to just one included Zestfile, add a prefix: `synth.width=16`, `cmodel.top=model`. A prefix names the Zestfile's own tasks only, not those of the Zestfiles it includes: `outer.top=x` leaves `outer.inner.build` alone, and `outer.inner.top=x` sets it.
 
 Parameters link by name because they are command-line names. Tasks don't link by name (see [Dependencies](#dependencies)).
 

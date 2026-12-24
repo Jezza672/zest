@@ -382,3 +382,54 @@ class TestNearestZestfile:
         # Control: the nearest Zestfile's own task does run from there.
         assert project.zest("sub_task", cwd="sub/deeper").ok
         assert project.count("sub_task") == 1
+
+
+class TestValuePrefixesAcrossIncludes:
+    """ "A prefix names the Zestfile's own tasks only, not those of the Zestfiles it includes: `outer.top=x` leaves
+    `outer.inner.build` alone, and `outer.inner.top=x` sets it." """
+
+    TASKS = """
+        from zest_testing import record
+
+        def {name}(top: str = "default"):
+            record("{name}", top=top)
+    """
+
+    def _nested(self, project) -> None:
+        project.zestfile(self.TASKS.format(name="build"), dir="outer/inner")
+        project.zestfile(
+            """
+            from zest import include
+            from zest_testing import record
+
+            inner = include("inner")
+
+            def outer_task(top: str = "default"):
+                record("outer_task", top=top)
+        """,
+            dir="outer",
+        )
+        project.zestfile("""
+            from zest import include
+
+            outer = include("outer")
+        """)
+
+    def test_a_prefix_reaches_the_tasks_of_that_zestfile(self, project):
+        self._nested(project)
+        r = project.zest("outer.outer_task", "outer.top=x")
+        assert r.ok, r
+        assert project.events("outer_task")[0]["top"] == "x"
+
+    def test_a_prefix_doesnt_reach_the_zestfiles_that_zestfile_includes(self, project):
+        self._nested(project)
+        r = project.zest("outer.inner.build", "outer.top=x")
+        assert not r.ok, r
+        assert project.count("build") == 0
+        assert "outer.top" in r.output, r
+
+    def test_the_prefix_of_the_inner_zestfile_does(self, project):
+        self._nested(project)
+        r = project.zest("outer.inner.build", "outer.inner.top=x")
+        assert r.ok, r
+        assert project.events("build")[0]["top"] == "x"

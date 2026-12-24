@@ -1114,3 +1114,26 @@ class TestExecutorNamesInIncludedZestfiles:
         assert not r.ok, r
         assert "farm" in r.output, r
         assert project.count("inner") == 0
+
+
+class TestPlaceholdersOfEveryExecutorInUse:
+    """ "A task has to use every resource that the template of each executor it may go to has a placeholder for,
+    even when an earlier executor in `--on` could run it without, so that the error shows before anything runs." """
+
+    def test_a_placeholder_the_task_doesnt_fill_is_an_error_before_anything_runs(self, project):
+        zestfile(
+            project,
+            """
+            from zest import executor
+
+            executor("farm", submit="fake-farm --mem {mem_gb}G --wait -- {command}")
+
+            def job():
+                record("job")
+        """,
+        )
+        r = project.zest("job", "--on=local,farm")
+        assert r.code == 2, r
+        assert "mem_gb" in r.output, r
+        assert project.count("job") == 0
+        assert project.zest("job").ok
