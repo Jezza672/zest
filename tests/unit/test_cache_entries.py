@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from zest.core import decide, ir
-from zest.state import entries, facts, logs, restore
+from zest.state import atomic, entries, facts, logs, restore
 from zest.state.layout import create_root
 
 
@@ -174,6 +174,52 @@ def test_a_replacing_store_can_change_between_a_file_and_a_directory(layout, tmp
     assert os.path.isdir(entries.entry_path(layout, "tid", "ab" * 32))
     entries.store(layout, new_entry(layout), replace=True)
     assert os.path.isfile(entries.entry_path(layout, "tid", "ab" * 32))
+
+
+def _directory_entry(layout, tmp_path, value):
+    big = out_file(tmp_path, "big", b"y" * entries.LARGE)
+    return new_entry(layout, [entries.OutLocation(str(tmp_path / "o"), (big,))], value=value)
+
+
+def test_a_replacing_store_goes_on_when_another_writer_moved_the_old_directory_entry_first(
+    layout, tmp_path, monkeypatch
+):
+    entries.store(layout, _directory_entry(layout, tmp_path, b"old"))
+    real = atomic.move_to_trash
+
+    def rival_moves_it_first(trash, path):
+        real(trash, path)
+        return real(trash, path)  # the entry is gone now, as it is when another writer got to it first
+
+    monkeypatch.setattr(atomic, "move_to_trash", rival_moves_it_first)
+    assert entries.store(layout, _directory_entry(layout, tmp_path, b"new"), replace=True).published
+    entry = entries.read(layout, "tid", "ab" * 32)
+    assert entry is not None and entry.value == b"new"
+    assert os.listdir(layout.tmp) == []
+
+
+def test_a_replacing_store_leaves_the_entry_of_a_writer_that_published_after_it_moved_the_old_one(
+    layout, tmp_path, monkeypatch
+):
+    entries.store(layout, _directory_entry(layout, tmp_path, b"old"))
+    real = atomic.move_to_trash
+    final = entries.entry_path(layout, "tid", "ab" * 32)
+
+    def rival_replaces_it(trash, path):
+        real(trash, path)
+        rival = os.path.join(layout.tmp, "rival")
+        os.mkdir(rival)
+        with open(os.path.join(rival, "content"), "wb") as f:
+            f.write(b"rival")
+        assert atomic.publish_dir(rival, final)
+        raise FileNotFoundError(path)  # the old entry that this writer meant to move is gone
+
+    monkeypatch.setattr(atomic, "move_to_trash", rival_replaces_it)
+    stored = entries.store(layout, _directory_entry(layout, tmp_path, b"new"), replace=True)
+    assert not stored.published
+    with open(os.path.join(final, "content"), "rb") as f:
+        assert f.read() == b"rival"
+    assert os.listdir(layout.tmp) == []
 
 
 def test_publishing_leaves_nothing_in_tmp(layout, tmp_path):
