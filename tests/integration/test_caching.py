@@ -1545,7 +1545,7 @@ class TestKeyedValuesWithoutAnEncoding:
 
     SOURCE = """
         from pathlib import Path
-        from zest import Out
+        from zest import Out, presets
         from zest_testing import record
 
         class Opaque:
@@ -1581,41 +1581,72 @@ class TestKeyedValuesWithoutAnEncoding:
         assert project.zest("build", "--where").out != before
 
     def test_an_object_in_a_list_counts_too(self, project):
-        _zf(
-            project,
-            self.SOURCE.replace('opts: object = Opaque("one")', 'opts: list = [Opaque("one")]').replace(
-                "opts.tag", "opts[0].tag"
-            ),
+        listed = self.SOURCE.replace('opts: object = Opaque("one")', 'opts: list = [Opaque("one")]').replace(
+            "opts.tag", "opts[0].tag"
         )
+        _zf(project, listed)
         assert project.zest("build").ok
         assert project.zest("build").ok
         assert self._tags(project) == ["one"]
+        _zf(project, listed.replace('Opaque("one")', 'Opaque("two")'))
+        assert project.zest("build").ok
+        assert self._tags(project) == ["one", "two"]
 
-    def test_a_dependency_receives_its_own_default_under_the_key_of_the_value_it_was_given(self, project):
+    FLOW = """
+        from pathlib import Path
+        from zest import Out, needs
+        from zest_testing import record
+
+        class Opaque:
+            def __init__(self, tag):
+                self.tag = tag
+
+        def leaf(opts: object = Opaque("leaf"), *, out: Out) -> Path:
+            record("leaf", tag=opts.tag)
+            (out / "r.txt").write_text(opts.tag)
+            return out / "r.txt"
+
+        def flow(opts: object = Opaque("flow"), leaf_result=needs(leaf), *, out: Out) -> Path:
+            record("flow", tag=opts.tag)
+            (out / "r.txt").write_text(opts.tag)
+            return out / "r.txt"
+    """
+
+    def test_a_dependency_receives_the_object_its_dependant_passes_down(self, project):
+        _zf(project, self.FLOW)
+        assert project.zest("flow").ok
+        assert project.zest("leaf").ok
+        assert project.zest("flow").ok
+        _zf(project, self.FLOW.replace('Opaque("flow")', 'Opaque("flow2")'))
+        assert project.zest("flow").ok
+        assert [e["tag"] for e in project.events("leaf")] == ["flow", "leaf", "flow2"]
+
+    def test_the_key_follows_the_object_when_the_output_location_does_not(self, project):
+        fixed = self.SOURCE.replace("out: Out)", 'out: Out = "build/fixed")')
+        _zf(project, fixed)
+        assert project.zest("build").ok
+        _zf(project, fixed.replace('Opaque("one")', 'Opaque("two")'))
+        assert project.zest("build").ok
+        assert self._tags(project) == ["one", "two"]
+
+    def test_a_sentinel_default_is_the_object_in_the_signature(self, project):
         _zf(
             project,
             """
-            from pathlib import Path
-            from zest import Out, needs
-            from zest_testing import record
+            from zest import Unkeyed
 
-            class Opaque:
-                def __init__(self, tag):
-                    self.tag = tag
+            _UNSET = object()
 
-            def leaf(opts: object = Opaque("leaf"), *, out: Out) -> Path:
-                record("leaf", tag=opts.tag)
-                (out / "r.txt").write_text(opts.tag)
-                return out / "r.txt"
+            def plain(opts=_UNSET):
+                print("same" if opts is _UNSET else "copy")
 
-            def flow(opts: object = Opaque("flow"), leaf_result=needs(leaf), *, out: Out) -> Path:
-                record("flow", tag=opts.tag)
-                (out / "r.txt").write_text(opts.tag)
-                return out / "r.txt"
+            def unkeyed(opts: Unkeyed[object] = _UNSET):
+                print("same" if opts is _UNSET else "copy")
             """,
         )
-        assert project.zest("flow").ok
-        assert [e["tag"] for e in project.events("leaf")] == ["flow"]
+        for task in ("plain", "unkeyed"):
+            r = project.zest(task)
+            assert r.ok and "same" in r.out, r
 
     def test_a_cached_task_with_an_unpicklable_default_is_refused(self, project):
         _zf(project, self.SOURCE.replace('Opaque("one")', "lambda: 1"))
@@ -1627,12 +1658,16 @@ class TestKeyedValuesWithoutAnEncoding:
     def test_an_unpicklable_default_is_fine_when_unkeyed(self, project):
         _zf(
             project,
-            self.SOURCE.replace("opts: object", "opts: Unkeyed[object]")
-            .replace('Opaque("one")', "lambda: 1")
-            .replace("opts.tag", "1")
-            .replace("from zest import Out", "from zest import Out, Unkeyed")
-            .replace("tag=1", "tag='x'")
-            .replace("write_text(1)", "write_text('x')"),
+            """
+            from pathlib import Path
+            from zest import Out, Unkeyed
+            from zest_testing import record
+
+            def build(opts: Unkeyed[object] = lambda: 1, *, out: Out) -> Path:
+                record("build")
+                (out / "r.txt").write_text("r")
+                return out / "r.txt"
+            """,
         )
         assert project.zest("build").ok
         assert project.zest("build").ok
@@ -1668,7 +1703,14 @@ class TestKeyedValuesWithoutAnEncoding:
         _zf(project, self.SOURCE + '\n        small = build.bind(opts=Opaque("bound"))\n')
         r = project.zest("small")
         assert not r.ok, r
-        assert "opts" in r.output, r
+        assert "opts" in r.output and "build" in r.output and "Opaque" in r.output and "@parameter" in r.output, r
+        assert project.count("build") == 0
+
+    def test_a_preset_value_is_refused(self, project):
+        _zf(project, self.SOURCE + '\n        presets(fast=dict(opts=Opaque("p")))\n')
+        r = project.zest("build", "--preset", "fast")
+        assert not r.ok, r
+        assert "opts" in r.output and "Opaque" in r.output, r
         assert project.count("build") == 0
 
 

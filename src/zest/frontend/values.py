@@ -198,7 +198,7 @@ def _stand_in(value: object) -> Encoded:
         A stand-in with a digest; with no bytes when the value can't be pickled.
     """
     name = type(value).__name__
-    # Deferred so that the commands that stop after loading don't import pickle (wiki Implementation, J45).
+    # Deferred so that the commands that stop after loading don't import pickle (wiki Architecture-justifications, J45).
     import pickle
 
     try:

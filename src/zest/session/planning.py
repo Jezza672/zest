@@ -100,7 +100,7 @@ def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
             kind = enc.tag.partition(":")[2]
             raise NotEncodable(
                 f"`{spec.name}` is cached, but its parameter `{name}` holds a value of type `{kind}` that can't be "
-                "pickled, so it can't be part of a cache key\n"
+                "part of a cache key: it can't be pickled, or it is the default of a `@parameter` function's argument\n"
                 "use a str, number, bool, Path, Enum or a list, tuple, dict or set of those, "
                 "define a `@parameter`, or mark the parameter `Unkeyed`"
             )
