@@ -227,6 +227,16 @@ def test_a_fold_that_cant_write_the_totals_leaves_the_records_it_claimed_and_the
     assert os.listdir(lay.sub("usage")) == []
 
 
+def test_a_removal_folded_before_the_record_that_stored_the_entry_leaves_nothing_charged(lay):
+    usage.write(lay, usage.UsageRecord("inv-1.evicted", removed=(usage.Sized("t/aa", 4096),), tasks=(("t", "/p:t"),)))
+    assert usage.fold(lay) == 1
+    assert usage.cache_size(lay) == 0
+    record(lay, "inv-1", [("t", "aa", 4096)])
+    assert usage.fold(lay) == 1
+    assert usage.read_totals(lay)["t"].size == 0
+    assert usage.cache_size(lay) == 0
+
+
 def test_a_second_fold_finds_nothing_left(lay):
     record(lay, "inv-1", [("t", "aa", 4096)])
     assert usage.fold(lay) == 1
@@ -533,7 +543,7 @@ def test_after_the_entries_the_log_of_an_evicted_entry_goes_before_an_older_log_
     ]
     record(lay, "inv-fill", sizes)
     put_log(lay, "log-a", 4096, age=10)
-    put_log(lay, "log-b", 4096, age=10)
+    put_log(lay, "log-b", 4096, age=20)
     put_log(lay, "log-history", 4096, age=300)
     history_for(lay, "asg", "log-history")
     usage.write(

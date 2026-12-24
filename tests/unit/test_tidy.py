@@ -272,9 +272,18 @@ def test_it_removes_the_heartbeats_of_stopped_processes_and_keeps_live_ones(lay,
     dead = invocation_name(NOW - 60, 300)
     beat(lay, alive, 100)
     beat(lay, dead, 300)
+    age(os.path.join(lay.live, dead), NOW - 2 * DAY)
     tidy.tidy(lay, watcher, NOW)
     assert os.path.exists(os.path.join(lay.live, alive))
     assert not os.path.exists(os.path.join(lay.live, dead))
+
+
+def test_it_keeps_a_recent_heartbeat_of_a_stopped_process_for_the_runs_that_took_over_its_claim(lay, watcher):
+    dead = invocation_name(NOW - 60, 300)
+    beat(lay, dead, 300)
+    age(os.path.join(lay.live, dead), NOW - 60)
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(os.path.join(lay.live, dead))
 
 
 def test_it_keeps_the_heartbeat_of_a_process_on_another_machine(lay, watcher):

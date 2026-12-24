@@ -991,6 +991,8 @@ def sweep(layout: Layout, observer: live.Observer, limit: int, older_than: float
         if removed >= limit:
             break
         path = os.path.join(layout.claims, name)
+        if ".tmp-" in name:
+            continue
         if name.startswith("c-"):
             found = _read(path)
             if isinstance(found, Record) and observer.stopped(found.holder.who, older_than):

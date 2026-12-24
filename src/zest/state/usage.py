@@ -283,7 +283,8 @@ def _bump(
 def settled(totals: Totals) -> Totals:
     """Bring totals that went below zero while records were added back to zero.
 
-    A record can name an entry that was removed twice, for example by a clear that raced with an eviction.
+    A total is below zero while a record that removes an entry is folded before the record that stored it, or when
+    an entry was removed twice, for example by a clear that raced with an eviction.
 
     Args:
         totals: The totals after every record was added.
@@ -455,8 +456,9 @@ def _finish(layout: Layout, totals: dict[str, Totals], batch: str, claimed: list
         batch: The batch's id.
         claimed: The claimed records' files.
     """
+    # The totals are written as they add up, even below zero: a removal can be folded before the record that stored
+    # the entry, and only `current` brings what is read back to zero.
     for name in _merge(totals, batch, _read_all(claimed)):
-        totals[name] = settled(totals[name])
         _write_totals(layout, name, totals[name])
     for path in claimed:
         atomic.fs.unlink(path)

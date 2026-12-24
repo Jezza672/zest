@@ -303,6 +303,8 @@ def _interrupted_writes(where: Layout, observer: live.Observer, now: float, floo
         where.sub("state", "tasks"),
         where.sub("logs"),
         os.path.join(where.code, "src"),
+        os.path.join(where.code, "digests"),
+        where.claims,
         where.sub("rescued"),
         where.sub("usage"),
         where.live,
@@ -567,7 +569,9 @@ def _claims(where: Layout, observer: live.Observer, now: float, floor: float, ag
 def _heartbeats(where: Layout, observer: live.Observer, now: float, floor: float, ages: Ages) -> int:
     """Remove the heartbeats of processes known to have stopped.
 
-    A heartbeat from another machine goes when it hasn't been written for `ages.leftover`.
+    A heartbeat goes only when it hasn't been written for `ages.leftover`, including one from this machine. A run
+    that took over a stopped run's claim compares that run's heartbeat with what it was then, and a heartbeat
+    removed meanwhile would make the run discard its result.
 
     Args:
         where: The project's `.zest/`.
@@ -583,6 +587,7 @@ def _heartbeats(where: Layout, observer: live.Observer, now: float, floor: float
     for name in _names(where.live):
         if removed >= ages.slice:
             break
-        if observer.beat_stopped(name, now - ages.leftover):
-            removed += _delete(os.path.join(where.live, name))
+        path = os.path.join(where.live, name)
+        if _older(path, now - ages.leftover) and observer.beat_stopped(name, now - ages.leftover):
+            removed += _delete(path)
     return removed
