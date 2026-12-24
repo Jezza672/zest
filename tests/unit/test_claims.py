@@ -689,3 +689,45 @@ def test_a_release_that_fails_leaves_the_claim_and_does_not_raise(layout, watche
     monkeypatch.setattr(claims, "release", lambda *a, **k: (_ for _ in ()).throw(OSError(5, "Input/output error")))
     result.release()
     assert live.read_beat(layout, "inv-a.run-a") is None
+
+
+# the sweep ------------------------------------------------------------------------------------------------------
+
+
+def test_a_sweep_removes_a_dead_holders_claim_with_its_markers_and_leaves_a_live_ones(layout, watcher):
+    dead = take(layout, watcher, [path("/p/a/b")], holder(pid=300, invocation="inv-dead"))
+    alive = take(layout, watcher, [path("/q/c")], holder(pid=100, invocation="inv-live"))
+    assert isinstance(dead, Taken) and isinstance(alive, Taken)
+    before = listing(layout)
+    assert len([n for n in before if n.startswith("m-")]) == 3 + 2
+    assert claims.sweep(layout, watcher, 100, time.time() - 3600) >= 1
+    left = listing(layout)
+    assert len([n for n in left if n.startswith("c-")]) == 1
+    assert len([n for n in left if n.startswith("m-")]) == 2, "the dead claim's markers went with it"
+    assert os.path.exists(claims.claim_file(layout, path("/q/c")))
+    assert not os.path.exists(claims.claim_file(layout, path("/p/a/b")))
+
+
+def test_a_sweep_leaves_a_claim_that_was_replaced_after_it_was_read(layout, watcher, monkeypatch):
+    dead = take(layout, watcher, [path("/p/a")], holder(pid=300, invocation="inv-dead"))
+    assert isinstance(dead, Taken)
+    real = claims._win_take_over
+
+    def replaced_meanwhile(lay, observer, found, claim_path):
+        won = real(lay, observer, found, claim_path)
+        claims.release(lay, dead.refs)
+        again = take(lay, watcher, [path("/p/a")], holder(pid=100, invocation="inv-new"))
+        assert isinstance(again, Taken)
+        return won
+
+    monkeypatch.setattr(claims, "_win_take_over", replaced_meanwhile)
+    assert claims.sweep(layout, watcher, 100, time.time() - 3600) == 0
+    record = claims._read(claims.claim_file(layout, path("/p/a")))
+    assert isinstance(record, claims.Record) and record.holder.invocation == "inv-new"
+
+
+def test_a_sweep_stops_at_its_limit(layout, watcher):
+    for i in range(3):
+        assert isinstance(take(layout, watcher, [key(f"k{i}")], holder(pid=300, invocation=f"inv-{i}")), Taken)
+    assert claims.sweep(layout, watcher, 2, time.time() - 3600) == 2
+    assert len([n for n in listing(layout) if n.startswith("c-")]) == 1

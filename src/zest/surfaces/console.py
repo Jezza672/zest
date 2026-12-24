@@ -533,8 +533,8 @@ def _ago(started: float) -> str:
         The wording, in the largest unit that fits.
     """
     seconds = max(0, round(time.time() - started))
-    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
-        if seconds >= size or size == 1:
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
             count = seconds // size
             return f"{count} {unit}{'s' if count != 1 else ''} ago"
-    raise AssertionError("unreachable")
+    return f"{seconds} second{'s' if seconds != 1 else ''} ago"

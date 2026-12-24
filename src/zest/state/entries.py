@@ -18,7 +18,7 @@ import shutil
 import struct
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from enum import StrEnum
 from typing import BinaryIO, NamedTuple
 
@@ -154,6 +154,9 @@ class Stored(NamedTuple):
     """Whether this call published the entry; False when an entry was already there."""
     size: int
     """The entry's size on disk, in bytes."""
+    replaced: int = 0
+    """What the entry that this one replaced was charged, in bytes; 0 when none was replaced or its header can't be
+    read."""
 
 
 class Entry(NamedTuple):
@@ -248,8 +251,8 @@ def entry_path(layout: Layout, task_id: str, key: str) -> str:
     return layout.sub("cache", task_id, key)
 
 
-def _round(size: int) -> int:
-    """Round a size up to whole blocks, which is what an entry is charged.
+def charged(size: int) -> int:
+    """Round a size up to whole blocks, which is what an entry or a stored log is charged.
 
     Args:
         size: The size in bytes.
@@ -300,7 +303,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
         replace: Replace an entry that already has the name.
 
     Returns:
-        Whether the entry was published, and its size on disk.
+        Whether the entry was published, its size on disk, and what the entry it replaced was charged.
 
     Raises:
         SourceChanged: an output file isn't the one that was hashed.
@@ -356,11 +359,11 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
         "sections": sections,
         "size": 0,
     }
-    large_size = sum(_round(os.stat(p).st_size) for p in larges)
+    large_size = sum(charged(os.stat(p).st_size) for p in larges)
     while True:
         header_bytes = json.dumps(header).encode()
         blob = PREFIX.pack(MAGIC, VERSION, len(header_bytes)) + header_bytes + body
-        size = _round(len(blob)) + large_size
+        size = charged(len(blob)) + large_size
         if size == header["size"]:
             break
         header["size"] = size
@@ -368,6 +371,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
     final = entry_path(layout, new.task_id, new.key)
     os.makedirs(os.path.dirname(final), exist_ok=True)
     os.makedirs(layout.tmp, exist_ok=True)
+    old = read_header(layout, new.task_id, new.key) if replace else None
     scratch = os.path.join(layout.tmp, f"entry-{uuid.uuid4().hex}")
     try:
         if directory:
@@ -384,7 +388,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
             published = _publish(layout, scratch, final, False, replace)
     finally:
         _discard(scratch)
-    return Stored(published, header["size"])
+    return Stored(published, header["size"], old.size if old is not None and published else 0)
 
 
 def _check_seen(f: OutFile, info: os.stat_result) -> None:
@@ -678,3 +682,50 @@ def touch(layout: Layout, task_id: str, key: str) -> None:
         os.utime(entry_path(layout, task_id, key), (now, now))
     except OSError:
         pass  # the time only steers eviction, so an entry that is gone or a `.zest/` that can't be written costs nothing
+
+
+class Listed(NamedTuple):
+    """An entry found by walking `cache/`."""
+
+    task_id: str
+    """The task's id."""
+    key: str
+    """The run's cache key in hex."""
+    path: str
+    """Where the entry is stored."""
+    header: Header
+    """The entry's header."""
+    used: float
+    """When the entry was last used, as seconds since the epoch: its modification time."""
+
+
+def scan(layout: Layout) -> Iterator[Listed]:
+    """Walk every entry in the cache, reading each header.
+
+    This costs a read for every entry, so only eviction, `--cache --clear` and the tidy-up do it.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Yields:
+        Each entry that has a header of this format. An entry that is removed while the walk is under way, or isn't
+        of this format, is left out.
+    """
+    try:
+        tasks = os.listdir(layout.sub("cache"))
+    except FileNotFoundError:
+        return
+    for task_id in tasks:
+        try:
+            keys = os.listdir(layout.sub("cache", task_id))
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        for key in keys:
+            header = read_header(layout, task_id, key)
+            if header is None:
+                continue
+            try:
+                used = os.stat(entry_path(layout, task_id, key)).st_mtime
+            except FileNotFoundError:
+                continue
+            yield Listed(task_id, key, entry_path(layout, task_id, key), header, used)

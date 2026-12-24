@@ -291,6 +291,7 @@ ALLOWED_AT_LOAD = {
     "zest.core.ir",
     "zest.core.locations",
     "zest.core.resources",
+    "zest.core.times",
     "zest.frontend",
     "zest.frontend.declarations",
     "zest.frontend.globbing",
