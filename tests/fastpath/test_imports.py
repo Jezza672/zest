@@ -74,7 +74,7 @@ def test_fast_path_creates_no_state(args, project):
 
 # `--version`, a bare `--help` and flag completion read no Zestfile, so they load none of the session or
 # the Zestfile frontend (J43).
-NO_ZESTFILE_COMMANDS = [["--version"], ["--help"], ["__complete", "--"], ["__complete", "-"]]
+NO_ZESTFILE_COMMANDS = [["--version"], ["--help"], ["__complete", "--"], ["__complete", "-"], ["--completions", "bash"]]
 SESSION_AND_FRONTEND = (
     "zest.session",
     "zest.frontend.loader",

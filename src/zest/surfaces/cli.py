@@ -20,9 +20,6 @@ if TYPE_CHECKING:
     from zest.surfaces.args import Args
     from zest.surfaces.console import Console
 
-# Flags in the grammar that have no behaviour; using one is an error that says so.
-_LATER = ("completions",)
-
 
 def main(argv: list[str] | None = None) -> int:
     """Run the `zest` command.
@@ -92,16 +89,22 @@ def _command(args: Args, console: Console) -> int:
             same holds for the other errors of Zest that have an exit code.
     """
     # Imported here so that `__complete` doesn't pay for them (J43).
-    from zest.surfaces import args as argmod
     from zest.surfaces import reports
 
     if args.flag("version"):
         console.text(f"zest {__version__}\n")
         return 0
-    for key in _LATER:
-        if args.flag(key):
-            flag = next(name for name, (k, _) in argmod.FLAGS.items() if k == key and name.startswith("--"))
-            raise UsageError(f"`{flag}` isn't supported")
+    shell = args.value("completions")
+    if shell is not None:
+        # Imported here so that other commands don't load the script text.
+        from zest.surfaces import completion_scripts
+
+        try:
+            text = completion_scripts.script(shell)
+        except ValueError as e:
+            raise UsageError(f"`--completions`: {e}") from e
+        console.text(text)
+        return 0
     directory = args.value("directory")
     if directory:
         try:
