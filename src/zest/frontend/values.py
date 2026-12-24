@@ -8,7 +8,9 @@ for a parameter that can't take one) are raised as `UsageError` with "did you me
 the same choice lists that `--help` and completion use.
 """
 
+import hashlib
 import os
+import pickle
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import PurePath
@@ -180,7 +182,27 @@ def encode_value(value: Any, directory: str) -> Encoded:  # noqa: ANN401 -- a va
     try:
         return encode(absolute(value, directory))
     except NotEncodable:
-        return unencodable(type(value).__name__)
+        return _stand_in(value)
+
+
+def _stand_in(value: object) -> Encoded:
+    """Make the stand-in for a value that has no canonical encoding.
+
+    The stand-in's bytes are a digest of the value's pickle, so a value that pickles the same as it did in an
+    earlier invocation keeps the same key. A pickle that varies between runs, such as that of a set of strings,
+    gives a new key each time.
+
+    Args:
+        value: The value.
+
+    Returns:
+        A stand-in with a digest; with no bytes when the value can't be pickled.
+    """
+    name = type(value).__name__
+    try:
+        return unencodable(name, hashlib.sha256(pickle.dumps(value)).digest())
+    except Exception:  # noqa: BLE001 -- any pickling failure leaves the value without a key
+        return unencodable(name)
 
 
 class Slot(NamedTuple):
@@ -522,7 +544,7 @@ def default_encoding(slot: Slot, directory: str) -> Encoded | None:
         try:
             return encode_param(slot.shared.owner, slot.name, encode(absolute(slot.default, directory)))
         except NotEncodable:
-            return unencodable(type(slot.default).__name__)
+            return _stand_in(slot.default)
     return encode_value(slot.default, directory)
 
 

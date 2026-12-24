@@ -1539,12 +1539,10 @@ class TestEveryRunInTheGraphIsRunOrRestored:
 
 
 class TestKeyedValuesWithoutAnEncoding:
-    """ "A `str` is just a string" and the key is made of canonical values: a cached task whose keyed
-    parameter holds an object that has no canonical encoding is refused before anything runs, instead of
-    being restored from an entry made with another object."""
-
-    # ASSUMPTION: a cached task whose keyed parameter has no canonical encoding is refused before anything runs,
-    # with a message naming the parameter and `Unkeyed`. Open question on issue #55.
+    """ "A `str` is just a string" and the key is made of canonical values: a keyed parameter that holds an
+    object with no canonical encoding is keyed by a digest of the object's pickle, so the task is restored
+    while the pickle is unchanged and reruns when it changes. An object that can't be pickled is refused
+    before anything runs."""
 
     SOURCE = """
         from pathlib import Path
@@ -1552,16 +1550,32 @@ class TestKeyedValuesWithoutAnEncoding:
         from zest_testing import record
 
         class Opaque:
-            pass
+            def __init__(self, tag):
+                self.tag = tag
 
-        def build(opts: object = Opaque(), *, out: Out) -> Path:
+        def build(opts: object = Opaque("one"), *, out: Out) -> Path:
             record("build")
             (out / "r.txt").write_text("r")
             return out / "r.txt"
     """
 
-    def test_a_cached_task_with_an_unencodable_default_is_refused(self, project):
+    def test_an_unchanged_object_is_restored(self, project):
         _zf(project, self.SOURCE)
+        assert project.zest("build").ok
+        r = project.zest("build")
+        assert r.ok, r
+        assert project.count("build") == 1
+
+    def test_a_changed_object_reruns(self, project):
+        _zf(project, self.SOURCE)
+        assert project.zest("build").ok
+        _zf(project, self.SOURCE.replace('Opaque("one")', 'Opaque("two")'))
+        r = project.zest("build")
+        assert r.ok, r
+        assert project.count("build") == 2
+
+    def test_a_cached_task_with_an_unpicklable_default_is_refused(self, project):
+        _zf(project, self.SOURCE.replace('Opaque("one")', "lambda: 1"))
         r = project.zest("build")
         assert not r.ok, r
         assert "build" in r.output and "opts" in r.output and "Unkeyed" in r.output, r

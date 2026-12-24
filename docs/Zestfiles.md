@@ -557,6 +557,8 @@ The type hint decides how a value is read from the command line:
 | `X \| Y` | tried in order |
 | anything else | needs a `@parameter` to convert it |
 
+A parameter of a type that needs a `@parameter` but has none is an error only when a value for it is given on the command line, so a Zestfile that never sets it loads and runs as usual.
+
 Zest uses the choices from `Literal` and `Enum` for tab completion, `--help`, and "did you mean" errors.
 
 ## Shared parameters: `@parameter`
@@ -596,6 +598,8 @@ def synth(top: str, jobs: Unkeyed[int] = 8, *, out: Out):
 ```
 
 Only do this when the outputs don't depend on the value - Zest doesn't have any way to check that this is correct for you.
+
+A value that Zest can't encode, such as an instance of a class you wrote, counts by a digest of its pickle. A task whose parameter holds such a value is restored while the pickle is unchanged and reruns when it changes. A pickle that differs from one run to the next, for example one that holds a set of strings, makes the task rerun needlessly. A value that can't be pickled is an error before anything runs, which says to use a simpler type, define a `@parameter`, or mark the parameter `Unkeyed`.
 
 ## Presets and personal defaults
 A project with many parameters can define presets:
@@ -662,6 +666,8 @@ cache-size = "50GB"    # a setting
 ```
 
 In a Zestfile, the same setting is written `settings(cache_size="20GB")`. Sizes are written like `500MB` or `20GB`, and a plain number means bytes.
+
+A setting whose value is a table is written in an environment variable as a TOML inline table, like the one in `zest.local.toml`: `ZEST_LOCAL_RESOURCES="{ mem_gb = 16, gpu = 2 }"`.
 
 Settings apply to the whole project, so they are read only from the [project root](#where-the-cache-lives): from its `pyproject.toml`, and from the `zest.local.toml` and Zestfile there, if it has them. Executors and pools themselves are declared in Zestfiles, not as settings (see [Running in parallel and on compute farms](#running-in-parallel-and-on-compute-farms)).
 

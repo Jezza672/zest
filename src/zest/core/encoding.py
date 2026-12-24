@@ -170,16 +170,19 @@ def encode_param(owner: str, name: str, argument: Encoded) -> Encoded:
     return Encoded(tag, _frame(tag, argument.data), argument.text)
 
 
-def unencodable(type_name: str) -> Encoded:
+def unencodable(type_name: str, digest: bytes = b"") -> Encoded:
     """Make a stand-in for a default value that has no canonical encoding.
 
     Args:
         type_name: The name of the value's type, for display.
+        digest: A digest of the value's pickle; empty when the value can't be pickled.
 
     Returns:
-        An `Encoded` with the tag `unencodable:<type_name>` and no bytes.
+        An `Encoded` with the tag `unencodable:<type_name>` and its bytes frame `digest`, or are empty when there is none. Two values of one type
+        stand for the same thing only if their pickles match. A stand-in with no bytes can't be part of a key.
     """
-    return Encoded(f"unencodable:{type_name}", b"", f"<{type_name}>")
+    tag = f"unencodable:{type_name}"
+    return Encoded(tag, _frame(tag, digest) if digest else b"", f"<{type_name}>")
 
 
 def paths_in(encoded: Encoded) -> list[str]:
