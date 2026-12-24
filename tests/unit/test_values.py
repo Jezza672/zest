@@ -292,6 +292,19 @@ def test_a_default_with_no_encoding_is_left_to_the_task(project):
     assert got.typed is MISSING and got.encoded.tag == "unencodable:B"
 
 
+def test_a_default_with_no_encoding_is_keyed_by_its_pickle(project):
+    source = "class B:\n    def __init__(self, n): self.n = n\ndef t(b=B({n})): pass\n"
+    one, again, two = (by_name(resolve(load(project, source.format(n=n)), "t")[0])["b"].encoded for n in (1, 1, 2))
+    assert one.data and one == again
+    assert one.data != two.data
+
+
+def test_a_default_that_cant_be_pickled_has_no_bytes_to_key_by(project):
+    loaded = load(project, "def t(b=lambda: 1): pass\n")
+    [run] = resolve(loaded, "t")
+    assert by_name(run)["b"].encoded.data == b""
+
+
 def test_two_zestfiles_defining_a_parameter_differently_warn(project):
     root = load(
         project,

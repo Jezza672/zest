@@ -334,8 +334,6 @@ class TestOtherTypes:
     """ "| anything else | needs a `@parameter` to convert it |" """
 
     def test_without_a_parameter_definition_it_is_an_error(self, project):
-        # ASSUMPTION: a type that needs a `@parameter` but has none is an error when a value for it is given, not when
-        # the Zestfile loads. Open question on issue #55.
         _write_show(
             project,
             "value: Board = None",

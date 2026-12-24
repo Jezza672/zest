@@ -8,6 +8,7 @@ for a parameter that can't take one) are raised as `UsageError` with "did you me
 the same choice lists that `--help` and completion use.
 """
 
+import hashlib
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import StrEnum
@@ -168,7 +169,7 @@ def absolute(value: Any, directory: str) -> Any:  # noqa: ANN401 -- a value from
 def encode_value(value: Any, directory: str) -> Encoded:  # noqa: ANN401 -- a value from a Zestfile
     """Encode a default or bound value, with relative paths taken against a directory.
 
-    A value with no canonical encoding gets a stand-in that names its type.
+    A value with no canonical encoding gets a stand-in that names its type and carries a digest of its pickle.
 
     Args:
         value: The value.
@@ -180,7 +181,30 @@ def encode_value(value: Any, directory: str) -> Encoded:  # noqa: ANN401 -- a va
     try:
         return encode(absolute(value, directory))
     except NotEncodable:
-        return unencodable(type(value).__name__)
+        return _stand_in(value)
+
+
+def _stand_in(value: object) -> Encoded:
+    """Make the stand-in for a value that has no canonical encoding.
+
+    The stand-in's bytes are a digest of the value's pickle, so a value that pickles the same as it did in an
+    earlier invocation keeps the same key. A pickle that varies between runs, such as that of a set of strings,
+    gives a new key each time.
+
+    Args:
+        value: The value.
+
+    Returns:
+        A stand-in with a digest; with no bytes when the value can't be pickled.
+    """
+    name = type(value).__name__
+    # Deferred so that the commands that stop after loading don't import pickle (wiki Architecture-justifications, J45).
+    import pickle
+
+    try:
+        return unencodable(name, hashlib.sha256(pickle.dumps(value)).digest())
+    except Exception:  # noqa: BLE001 -- any pickling failure leaves the value without a key
+        return unencodable(name)
 
 
 class Slot(NamedTuple):

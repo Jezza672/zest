@@ -92,7 +92,7 @@ class Pickles:
                 payload = pickle.dumps(value)
             except Exception:  # noqa: BLE001 -- any pickling failure means the worker converts it
                 payload = None
-            if not encoded.tag.startswith("unencodable:"):
+            if encoded.data:
                 self._pickled[key] = payload
         return payload
 
@@ -216,7 +216,10 @@ class WorkItems:
         run = self.graph.runs[run_id]
         spec = self.zestfiles.specs[run.task]
         found = []
+        defaults = {p.name: p.default for p in spec.params}
         for name, enc in run.own:
+            if enc.tag.startswith("unencodable:") and defaults.get(name) == enc:
+                continue  # the task takes its own default from its signature, not an unpickled copy of it
             value = table.python(enc)
             if value is NO_VALUE:
                 continue

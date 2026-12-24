@@ -183,3 +183,14 @@ def test_a_template_names_values_and_covers_the_rest_in_hash():
 def test_a_template_with_an_unknown_name_is_an_error():
     with pytest.raises(Exception, match="isn't a parameter"):
         locations.run_location("/proj", "sim", "out/{nope}", _values(seed=3), ["seed"])
+
+
+def test_a_stand_in_frames_its_digest_under_its_tag():
+    one = encoding.unencodable("Opaque", b"d1")
+    assert one.tag == "unencodable:Opaque" and one.data
+    assert one != encoding.unencodable("Opaque", b"d2")
+    assert one != encoding.unencodable("Other", b"d1")
+
+
+def test_a_stand_in_with_no_digest_has_no_bytes():
+    assert encoding.unencodable("Opaque").data == b""
