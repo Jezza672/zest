@@ -493,6 +493,7 @@ Zest calls `wait` from its own threads and makes every other call from one threa
 - The `executor` [setting](#settings), or `--on` on the command line, chooses the executors for an invocation, instead of each task's default: `--on=farm`, `--on=local,farm`, or `--on=all` for every executor, with `local` first. Zest puts each task on the first executor in the list that has room for it, so work spills from one to the next.
 - `@runs_on("farm", required=True)` is for tasks that only work on certain executors. They run only on those, whatever `--on` says. If none of them is in use, Zest reports an error before anything runs.
 - Sources always run locally, because Zest needs their results to plan. `@runs_on` on a source is an error.
+- An executor name means the one declared by the nearest Zestfile that declares it: the task's own Zestfile first, then the Zestfile that includes it, and so on out to the project's Zestfile. A Zestfile can therefore declare its own `farm` without changing what `farm` means for the rest of the project. A task whose Zestfile sees no executor of that name is an error before anything runs.
 - Interactive runs use the executor's `interactive` command or `submit_interactive`. If the executor doesn't have one, they run locally.
 - Pools such as licences are shared by all executors.
 - Ctrl-C cancels running jobs.
@@ -709,6 +710,8 @@ To load the completion script, put the line for your shell in its startup file:
 - fish: `zest --completions fish | source` in `~/.config/fish/config.fish`.
 
 Tab completion covers task names, parameter names and choice values, and completes `Path` values as files.
+
+Zest exits with 0 when everything succeeded, 1 when a task fails, 2 for an error found before any task runs (a mistake in a Zestfile or on the command line, a conflict between outputs, or a task that no executor can run), and 130 after Ctrl-C. An error that a task meets while it is being run, such as a restore that would replace a file Zest has no copy of, exits with 1.
 
 Zest doesn't ask questions while it runs. When something needs your decision, it stops with an error that says what to do. Warnings go to stderr, start with `warning:`, and don't change the exit status.
 
