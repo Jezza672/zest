@@ -169,8 +169,6 @@ class TestEnvironmentNames:
 
     def test_local_resources_from_the_environment(self, project):
         """ "`ZEST_LOCAL_RESOURCES`: `_` in place of `-`\""""
-        # ASSUMPTION: a table setting in an environment variable is written as a TOML inline table. Open question
-        # on issue #55.
         project.zestfile(
             ACTIVITY
             + textwrap.dedent("""

@@ -187,12 +187,13 @@ class ValueTable:
             enc: The encoding.
 
         Returns:
-            The value; `NO_VALUE` for a default with no encoding.
+            The value; `NO_VALUE` for a default that has neither an encoding nor a pickle to key it by, which the
+            task takes from its own signature.
 
         Raises:
             UsageError: A `@parameter` function fails for the default.
         """
-        if enc.tag.startswith("unencodable:"):
+        if enc.tag.startswith("unencodable:") and not enc.data:
             return NO_VALUE
         key = (enc.tag, enc.data)
         if key not in self._python:

@@ -561,6 +561,8 @@ The type hint decides how a value is read from the command line:
 | `X \| Y` | tried in order |
 | anything else | needs a `@parameter` to convert it |
 
+A parameter of a type that needs a `@parameter` but has none is an error only when a value for it is given, on the command line, in a preset or in `zest.local.toml`, so a Zestfile that never sets it loads and runs as usual.
+
 Zest uses the choices from `Literal` and `Enum` for tab completion, `--help`, and "did you mean" errors.
 
 ## Shared parameters: `@parameter`
@@ -600,6 +602,8 @@ def synth(top: str, jobs: Unkeyed[int] = 8, *, out: Out):
 ```
 
 Only do this when the outputs don't depend on the value - Zest doesn't have any way to check that this is correct for you.
+
+A default in a task's signature that Zest can't encode, such as an instance of a class you wrote, counts by a digest of its pickle. A task with such a default is restored while the pickle is unchanged and reruns when it changes. The pickle holds the object's data, so it leaves out the code of the object's class or of a function it refers to, and the content of files it points to: use `@cached(version=...)` or a `Path` parameter for those. A pickle that differs from one run to the next, for example one that holds a set of strings, reruns the task needlessly, and gives each run a new output directory. A dependency that receives such a value from the task that needs it gets an unpickled copy, so a check like `opts is _UNSET` doesn't hold there, and a class that can't be unpickled fails there. In a cached task, a default that can't be pickled is an error before anything runs, unless the parameter is `Unkeyed`. A value of this kind from `bind`, `needs(...)` or a preset, or as the default of a `@parameter` function's argument, is always an error: use a simpler type, or a `@parameter` that builds the object from one.
 
 ## Presets and personal defaults
 A project with many parameters can define presets:
@@ -666,6 +670,8 @@ cache-size = "50GB"    # a setting
 ```
 
 In a Zestfile, the same setting is written `settings(cache_size="20GB")`. Sizes are written like `500MB` or `20GB`, and a plain number means bytes.
+
+A setting whose value is a table is written in an environment variable as a TOML inline table, like the one in `zest.local.toml`: `ZEST_LOCAL_RESOURCES="{ mem_gb = 16, gpu = 2 }"`.
 
 Settings apply to the whole project, so they are read only from the [project root](#where-the-cache-lives): from its `pyproject.toml`, and from the `zest.local.toml` and Zestfile there, if it has them. Executors and pools themselves are declared in Zestfiles, not as settings (see [Running in parallel and on compute farms](#running-in-parallel-and-on-compute-farms)).
 

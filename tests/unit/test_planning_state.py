@@ -158,17 +158,18 @@ def _run(own, keyed):
     return SimpleNamespace(own=own, keyed=keyed)
 
 
-def test_a_keyed_value_with_no_encoding_is_refused():
+def test_a_keyed_value_that_cant_be_pickled_is_refused():
     spec = SimpleNamespace(name="build")
     with pytest.raises(NotEncodable) as caught:
         check_encodable(spec, _run((("opts", unencodable("Opaque")),), ("opts",)))  # ty: ignore[invalid-argument-type]
     message = str(caught.value)
     assert "`build`" in message and "`opts`" in message and "Opaque" in message
-    assert "@parameter" in message and "Unkeyed" in message
+    assert "@parameter" in message and "Unkeyed" in message and "pickled" in message
 
 
-def test_an_unkeyed_or_encodable_value_is_accepted():
+def test_an_unkeyed_encodable_or_pickled_value_is_accepted():
     spec = SimpleNamespace(name="build")
+    check_encodable(spec, _run((("opts", unencodable("Opaque", b"digest")),), ("opts",)))  # ty: ignore[invalid-argument-type]
     check_encodable(spec, _run((("opts", unencodable("Opaque")),), ()))  # ty: ignore[invalid-argument-type]
     check_encodable(spec, _run((("n", encode(3)),), ("n",)))  # ty: ignore[invalid-argument-type]
 

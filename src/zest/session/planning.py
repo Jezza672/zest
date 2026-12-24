@@ -85,7 +85,9 @@ class Prepared(NamedTuple):
 
 
 def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
-    """Refuse a run whose keyed value has no canonical encoding, because nothing would stand for it in the key.
+    """Refuse a run whose keyed value has neither a canonical encoding nor a pickle.
+
+    Nothing would stand for such a value in the key.
 
     Args:
         spec: The run's task.
@@ -95,11 +97,12 @@ def check_encodable(spec: ir.TaskSpec, run: Run) -> None:
         NotEncodable: a value that counts towards the key can't be encoded.
     """
     for name, enc in run.own:
-        if name in run.keyed and enc.tag.startswith("unencodable:"):
+        if name in run.keyed and enc.tag.startswith("unencodable:") and not enc.data:
             kind = enc.tag.partition(":")[2]
             raise NotEncodable(
                 f"`{spec.name}` is cached, but its parameter `{name}` holds a value of type `{kind}` that can't be "
-                "part of a cache key\nuse a str, number, bool, Path, Enum or a list, tuple, dict or set of those, "
+                "part of a cache key: it can't be pickled, or it is the default of a `@parameter` function's argument\n"
+                "use a str, number, bool, Path, Enum or a list, tuple, dict or set of those, "
                 "define a `@parameter`, or mark the parameter `Unkeyed`"
             )
 
