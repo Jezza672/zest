@@ -14,6 +14,7 @@ from collections.abc import Generator, Iterable, Sequence
 from typing import TYPE_CHECKING, TextIO, cast
 
 from zest.core.encoding import Encoded
+from zest.core.times import duration_text
 from zest.surfaces import reports
 
 if TYPE_CHECKING:
@@ -497,7 +498,7 @@ class Console:
             saved: The seconds the restore saved.
         """
         with self._plain():
-            self.out.write(f"{label}  restored \u2014 ran {_ago(started)}, saved {reports.duration_text(saved)}\n")
+            self.out.write(f"{label}  restored \u2014 ran {_ago(started)}, saved {duration_text(saved)}\n")
             self.out.flush()
 
     def not_run(self, chain: str) -> None:

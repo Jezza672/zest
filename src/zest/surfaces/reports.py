@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from zest.core.encoding import Encoded
+from zest.core.times import duration_text
 
 if TYPE_CHECKING:
     # Annotation-only imports of modules kept off the fast path (J45).
@@ -150,26 +151,6 @@ def size_text(size: int) -> str:
             return f"{shown:.1f} {unit}"
         shown /= 1000
     return f"{shown:.1f} GB"
-
-
-def duration_text(seconds: float, tenths: bool = False) -> str:
-    """Word a length of time as `0s`, `45s`, `3m12s` or `2h04m`.
-
-    Args:
-        seconds: The length in seconds.
-        tenths: Whether a time under ten seconds shows a decimal, as `0.2s`, instead of whole seconds.
-
-    Returns:
-        The wording.
-    """
-    if tenths and round(seconds, 1) < 10:
-        return f"{max(seconds, 0.0):.1f}s"
-    total = max(0, round(seconds))
-    if total < 60:
-        return f"{total}s"
-    if total < 3600:
-        return f"{total // 60}m{total % 60:02d}s"
-    return f"{total // 3600}h{(total % 3600) // 60:02d}m"
 
 
 def cache_usage(rows: Sequence[tuple[str, int, int, float]], total: int, limit: int) -> str:

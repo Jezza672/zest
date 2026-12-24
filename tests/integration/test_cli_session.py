@@ -257,6 +257,11 @@ class TestPlanExample:
         assert re.search(r"\brun\b", line), output
         assert "soc.sv" in line, output
 
+    def test_a_changed_file_comes_with_how_long_the_last_run_took(self, project):
+        """ "(last took 2h04m)\""""
+        output = self._plan_after_a_run(project, edit=True)
+        assert re.search(r"\(last took \d+(s|m\d\ds|h\d\dm)\)", _plan_line(output, "synth")), output
+
     def test_an_uncached_task_runs_because_it_is_not_cached(self, project):
         output = self._plan_after_a_run(project, edit=True)
         line = _plan_line(output, "check_timing")

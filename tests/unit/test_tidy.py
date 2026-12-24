@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
 from liveness_fakes import FakeMachine
@@ -13,7 +15,9 @@ from zest.state import claims, entries, history, layout, live, manifests, tidy, 
 from zest.state.claims import Kind, Wanted
 
 DAY = tidy.DAY
-NOW = 1_800_000_000.0
+NOW = time.time()
+"""The time the tidy-up is given. It is the real time, so that files a test writes without a time of its own are
+newer than the ages it checks and an ordering mistake between the two shows."""
 
 
 @pytest.fixture(autouse=True)
@@ -479,3 +483,117 @@ def test_history_whose_entry_was_restored_recently_is_kept(lay, watcher, tmp_pat
     tidy.tidy(lay, watcher, NOW)
     assert history.read(lay, "t", "restored") is not None
     assert history.read(lay, "t", "unused") is None
+
+
+def snapshot_at(lay, tmp_path, name, written):
+    return stamped(lay, ("code", "src"), f"{name}.py", written)
+
+
+def listing_at(lay, tmp_path, name, written):
+    return stamped(lay, ("state", "listings"), name, written)
+
+
+def log_at(lay, tmp_path, name, written):
+    return stamped(lay, ("logs",), name, written)
+
+
+def manifest_at(lay, tmp_path, name, written):
+    location = str(tmp_path / f"gone-{name}")
+    manifests.begin(lay, location, "run", "/p/Zestfile.py:t")
+    path = manifests.path_of(lay, location)
+    age(path, written)
+    return path
+
+
+@pytest.mark.parametrize(
+    "make", [listing_at, log_at, snapshot_at, manifest_at], ids=["listing", "log", "snapshot", "manifest"]
+)
+def test_what_is_newer_than_the_oldest_live_invocation_stays_until_that_invocation_has_stopped(
+    lay, watcher, machine, tmp_path, make
+):
+    machine.processes[101] = 1
+    beat(lay, invocation_name(NOW - 50, 100), 100)
+    beat(lay, invocation_name(NOW - 20, 101), 101)
+    older = make(lay, tmp_path, "older", NOW - 80)
+    between = make(lay, tmp_path, "between", NOW - 40)
+    newest = make(lay, tmp_path, "newest", NOW - 10)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(older), "older than both live invocations"
+    assert os.path.exists(between), "the oldest live invocation may be about to refer to it"
+    assert os.path.exists(newest)
+    del machine.processes[100]
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(between), "older than the one invocation that is left"
+    assert os.path.exists(newest)
+
+
+def test_the_logs_it_removes_leave_the_logs_a_history_record_refers_to_charged(lay, watcher):
+    dead = stamped(lay, ("logs",), "dead-log", NOW - 100)
+    held = stamped(lay, ("logs",), "held-log", NOW - 100)
+    with open(dead, "wb") as f:
+        f.write(b"d" * 5000)
+    with open(held, "wb") as f:
+        f.write(b"h" * 100)
+    for path in (dead, held):
+        age(path, NOW - 100)
+    history.write(
+        lay,
+        history.RunRecord("/p:t", "t", "asg", (), history.Outcome.OK, 1.0, 1.0, None, None, "held-log", None, (), ()),
+    )
+    usage.write(
+        lay, usage.UsageRecord("inv-1", logs_added=(usage.Sized("dead-log", 8192), usage.Sized("held-log", 4096)))
+    )
+    assert usage.current(lay)[usage.LOGS].entries == 2
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(dead) and os.path.exists(held)
+    found = usage.current(lay)[usage.LOGS]
+    assert (found.size, found.entries) == (4096, 1)
+    assert usage.cache_size(lay) == 4096
+
+
+def test_the_removal_of_a_log_is_recorded_for_the_next_check_even_before_it_is_folded(lay, watcher):
+    log = stamped(lay, ("logs",), "dead-log", NOW - 100)
+    usage.write(lay, usage.UsageRecord("inv-1", logs_added=(usage.Sized("dead-log", 4096),)))
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(log)
+    assert [os.path.basename(p).endswith(".tidied") for p in usage.unfolded(lay)] == [True]
+
+
+def test_it_removes_what_an_interrupted_invocation_left_under_tmp_once_it_is_a_day_old(lay, watcher):
+    old = stamped(lay, ("tmp",), "old", NOW - 2 * DAY)
+    young = stamped(lay, ("tmp",), "young", NOW - 60)
+    old_dir = write(lay.sub("tmp", "dir", "f"))
+    age(lay.sub("tmp", "dir"), NOW - 2 * DAY)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(old) and not os.path.exists(old_dir)
+    assert os.path.exists(young)
+
+
+@pytest.fixture
+def this_machine():
+    """Make `live` ask the platform again for the lines a heartbeat has about where it runs."""
+    live._machine_text.cache_clear()
+    yield
+    live._machine_text.cache_clear()
+
+
+def test_a_heartbeat_has_the_boot_id_and_pid_namespace_of_the_process_that_writes_it(lay, monkeypatch, this_machine):
+    monkeypatch.setattr(live.adapter, "boot_id", lambda: "boot-x")
+    monkeypatch.setattr(live.adapter, "pid_namespace", lambda: "ns-x")
+    path = live.register(lay, "inv-x")
+    text = Path(path).read_text()
+    assert "boot boot-x\n" in text and "namespace ns-x\n" in text
+    who = live.beat_identity(lay, "inv-x")
+    assert who is not None and (who.boot, who.namespace) == ("boot-x", "ns-x")
+    assert "boot boot-x\nnamespace ns-x\ncounter 3\n" in live._text(3).decode()
+
+
+def test_a_heartbeat_leaves_the_boot_id_empty_where_the_platform_has_none(lay, monkeypatch, this_machine):
+    def unknown():
+        raise live.PlatformError("no boot id")
+
+    monkeypatch.setattr(live.adapter, "boot_id", unknown)
+    path = live.register(lay, "inv-x")
+    assert "boot \nnamespace \n" in Path(path).read_text()
+    who = live.beat_identity(lay, "inv-x")
+    assert who is not None and (who.boot, who.namespace) == ("", "")

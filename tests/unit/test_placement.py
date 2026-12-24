@@ -20,10 +20,11 @@ from zest.frontend import importhook
 from zest.frontend.declarations import ExecutorDecl
 from zest.frontend.settings import Settings
 from zest.session import loading
-from zest.session.placement import Placement
+from zest.session.placement import ExecutorScopes, Placement
 from zest.surfaces import args as argmod
 
 LOCAL = Capacity({"cpus": 4}, max_jobs=4)
+ROOT = "/z"
 
 
 def farm(name, submit="x {command}", interactive=None, max_jobs=None, **resources):
@@ -53,7 +54,7 @@ def task(runs_on=(), required=False, kind=ir.Kind.TASK):
 
 
 def placement(chosen=None, **executors):
-    return Placement(executors, LOCAL, chosen)
+    return Placement(ExecutorScopes({ROOT: executors}, {}, ROOT), LOCAL, chosen)
 
 
 FARMS = {"farm": farm("farm"), "other": farm("other")}
@@ -301,12 +302,94 @@ def project(tmp_path):
     importhook._State.sources.clear()
 
 
-def test_the_root_zestfiles_executors_are_known_from_a_subdirectory_and_the_roots_declaration_wins(project):
+def test_the_root_zestfiles_executors_are_known_from_a_subdirectory_and_each_zestfile_sees_its_own_first(project):
     args = argmod.parse(["--on", "rootonly,subonly", "t"])
     located = loading.locate_project(args, str(project / "sub"))
     zestfiles = loading.load(located, args, loading.project_settings(located, args))
     assert located.zestfile == str(project / "sub" / "Zestfile.py")
-    assert list(zestfiles.executors) == ["farm", "rootonly", "subonly"]
+    assert list(zestfiles.executors) == ["farm", "rootonly", "farm@sub", "subonly"]
     assert zestfiles.executors["farm"].submit == "root-submit {command}"
+    assert zestfiles.executors["farm@sub"].submit == "sub-submit {command}"
     assert zestfiles.placement.chosen == ("rootonly", "subonly")
     assert zestfiles.placement is zestfiles.placement
+
+
+def test_an_executor_a_task_names_means_the_declaration_of_its_zestfile_even_when_the_root_declares_the_name(project):
+    args = argmod.parse(["t"])
+    located = loading.locate_project(args, str(project / "sub"))
+    zestfiles = loading.load(located, args, loading.project_settings(located, args))
+    sub, root = str(project / "sub" / "Zestfile.py"), str(project / "Zestfile.py")
+    assert zestfiles.placement.names_for(task_in(sub, ("farm",)), False) == ("farm@sub",)
+    assert zestfiles.placement.names_for(task_in(root, ("farm",)), False) == ("farm",)
+
+
+# what a name means in each Zestfile ---------------------------------------------------------------------------
+
+ROOT_FILE = "/p/Zestfile.py"
+LIB_FILE = "/p/lib/Zestfile.py"
+INNER_FILE = "/p/lib/inner/Zestfile.py"
+OTHER_FILE = "/p/other/Zestfile.py"
+
+
+def task_in(zestfile, runs_on=()):
+    return ir.TaskSpec(
+        id=ir.task_id("t"),
+        full_path=f"{zestfile}:t",
+        locator=ir.Locator(zestfile, "m", "t"),
+        kind=ir.Kind.TASK,
+        flags=ir.Flag(0),
+        name="t",
+        runs_on=tuple(runs_on),
+    )
+
+
+def scoped(chosen=None, **declared):
+    """A placement of the Zestfiles above, where `lib` includes `inner` and the root includes `lib`."""
+    return Placement(
+        ExecutorScopes(
+            {path: {name: farm(name, f"{path} {{command}}") for name in names} for path, names in declared.items()},
+            {INNER_FILE: LIB_FILE, LIB_FILE: ROOT_FILE},
+            ROOT_FILE,
+        ),
+        LOCAL,
+        chosen,
+    )
+
+
+def test_a_task_uses_the_executor_of_its_own_zestfile_before_one_of_the_same_name_that_includes_it():
+    p = scoped(**{ROOT_FILE: ["farm"], LIB_FILE: ["farm"]})
+    assert p.names_for(task_in(LIB_FILE, ("farm",)), False) == ("farm@lib",)
+    assert p.names_for(task_in(INNER_FILE, ("farm",)), False) == ("farm@lib",)
+    assert p.names_for(task_in(ROOT_FILE, ("farm",)), False) == ("farm",)
+
+
+def test_a_name_the_zestfile_doesnt_declare_means_the_one_of_the_zestfile_that_includes_it_or_of_the_root():
+    p = scoped(**{ROOT_FILE: ["farm", "rootonly"], LIB_FILE: ["libonly"]})
+    assert p.names_for(task_in(INNER_FILE, ("libonly",)), False) == ("libonly",)
+    assert p.names_for(task_in(INNER_FILE, ("rootonly",)), False) == ("rootonly",)
+    assert p.names_for(task_in(OTHER_FILE, ("rootonly",)), False) == ("rootonly",)
+
+
+def test_a_name_only_a_zestfile_that_isnt_seen_declares_is_an_error_naming_where():
+    p = scoped(**{ROOT_FILE: ["farm"], OTHER_FILE: ["otheronly"]})
+    with pytest.raises(UsageError, match="doesn't see an executor called `otheronly`.*`other/Zestfile.py`"):
+        p.names_for(task_in(LIB_FILE, ("otheronly",)), False)
+
+
+def test_the_setting_gives_a_task_only_the_executors_its_zestfile_sees():
+    p = scoped(("local", "libonly", "farm"), **{ROOT_FILE: ["farm"], LIB_FILE: ["libonly"]})
+    assert p.names_for(task_in(LIB_FILE), False) == ("local", "libonly", "farm")
+    assert p.names_for(task_in(ROOT_FILE), False) == ("local", "farm")
+
+
+def test_all_gives_a_task_local_and_the_executors_its_zestfile_sees():
+    p = scoped(("all",), **{ROOT_FILE: ["farm"], LIB_FILE: ["libonly", "farm"]})
+    assert p.chosen == ("local", "farm", "libonly")
+    assert p.names_for(task_in(LIB_FILE), False) == ("local", "farm@lib", "libonly")
+    assert p.names_for(task_in(ROOT_FILE), False) == ("local", "farm")
+
+
+def test_a_task_that_sees_none_of_the_executors_of_the_setting_is_an_error():
+    p = scoped(("libonly",), **{ROOT_FILE: ["farm"], LIB_FILE: ["libonly"]})
+    with pytest.raises(CheckError, match="`t` can't use any of the executors in the `executor` setting"):
+        p.names_for(task_in(ROOT_FILE), False)

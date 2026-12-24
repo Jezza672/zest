@@ -21,7 +21,7 @@ from zest.frontend.callbacks import Callbacks
 from zest.frontend.declarations import ExecutorDecl
 from zest.frontend.loader import LoadedZestfile
 from zest.frontend.settings import Settings
-from zest.session.placement import Placement, local_capacity
+from zest.session.placement import ExecutorScopes, Placement, local_capacity
 from zest.session.ports import CommandLine
 
 
@@ -132,6 +132,7 @@ class Zestfiles:
         self.public = public
         self.linked = linked
         self.settings = settings
+        self.included_by = included_by or {}
         self.pools = PoolLimits({path: loaded.pools for path, loaded in files.items()}, included_by or {})
         """The limits of the pools the Zestfiles declare. A task takes the limit of a pool from the Zestfile that
         owns it, or else from the one that includes that Zestfile."""
@@ -145,23 +146,37 @@ class Zestfiles:
         reaches under several names has the first of them as its name."""
 
     @cached_property
-    def executors(self) -> dict[str, ExecutorDecl]:
-        """Find the executors that the project's Zestfiles declare.
+    def executor_scopes(self) -> ExecutorScopes:
+        """Find the executors that the project's Zestfiles declare, and what each name means in each Zestfile.
 
-        The Zestfile at the project root is read for them even when the command didn't load it (J11). Where two
-        Zestfiles declare an executor of the same name, the root's wins, then the earlier loaded one.
+        The Zestfile at the project root is read for them even when the command didn't load it (J11). A name means
+        the declaration of the nearest Zestfile that declares it: the task's own, then the Zestfiles that include
+        it, then the project root's.
 
         Returns:
-            The executors by name, in order of declaration.
+            The executors and the scopes of their names.
 
         Raises:
             UsageError: The root Zestfile can't be loaded.
         """
-        found = dict(loader.declared_executors(self.project.root))
-        for loaded in self.files.values():
-            for name, decl in loaded.executors.items():
-                found.setdefault(name, decl)
-        return found
+        root = os.path.join(self.project.root, locate.ZESTFILE)
+        for path in self.files:
+            if os.path.realpath(path) == os.path.realpath(root):
+                root = path
+        declared = {root: dict(loader.declared_executors(self.project.root))}
+        for path, loaded in self.files.items():
+            if path != root and loaded.executors:
+                declared[path] = dict(loaded.executors)
+        return ExecutorScopes(declared, self.included_by, root)
+
+    @property
+    def executors(self) -> dict[str, ExecutorDecl]:
+        """Every executor the project's Zestfiles declare, by key, in order of declaration.
+
+        Raises:
+            UsageError: The root Zestfile can't be loaded.
+        """
+        return self.executor_scopes.executors
 
     @cached_property
     def placement(self) -> Placement:
@@ -174,7 +189,7 @@ class Zestfiles:
             UsageError: A setting has the wrong form, or the `executor` setting names an executor that isn't
                 declared.
         """
-        return Placement(self.executors, local_capacity(self.settings), self.settings.executor())
+        return Placement(self.executor_scopes, local_capacity(self.settings), self.settings.executor())
 
     def nearest_loaded(self) -> LoadedZestfile | None:
         """Find the loaded nearest Zestfile; None when the project has none and every task is given with a path."""

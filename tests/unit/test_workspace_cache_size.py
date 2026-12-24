@@ -106,7 +106,7 @@ def test_a_tidy_up_is_started_when_one_is_due_and_not_before(tmp_path, fake_exec
     assert fake_executor == [root]
 
 
-def test_a_read_only_dot_zest_doesnt_fail_the_invocation(tmp_path, monkeypatch):
+def test_a_full_filesystem_doesnt_fail_the_invocation(tmp_path, monkeypatch):
     root = str(tmp_path / "project")
 
     def full(*args, **kwargs):

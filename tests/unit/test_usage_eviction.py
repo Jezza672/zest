@@ -5,9 +5,11 @@ import os
 import pytest
 from liveness_fakes import FakeMachine
 
+from zest.core import times
 from zest.session import cache
+from zest.session import clear as session_clear
 from zest.session.loading import Project
-from zest.state import atomic, entries, evict, history, layout, live, logs, usage
+from zest.state import atomic, entries, evict, history, layout, live, logs, manifests, tidy, usage
 from zest.surfaces import reports
 
 NOW = 1_800_000_000.0
@@ -191,6 +193,38 @@ def test_two_folds_racing_for_a_record_count_it_once(lay, monkeypatch):
     folded = usage.read_totals(lay)["t"]
     claimed = os.path.basename(renamed[0])
     assert folded.size == (8192 if claimed == "inv-1" else 4096)
+    assert usage.cache_size(lay) == 4096 + 8192, "the record the rival is folding still counts"
+    assert usage.recover(lay) == 1, "the tidy-up finishes what the rival left"
+    assert usage.read_totals(lay)["t"].size == 4096 + 8192
+    assert os.listdir(lay.sub("usage")) == []
+
+
+def test_a_fold_leaves_no_record_behind(lay):
+    record(lay, "inv-1", [("t", "aa", 4096)])
+    record(lay, "inv-2", [("t", "bb", 8192)])
+    assert usage.fold(lay) == 2
+    assert os.listdir(lay.sub("usage")) == []
+    assert usage.read_totals(lay)["t"].entries == 2
+
+
+def test_a_fold_that_cant_write_the_totals_leaves_the_records_it_claimed_and_they_still_count(lay, monkeypatch):
+    record(lay, "inv-1", [("t", "aa", 4096)])
+    record(lay, "inv-2", [("t", "bb", 8192)])
+
+    def full(path, data):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(usage.atomic, "write_atomic", full)
+    with pytest.raises(OSError, match="no space"):
+        usage.fold(lay)
+    monkeypatch.undo()
+    assert len(os.listdir(lay.sub("usage"))) == 2
+    assert usage.unfolded(lay) == []
+    assert usage.read_totals(lay) == {}
+    assert usage.cache_size(lay) == 4096 + 8192
+    assert usage.recover(lay) == 2
+    assert usage.read_totals(lay)["t"].size == 12288
+    assert os.listdir(lay.sub("usage")) == []
 
 
 def test_a_second_fold_finds_nothing_left(lay):
@@ -443,4 +477,163 @@ def test_sizes_are_worded_in_the_largest_unit(size, text):
     ("seconds", "text"), [(0.04, "0.0s"), (0.25, "0.2s"), (9.9, "9.9s"), (45, "45s"), (192, "3m12s"), (7440, "2h04m")]
 )
 def test_times_are_worded_in_the_largest_unit(seconds, text):
-    assert reports.duration_text(seconds, tenths=True) == text
+    assert times.duration_text(seconds, tenths=True) == text
+
+
+def test_a_file_stored_apart_from_its_entry_is_charged_in_whole_blocks(lay, tmp_path):
+    size = entries.LARGE + 1
+    stored = put(lay, tmp_path, "t", "aa", size, 1.0)
+    on_disk = os.path.getsize(os.path.join(entries.entry_path(lay, "t", "aa"), "entry"))
+    assert stored.size == entries.charged(on_disk) + entries.charged(size)
+    assert entries.charged(size) > size
+    assert stored.size % entries.BLOCK == 0
+    header = entries.read_header(lay, "t", "aa")
+    assert header is not None and header.size == stored.size
+
+
+def test_a_cache_exactly_at_its_limit_is_not_evicted(lay, tmp_path, observer):
+    sizes = fill(lay, tmp_path, [("a", "01", 10_000, 1.0, 0), ("b", "02", 10_000, 2.0, 0)])
+    total = sum(s for _, _, s in sizes)
+    assert evict.evict(lay, observer, total, "inv-1", NOW) is None
+    assert evict.evict(lay, observer, total - 1, "inv-2", NOW) is not None
+
+
+def test_the_record_of_an_eviction_names_the_tasks_whose_entries_went(lay, tmp_path, observer):
+    fill(lay, tmp_path, [("a", "01", 40_000, 1.0, 0), ("b", "02", 40_000, 20.0, 0)])
+    evict.evict(lay, observer, 60_000, "inv-1", NOW)
+    written = usage.read(lay.sub("usage", "inv-1.evicted"))
+    assert written is not None
+    assert [r.name for r in written.removed] == ["a/01"]
+    assert written.tasks == (("a", "/p/Zestfile.py:a"),)
+
+
+def test_every_log_nothing_refers_to_goes_before_any_entry(lay, tmp_path, observer):
+    fill(lay, tmp_path, [("t", "01", 40_000, 5.0, 0)])
+    for log_id in ("orphan-1", "orphan-2", "orphan-3"):
+        put_log(lay, log_id, 4096, age=100)
+    usage.write(
+        lay,
+        usage.UsageRecord(
+            "inv-logs", logs_added=tuple(usage.Sized(n, 4096) for n in ("orphan-1", "orphan-2", "orphan-3"))
+        ),
+    )
+    total = usage.cache_size(lay)
+    done = evict.evict(lay, observer, int((total - 3 * 4096) / evict.LOW_WATER), "inv-2", NOW)
+    assert done is not None and (done.entries, done.logs) == (0, 3)
+    assert os.path.exists(entries.entry_path(lay, "t", "01"))
+    assert os.listdir(lay.sub("logs")) == []
+
+
+def test_after_the_entries_the_log_of_an_evicted_entry_goes_before_an_older_log_only_history_refers_to(
+    lay, tmp_path, observer, monkeypatch
+):
+    sizes = [
+        (t, k, put(lay, tmp_path, t, k, 40_000, d, log=f"log-{t}").size)
+        for t, k, d in (("a", "01", 1.0), ("b", "02", 10.0))
+    ]
+    record(lay, "inv-fill", sizes)
+    put_log(lay, "log-a", 4096, age=10)
+    put_log(lay, "log-b", 4096, age=10)
+    put_log(lay, "log-history", 4096, age=300)
+    history_for(lay, "asg", "log-history")
+    usage.write(
+        lay,
+        usage.UsageRecord(
+            "inv-logs", logs_added=tuple(usage.Sized(n, 4096) for n in ("log-a", "log-b", "log-history"))
+        ),
+    )
+    total = usage.cache_size(lay)
+    limit = int((total - sizes[0][2] - 4000) / evict.LOW_WATER)
+    assert total > limit
+    real = atomic.move_to_trash
+
+    def rival_holds_b(trash, path):
+        if path == entries.entry_path(lay, "b", "02"):
+            raise FileNotFoundError(path)
+        return real(trash, path)
+
+    monkeypatch.setattr(atomic, "move_to_trash", rival_holds_b)
+    done = evict.evict(lay, observer, limit, "inv-2", NOW)
+    assert done is not None and (done.entries, done.logs) == (1, 1)
+    assert not os.path.exists(logs.stored_path(lay, "log-a")), "its entry went, so nothing but its age keeps it"
+    assert os.path.exists(logs.stored_path(lay, "log-b")), "an entry that is still there refers to it"
+    assert os.path.exists(logs.stored_path(lay, "log-history")), "older, but history refers to it"
+
+
+# --cache --clear, the logs and the manifests ---------------------------------------------------------------------
+
+
+def test_clear_keeps_the_logs_and_the_manifests(lay, tmp_path):
+    fill(lay, tmp_path, [("a", "01", 10_000, 1.0, 0)])
+    put_log(lay, "kept-log", 4096)
+    usage.write(lay, usage.UsageRecord("inv-logs", logs_added=(usage.Sized("kept-log", 4096),)))
+    location = tmp_path / "out"
+    location.mkdir()
+    manifests.begin(lay, str(location), "run", "/p/Zestfile.py:a")
+    assert evict.clear(lay, "inv-clear").entries == 1
+    assert os.path.exists(logs.stored_path(lay, "kept-log"))
+    assert os.path.exists(manifests.path_of(lay, str(location)))
+    assert usage.cache_size(lay) == 4096, "the log is still charged"
+
+
+def test_clear_starts_a_tidy_up_when_it_removed_entries_and_not_otherwise(lay, tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(tidy, "spawn", started.append)
+    project = Project(lay.root, "/p/Zestfile.py", lay.root)
+    assert session_clear.clear(project) == 0
+    assert started == []
+    fill(lay, tmp_path, [("a", "01", 10_000, 1.0, 0)])
+    assert session_clear.clear(project) == 1
+    assert started == [lay.root]
+
+
+# the --cache rows -------------------------------------------------------------------------------------------------
+
+
+def test_usage_by_task_is_sorted_by_name_and_ends_with_the_logs(lay, tmp_path):
+    usage.write(
+        lay,
+        usage.UsageRecord(
+            "inv-1",
+            added=(usage.Added("z/01", 4096, 1.0), usage.Added("a/02", 4096, 1.0)),
+            logs_added=(usage.Sized("l1", 4096), usage.Sized("l2", 8192)),
+            tasks=(("z", "/p/Zestfile.py:zeta"), ("a", "/p/Zestfile.py:alpha")),
+        ),
+    )
+    root = str(tmp_path / "project")
+    found = cache.usage_of(Project(root, "/p/Zestfile.py", root), 5000)
+    assert [(r.task, r.size, r.entries) for r in found.tasks] == [
+        ("alpha", 4096, 1),
+        ("zeta", 4096, 1),
+        ("logs", 12288, 2),
+    ]
+    assert found.total == 20480
+
+
+def test_a_task_with_saved_time_and_no_entries_is_listed_and_one_with_neither_is_not(lay, tmp_path):
+    usage.write(
+        lay,
+        usage.UsageRecord(
+            "inv-1",
+            used=(usage.Used("a/01", 3.0),),
+            added=(usage.Added("a/01", 4096, 1.0), usage.Added("b/02", 4096, 1.0)),
+            tasks=(("a", "/p/Zestfile.py:alpha"), ("b", "/p/Zestfile.py:beta")),
+        ),
+    )
+    usage.write(
+        lay,
+        usage.UsageRecord(
+            "inv-2.cleared",
+            removed=(usage.Sized("a/01", 4096), usage.Sized("b/02", 4096)),
+            tasks=(("a", "/p/Zestfile.py:alpha"), ("b", "/p/Zestfile.py:beta")),
+        ),
+    )
+    root = str(tmp_path / "project")
+    found = cache.usage_of(Project(root, "/p/Zestfile.py", root), 5000)
+    assert [(r.task, r.size, r.entries, r.saved) for r in found.tasks] == [("alpha", 0, 0, 3.0)]
+
+
+def test_a_project_without_a_cache_has_no_rows(tmp_path):
+    root = str(tmp_path / "project")
+    found = cache.usage_of(Project(root, "/p/Zestfile.py", root), 5000)
+    assert found.tasks == () and found.total == 0
