@@ -3,21 +3,14 @@
 import errno
 import os
 import sys
+import tempfile
 
-import faulty_fs
 import pytest
 
-from zest.state import atomic, fsprobe
+from zest.state import fsprobe
 from zest.state.errors import StateError
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the concurrency tests are Linux only")
-
-
-@pytest.fixture
-def faulty(monkeypatch):
-    found = faulty_fs.FaultyFs()
-    monkeypatch.setattr(atomic, "fs", found)
-    return found
 
 
 def test_the_probe_passes_on_the_filesystem_of_the_test_directory_and_leaves_nothing(tmp_path):
@@ -26,14 +19,10 @@ def test_the_probe_passes_on_the_filesystem_of_the_test_directory_and_leaves_not
 
 
 @pytest.mark.skipif(not os.access("/dev/shm", os.W_OK), reason="no writable tmpfs at /dev/shm")
-def test_the_probe_passes_on_a_tmpfs_directory(tmp_path):
-    directory = f"/dev/shm/zest-probe-{os.getpid()}"
-    os.mkdir(directory)
-    try:
+def test_the_probe_passes_on_a_tmpfs_directory():
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as directory:
         fsprobe.probe(directory)
         assert os.listdir(directory) == []
-    finally:
-        os.rmdir(directory)
 
 
 def test_the_probe_passes_through_a_faulty_filesystem_whose_faults_are_off(tmp_path, faulty):

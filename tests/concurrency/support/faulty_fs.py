@@ -6,10 +6,13 @@ isn't affected goes to the real `os` module.
 
 The faults are:
 
-- stale attributes: `stat` and `lstat` keep answering with what they returned when the fault was switched on;
+- stale attributes: `stat` and `lstat` keep answering with what they returned when the fault was switched on. Code
+  that calls `os.stat` directly sees them only when the test also replaces `os.stat` and `os.lstat` (the `faulty_stat`
+  fixture does);
 - a retransmitted request: a hard link that has been made reports that the name exists;
 - a rename that isn't visible yet: a rename of a file is held back until the test says it has become visible;
-- a stale file handle: calls that name a replaced file fail with `ESTALE`;
+- a stale file handle: calls that name a path the test has marked fail with `ESTALE`, as they do for a file that
+  was replaced under an open handle;
 - a filesystem that doesn't keep its promises: a hard link, a rename or an exclusive create that replaces an
   existing name instead of failing.
 """
@@ -37,8 +40,6 @@ class FaultyFs:
         self._replace_on_link = False
         self._replace_on_rename = False
         self._ignore_exclusive = False
-        self.calls: list[tuple[str, tuple[Any, ...]]] = []
-        """Every call that reached a faulty operation, as the operation's name and arguments."""
 
     def __getattr__(self, name: str) -> Callable[..., Any]:
         """Hand every operation that has no fault to the real `os` module.
@@ -55,6 +56,9 @@ class FaultyFs:
 
     def freeze_attributes(self, *paths: str) -> None:
         """Make `stat` and `lstat` answer with what they say now for each path, whatever happens to it later.
+
+        Both answer with `stat`'s result, so a path that is a symbolic link isn't supported: `lstat` isn't stored
+        separately.
 
         Args:
             paths: The paths whose attributes a client has cached.
@@ -102,18 +106,30 @@ class FaultyFs:
     def make_visible(self) -> None:
         """Make the held-back renames take effect, in the order they were made.
 
-        A rename whose source or destination has gone meanwhile is dropped, as a server that answers a request
-        nobody is waiting for any more.
+        A rename whose source has gone meanwhile is dropped, as a server answers a request that nobody is waiting
+        for any more. Any other failure of a held-back rename propagates.
         """
         held, self._held = self._held, []
         self._delaying = False
         for src, dst in held:
             try:
                 os.replace(src, dst)
-            except OSError:
+            except FileNotFoundError:
                 pass
 
     # the operations ----------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _key(path: Any) -> Any:
+        """Name a path in the fault tables.
+
+        Args:
+            path: A path, or a file descriptor, which no fault applies to.
+
+        Returns:
+            The path as a string; a file descriptor unchanged.
+        """
+        return path if isinstance(path, int) else os.fspath(path)
 
     def _check_stale(self, *paths: str) -> None:
         """Raise `ESTALE` for a path that has been marked.
@@ -125,9 +141,9 @@ class FaultyFs:
             OSError: A path is marked; `errno` is `ESTALE`.
         """
         for path in paths:
-            left = self._stale.get(os.fspath(path), 0)
+            left = self._stale.get(self._key(path), 0)
             if left > 0:
-                self._stale[os.fspath(path)] = left - 1
+                self._stale[self._key(path)] = left - 1
                 raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
 
     def stat(self, path: str, **kwargs: Any) -> os.stat_result:
@@ -141,7 +157,7 @@ class FaultyFs:
             The attributes.
         """
         self._check_stale(path)
-        frozen = self._frozen.get(os.fspath(path))
+        frozen = self._frozen.get(self._key(path))
         return frozen if frozen is not None else _REAL_STAT(path, **kwargs)
 
     def lstat(self, path: str, **kwargs: Any) -> os.stat_result:
@@ -155,7 +171,7 @@ class FaultyFs:
             The attributes.
         """
         self._check_stale(path)
-        frozen = self._frozen.get(os.fspath(path))
+        frozen = self._frozen.get(self._key(path))
         return frozen if frozen is not None else _REAL_LSTAT(path, **kwargs)
 
     def open(self, path: str, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
@@ -187,7 +203,6 @@ class FaultyFs:
             FileExistsError: The name exists, or the link has been made and the reply was lost.
         """
         self._check_stale(src, dst)
-        self.calls.append(("link", (src, dst)))
         if self._replace_on_link and os.path.lexists(dst):
             os.unlink(dst)
         os.link(src, dst, **kwargs)
@@ -204,7 +219,6 @@ class FaultyFs:
             **kwargs: The other arguments of `os.rename`.
         """
         self._check_stale(src, dst)
-        self.calls.append(("rename", (src, dst)))
         if self._delaying and not stat.S_ISDIR(_REAL_LSTAT(src).st_mode):
             self._held.append((src, dst))
             return
@@ -223,7 +237,6 @@ class FaultyFs:
             **kwargs: The other arguments of `os.replace`.
         """
         self._check_stale(src, dst)
-        self.calls.append(("replace", (src, dst)))
         if self._delaying:
             self._held.append((src, dst))
             return

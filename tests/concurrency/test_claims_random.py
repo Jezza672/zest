@@ -9,8 +9,8 @@ import os
 import sys
 import time
 
+import concurrency_workers
 import pytest
-import workers
 
 from zest.state import claims
 from zest.state.layout import Layout
@@ -27,8 +27,8 @@ def test_claimers_of_random_sets_never_hold_overlapping_claims_and_all_finish(tm
     ledger = tmp_path / "ledger"
     ledger.mkdir()
     deadline = time.monotonic() + LIMIT
-    results, _ = workers.run_crew(
-        [(workers.claimer, (str(tmp_path), str(ledger), seed * 100, ROUNDS, deadline))] * CLAIMERS,
+    results, _ = concurrency_workers.run_crew(
+        [(concurrency_workers.claimer, (str(tmp_path), str(ledger), seed * 100, ROUNDS, deadline))] * CLAIMERS,
         timeout=LIMIT + 20,
     )
     for result in results:
@@ -38,11 +38,15 @@ def test_claimers_of_random_sets_never_hold_overlapping_claims_and_all_finish(tm
     assert sum(result["waits"] for result in results) > 0  # the pool makes claimers collide, so some had to wait
     assert os.listdir(ledger) == []
     layout = Layout(str(tmp_path))
-    assert not os.path.isdir(layout.claims) or not [n for n in os.listdir(layout.claims) if n.startswith("c-")]
+    assert not [n for n in os.listdir(layout.claims) if n.startswith("c-")]
+    for name in os.listdir(layout.claims):
+        if name.startswith(("m-", "p-")):
+            assert os.listdir(os.path.join(layout.claims, name)) == []  # every marker was removed with its claim
 
 
-def test_the_pool_has_claims_that_exclude_each_other_and_claims_that_do_not():
-    excluding = [(a, b) for a in workers.POOL for b in workers.POOL if a != b and claims.excludes(a, b)]
-    apart = [(a, b) for a in workers.POOL for b in workers.POOL if a != b and not claims.excludes(a, b)]
-    assert excluding
-    assert apart
+def test_the_written_out_table_of_exclusions_agrees_with_the_claims_module():
+    pool = concurrency_workers.POOL
+    for i, first in enumerate(pool):
+        for j in range(i, len(pool)):
+            assert claims.excludes(first, pool[j]) == ((i, j) in concurrency_workers.EXCLUDING), (first, pool[j])
+    assert len(concurrency_workers.EXCLUDING) < len(pool) * (len(pool) + 1) // 2  # and some claims are apart

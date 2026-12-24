@@ -83,8 +83,6 @@ def run_crew(
         CONTEXT.Process(target=_entry, args=(fn, crew, i, results, args), daemon=True)
         for i, (fn, args) in enumerate(jobs)
     ]
-    for p in processes:
-        p.start()
     got: dict[int, Any] = {}
     deadline = time.monotonic() + timeout
     failures: list[str] = []
@@ -102,18 +100,25 @@ def run_crew(
                 break
 
     try:
+        for p in processes:
+            p.start()
         collect(len(writers))
         crew.done.set()
         collect(len(jobs))
     finally:
         crew.done.set()
         for p in processes:
+            if p.pid is None:  # one that was never started can't be joined
+                continue
             p.join(max(0.1, deadline - time.monotonic()))
             if p.is_alive():
                 p.kill()
                 p.join()
     assert not failures, "\n".join(failures)
-    assert len(got) == len(jobs), f"only {len(got)} of {len(jobs)} processes reported within {timeout}s"
+    assert len(got) == len(jobs), (
+        f"only {len(got)} of {len(jobs)} processes reported within {timeout}s; "
+        f"exit codes {[p.exitcode for p in processes]}"
+    )
     return [got[i] for i in range(len(writers))], [got[i] for i in range(len(writers), len(jobs))]
 
 
@@ -145,6 +150,38 @@ def whole_payload(data: bytes | None, size: int = PAYLOAD) -> int | None:
     return data[0]
 
 
+ABSENT = -1
+"""What a reader notes when the name it looks at doesn't exist."""
+
+
+def listing(path: str) -> list[str]:
+    """List a directory in order.
+
+    Args:
+        path: The directory.
+
+    Returns:
+        The names in it, sorted.
+    """
+    return sorted(os.listdir(path))
+
+
+def check_reads(seen: Sequence[int | None]) -> None:
+    """Check what a reader noted: no read was torn, and once the name existed it never went absent.
+
+    Args:
+        seen: What each read of the reader found: `ABSENT`, a writer's number, or None for a name that is there but
+            isn't whole.
+
+    Raises:
+        AssertionError: A read was torn, or a name that had been seen was absent later.
+    """
+    assert None not in seen, "a reader found a name that exists but isn't whole"
+    present = [i for i, found in enumerate(seen) if found != ABSENT]
+    if present:
+        assert ABSENT not in seen[present[0] :], "a name that a reader had seen was absent later"
+
+
 # atomic primitives -----------------------------------------------------------------------------------------
 
 
@@ -174,7 +211,7 @@ def file_reader(crew: Crew, index: int, path: str) -> list[int | None]:
         path: The file.
 
     Returns:
-        For each read, the number of the writer whose complete payload it found, -1 for no file, and None for
+        For each read, the number of the writer whose complete payload it found, `ABSENT` for no file, and None for
         bytes that aren't one complete payload.
     """
     seen: list[int | None] = []
@@ -183,7 +220,7 @@ def file_reader(crew: Crew, index: int, path: str) -> list[int | None]:
             with open(path, "rb") as f:
                 data = f.read()
         except FileNotFoundError:
-            seen.append(-1)
+            seen.append(ABSENT)
             continue
         seen.append(whole_payload(data))
     return seen
@@ -249,16 +286,23 @@ def directory_reader(crew: Crew, index: int, path: str) -> list[int | None]:
         path: The directory's published name.
 
     Returns:
-        For each look, the number of the writer whose complete payload the directory holds, -1 for no directory,
-        and None for anything else.
+        For each look, the number of the writer whose complete payload the directory holds, `ABSENT` for no
+        directory, and None for a directory that is incomplete.
     """
     seen: list[int | None] = []
     while not crew.done.is_set() or not seen:
-        try:
-            with open(os.path.join(path, "content"), "rb") as f:
-                seen.append(whole_payload(f.read()))
-        except FileNotFoundError:
-            seen.append(-1)
+        for attempt in range(2):
+            try:
+                with open(os.path.join(path, "content"), "rb") as f:
+                    seen.append(whole_payload(f.read()))
+                break
+            except FileNotFoundError:
+                if not os.path.isdir(path):
+                    seen.append(ABSENT)
+                    break
+                # The directory appeared after the open failed; look again before judging it incomplete.
+                if attempt:
+                    seen.append(None)
     return seen
 
 
@@ -315,21 +359,64 @@ def entry_reader(crew: Crew, index: int, root: str, large: int) -> list[int | No
         large: The size of the large output file of a directory entry; 0 for none.
 
     Returns:
-        For each read, the number of the writer whose complete entry it found, -1 for no entry, and None for an
-        entry that is incomplete or mixes two writers.
+        For each read, the number of the writer whose complete entry it found, `ABSENT` for no entry, and None for an
+        entry that is there but incomplete, unreadable or a mix of two writers.
+    """
+    layout = Layout(root)
+    path = entries.entry_path(layout, TASK_ID, KEY)
+    seen: list[int | None] = []
+    while not crew.done.is_set() or not seen:
+        found = entries.read(layout, TASK_ID, KEY)
+        if found is None:
+            # The name may have appeared after the read; only an entry that is there and still unreadable is torn.
+            if not os.path.exists(path):
+                seen.append(ABSENT)
+                continue
+            found = entries.read(layout, TASK_ID, KEY)
+            if found is None:
+                seen.append(None)
+                continue
+        who = whole_payload(found.value or b"")
+        if who is not None and large:
+            with open(entries.large_path(found, 0), "rb") as f:
+                who = who if whole_payload(f.read(), large) == who else None
+        seen.append(who if found.header.key == KEY else None)
+    return seen
+
+
+def replaced_directory_entry_reader(crew: Crew, index: int, root: str, large: int) -> list[int | None]:
+    """Read a directory entry that writers replace, noting whether what it reads is one writer's whole entry.
+
+    A directory entry is replaced by moving the old one to `trash/` and then publishing the new one, so the name is
+    briefly absent, and an entry that is being moved away can vanish under a reader. Both are noted as `ABSENT`.
+    The value and the large file are read one after the other, so they can come from two writers' entries when the
+    entry is replaced between the reads; each of them has to be one writer's whole payload.
+
+    Args:
+        crew: What the processes share.
+        index: The reader's number.
+        root: The project root.
+        large: The size of the large output file of the entry.
+
+    Returns:
+        For each read, the number of the writer whose complete entry it found, `ABSENT` for no entry or one that was
+        moved away while it was read, and None for a value or a large file that isn't one writer's whole payload.
     """
     layout = Layout(root)
     seen: list[int | None] = []
     while not crew.done.is_set() or not seen:
         found = entries.read(layout, TASK_ID, KEY)
         if found is None:
-            seen.append(-1)
+            seen.append(ABSENT)
             continue
         who = whole_payload(found.value or b"")
-        if who is not None and large:
+        try:
             with open(entries.large_path(found, 0), "rb") as f:
-                who = who if whole_payload(f.read(), large) == who else None
-        seen.append(who if found.header.key == KEY else None)
+                big = whole_payload(f.read(), large)
+        except FileNotFoundError:
+            seen.append(ABSENT)
+            continue
+        seen.append(who if who is not None and big is not None else None)
     return seen
 
 
@@ -363,7 +450,7 @@ def manifest_writer(crew: Crew, index: int, root: str, location: str, rounds: in
     return last
 
 
-def manifest_reader(crew: Crew, index: int, root: str, location: str) -> list[bool]:
+def manifest_reader(crew: Crew, index: int, root: str, location: str) -> list[int | None]:
     """Read the raw manifest file of a shared location over and over, and note whether each read was whole.
 
     Args:
@@ -373,19 +460,20 @@ def manifest_reader(crew: Crew, index: int, root: str, location: str) -> list[bo
         location: The output location.
 
     Returns:
-        For each read, whether the file didn't exist, or was a complete manifest of one writer.
+        For each read, the number of the writer whose complete manifest it found, `ABSENT` for no file, and None
+        for a file that is there but isn't one writer's complete manifest.
     """
     path = manifests.path_of(Layout(root), location)
-    seen: list[bool] = []
+    seen: list[int | None] = []
     while not crew.done.is_set() or not seen:
         try:
             with open(path, "rb") as f:
                 raw = json.loads(f.read())
         except FileNotFoundError:
-            seen.append(True)
+            seen.append(ABSENT)
             continue
         except ValueError:
-            seen.append(False)
+            seen.append(None)
             continue
         writer = raw["run"].removeprefix("run-")
         files = raw["files"]
@@ -393,7 +481,7 @@ def manifest_reader(crew: Crew, index: int, root: str, location: str) -> list[bo
             (raw["state"] == "being-written" and not files)
             or (len(files) == FILES and {item[2] for item in files.values()} == {int(writer)})
         )
-        seen.append(whole)
+        seen.append(int(writer) if whole else None)
     return seen
 
 
@@ -433,7 +521,7 @@ def history_writer(crew: Crew, index: int, root: str, task_id: str, assignment: 
     return index
 
 
-def history_reader(crew: Crew, index: int, root: str, task_id: str, assignment: str) -> list[bool]:
+def history_reader(crew: Crew, index: int, root: str, task_id: str, assignment: str) -> list[int | None]:
     """Read the shared history file over and over, and note whether each read was a whole record.
 
     Args:
@@ -444,17 +532,19 @@ def history_reader(crew: Crew, index: int, root: str, task_id: str, assignment: 
         assignment: The assignment's digest.
 
     Returns:
-        For each read, whether the file didn't exist or was one writer's complete record.
+        For each read, the number of the writer whose complete record it found, `ABSENT` for no file, and None for
+        a file that is there but isn't one writer's complete record.
     """
     layout = Layout(root)
     path = history.record_path(layout, task_id, assignment)
-    seen: list[bool] = []
+    seen: list[int | None] = []
     while not crew.done.is_set() or not seen:
         if not os.path.exists(path):
-            seen.append(True)
+            seen.append(ABSENT)
             continue
         found = history.read(layout, task_id, assignment)
-        seen.append(found is not None and found == history_record(int(found.started), task_id, assignment))
+        whole = found is not None and found == history_record(int(found.started), task_id, assignment)
+        seen.append(int(found.started) if found is not None and whole else None)
     return seen
 
 
@@ -475,7 +565,7 @@ def listing_writer(crew: Crew, index: int, root: str, digest: str) -> int:
 
 
 def index_writer(crew: Crew, index: int, root: str, directory: str, count: int) -> dict[str, tuple[int, ...]]:
-    """Hash some files into a file index and save it, all at the same time as the other writers.
+    """Hash some files into a file index and save it after each one, at the same time as the other writers.
 
     Args:
         crew: What the processes share.
@@ -497,8 +587,60 @@ def index_writer(crew: Crew, index: int, root: str, directory: str, count: int) 
         info = os.stat(path)
         memo.digest(path, info)
         recorded[path] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_dev)
-    memo.save()
+        memo.save()
     return recorded
+
+
+def index_reader(crew: Crew, index: int, root: str) -> list[int | None]:
+    """Parse the raw file index over and over until the writers have finished, and note whether each read was whole.
+
+    Args:
+        crew: What the processes share.
+        index: The reader's number.
+        root: The project root.
+
+    Returns:
+        For each read, `ABSENT` for no file, the number of records for a file that parses with the current format,
+        and None for a file that is there but doesn't.
+    """
+    path = fileindex.FileIndex(Layout(root)).path
+    seen: list[int | None] = []
+    while not crew.done.is_set() or not seen:
+        try:
+            with open(path, "rb") as f:
+                raw = pickle.load(f)
+        except FileNotFoundError:
+            seen.append(ABSENT)
+            continue
+        except Exception:  # noqa: BLE001 - any failure to parse means the file wasn't whole
+            seen.append(None)
+            continue
+        seen.append(len(raw["files"]) if raw.get("format") == fileindex.FORMAT else None)
+    return seen
+
+
+def listing_reader(crew: Crew, index: int, root: str, digest: str) -> list[int | None]:
+    """Read the raw stored listing over and over until the writers have finished, and note whether each read was whole.
+
+    Args:
+        crew: What the processes share.
+        index: The reader's number.
+        root: The project root.
+        digest: The listing's digest.
+
+    Returns:
+        For each read, `ABSENT` for no file, the number 7 for the content every writer stores, and None for a file
+        with other bytes.
+    """
+    path = history.listing_path(Layout(root), digest)
+    seen: list[int | None] = []
+    while not crew.done.is_set() or not seen:
+        try:
+            with open(path, "rb") as f:
+                seen.append(whole_payload(f.read()))
+        except FileNotFoundError:
+            seen.append(ABSENT)
+    return seen
 
 
 # claims ----------------------------------------------------------------------------------------------------
@@ -518,6 +660,34 @@ POOL: tuple[Wanted, ...] = (
     Wanted(Kind.PATH, "/p/h/readme.md"),
 )
 """Paths and patterns that nest, overlap and stay apart, from which the claimers pick random sets."""
+
+EXCLUDING: frozenset[tuple[int, int]] = frozenset(
+    [(0, i) for i in range(len(POOL))]  # /p contains every path, and every pattern starts inside it
+    + [(1, 2), (1, 3), (2, 3)]  # /p/a, /p/a/b and /p/a/b/c nest
+    + [(1, 7), (2, 7), (3, 7)]  # the paths that may hold a file that /p/a/**/*.sv matches
+    + [(9, 10)]  # /p/h/readme.md matches /p/h/*.md
+    + [(i, i) for i in range(1, len(POOL))]  # the same claim twice
+)
+"""The pairs of indexes into `POOL` whose claims can't be held at once, smaller index first.
+
+Written out by hand from the exclusion rules in the wiki (Architecture §6, *Claims*), so that the test doesn't judge
+`claims.excludes` by itself. `/p/d`, `/p/e/f` and `/p/e/g` exclude nothing but `/p`, and the three patterns start in
+directories that don't nest, so no two patterns exclude each other.
+"""
+
+
+def excluding(first: Wanted, second: Wanted) -> bool:
+    """Say whether two claims from `POOL` can't be held at once, by `EXCLUDING`.
+
+    Args:
+        first: A claim from `POOL`.
+        second: Another.
+
+    Returns:
+        Whether the pair is in the table.
+    """
+    low, high = sorted((POOL.index(first), POOL.index(second)))
+    return (low, high) in EXCLUDING
 
 
 def claimer(crew: Crew, index: int, root: str, ledger: str, seed: int, rounds: int, deadline: float) -> dict[str, Any]:
@@ -570,7 +740,7 @@ def claimer(crew: Crew, index: int, root: str, ledger: str, seed: int, rounds: i
                     other = [Wanted(*w) for w in pickle.loads(f.read())]
             except FileNotFoundError:
                 continue
-            if any(claims.excludes(a, b) for a in wanted for b in other):
+            if any(excluding(a, b) for a in wanted for b in other):
                 overlaps.append(([tuple(w) for w in wanted], [tuple(w) for w in other]))
         time.sleep(chance.uniform(0.0, 0.004))  # the work
         os.unlink(mine)

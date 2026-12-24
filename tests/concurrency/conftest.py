@@ -182,3 +182,27 @@ def project(tmp_path, monkeypatch):
         if each.proc.poll() is None:
             each.kill()
         each.proc.communicate()
+
+
+@pytest.fixture
+def faulty(monkeypatch):
+    """A `FaultyFs` that the state code publishes through, with every fault off."""
+    import faulty_fs
+
+    from zest.state import atomic
+
+    found = faulty_fs.FaultyFs()
+    monkeypatch.setattr(atomic, "fs", found)
+    return found
+
+
+@pytest.fixture
+def faulty_stat(faulty, monkeypatch):
+    """The `faulty` filesystem, whose `stat` and `lstat` also replace `os.stat` and `os.lstat`.
+
+    Code that reads attributes with `os.stat` instead of going through `zest.state.atomic.fs` sees the stale
+    attributes this way.
+    """
+    monkeypatch.setattr(os, "stat", faulty.stat)
+    monkeypatch.setattr(os, "lstat", faulty.lstat)
+    return faulty
