@@ -906,7 +906,7 @@ def fill_cache(root: str, scratch: str, count: int, log_count: int = 0, size: in
     return Cache(stored, stored_logs)
 
 
-def evictor(crew: Crew, index: int, root: str, limit: int) -> evict.Evicted | None:
+def evictor(crew: Crew, index: int, root: str, limit: int, meet: Any = None) -> evict.Evicted | None:
     """Evict from the shared cache down to the low-water mark of `limit`, as an invocation that found it too big does.
 
     Args:
@@ -914,11 +914,22 @@ def evictor(crew: Crew, index: int, root: str, limit: int) -> evict.Evicted | No
         index: The evictor's number, which names its usage record.
         root: The project root.
         limit: The `cache-size` setting in bytes.
+        meet: A barrier that every evictor waits at once it has read the size of the cache, so that all of them
+            decide to evict before any has removed anything. None to run without waiting.
 
     Returns:
         What it removed; None when the cache was under the limit.
     """
     layout = Layout(root)
+    if meet is not None:
+        measure = usage.cache_size
+
+        def cache_size_then_meet(where: Layout) -> int:
+            size = measure(where)
+            meet.wait(30)
+            return size
+
+        usage.cache_size = cache_size_then_meet  # ty: ignore[invalid-assignment]
     return evict.evict(layout, live.Observer(layout), limit, f"evict-{index}", time.time())
 
 

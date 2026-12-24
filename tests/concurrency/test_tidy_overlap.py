@@ -83,6 +83,7 @@ def test_tidy_ups_started_together_fold_every_record_once(tmp_path, monkeypatch)
     assert os.listdir(lay.claims) == [], "the claim is given back"
 
 
+@pytest.mark.slow
 def test_only_the_tidy_up_that_holds_the_claim_works_and_the_others_return_none(tmp_path, monkeypatch):
     monkeypatch.setenv(tidy.WAIT_VARIABLE, HOLD)
     lay = layout.create_root(str(tmp_path / "project"))
@@ -102,6 +103,7 @@ def test_only_the_tidy_up_that_holds_the_claim_works_and_the_others_return_none(
     assert [n for n in os.listdir(lay.live) if n.startswith("tidy-")] == [], "the tidy-ups' heartbeats are removed"
 
 
+@pytest.mark.slow
 def test_what_a_live_invocation_may_reuse_survives_tidy_ups_and_entries_restored_meanwhile_still_restore(
     tmp_path, monkeypatch
 ):
