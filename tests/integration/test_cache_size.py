@@ -178,6 +178,41 @@ class TestCacheFlag:
         assert project.zest("--cache").ok
         assert project.count("alpha") == 1 and project.count("beta") == 1
 
+    def test_the_time_saved_is_what_the_task_took_to_run(self, project):
+        """alpha sleeps for 0.2 seconds, so a hit saves at least that, and beta saves almost nothing."""
+        self._setup(project)
+        r = project.zest("--cache")
+        line = next(l for l in r.output.splitlines() if re.search(r"\balpha\b", l))
+        assert re.search(r"saved 0\.[2-9]s", line), line
+
+    def test_running_a_task_again_with_rerun_leaves_one_entry_of_the_same_size(self, project):
+        project.zestfile(self.ZESTFILE)
+        assert project.zest("alpha").ok
+        once = project.zest("--cache").out
+        assert project.zest("--rerun", "alpha").ok
+        assert project.zest("--rerun", "alpha").ok
+        again = project.zest("--cache").out
+        assert project.count("alpha") == 3
+        line = next(l for l in again.splitlines() if re.search(r"\balpha\b", l))
+        assert "1 entry" in line, line
+        was = next(l for l in once.splitlines() if re.search(r"\balpha\b", l))
+        size_now, size_was = re.search(self.SIZE, line), re.search(self.SIZE, was)
+        assert size_now and size_was and size_now.group() == size_was.group(), "the entry is charged once"
+
+    def test_clear_goes_with_cache(self, project):
+        project.zestfile(self.ZESTFILE)
+        r = project.zest("--clear")
+        assert not r.ok
+        assert "--cache" in r.err, r
+        assert project.count("alpha") == 0
+
+    def test_cache_takes_no_task(self, project):
+        project.zestfile(self.ZESTFILE)
+        r = project.zest("--cache", "alpha")
+        assert not r.ok
+        assert "no task" in r.err, r
+        assert project.count("alpha") == 0
+
 
 class TestClear:
     """ "`zest --cache --clear` empties the cache." """
@@ -201,6 +236,28 @@ class TestClear:
         assert (out / "a.txt").read_text() == "a", "outputs in zest-out are untouched"
         assert project.zest("alpha").ok
         assert project.count("alpha") == 2
+
+    def test_clear_leaves_the_log_and_the_reason_of_the_run(self, project):
+        """The cache is empty afterwards, but `--log` and `--why` still answer."""
+        project.zestfile("""
+            from zest import Out
+            from zest_testing import record
+
+            def alpha(*, out: Out):
+                record("alpha")
+                print("ALPHA-LOG-31")
+                (out / "a.txt").write_text("a")
+        """)
+        assert project.zest("alpha").ok
+        assert project.zest("--cache", "--clear").ok
+        r = project.zest("--cache")
+        assert "alpha" not in r.out, "no entries and no saved time"
+        assert re.search(r"\blogs\b", r.out), "the log is kept, so it is still charged"
+        log = project.zest("alpha", "--log")
+        assert log.ok and "ALPHA-LOG-31" in log.output, log
+        why = project.zest("alpha", "--why")
+        assert why.ok and "alpha" in why.output, why
+        assert project.count("alpha") == 1
 
 
 class TestEviction:
@@ -235,6 +292,24 @@ class TestEviction:
         project.zestfile(self.ZESTFILE)
         assert project.zest("costly", env=self.LIMIT).ok
         assert project.zest("cheap", env=self.LIMIT).ok  # the cache is now over its limit
+
+    def test_the_cache_ends_under_four_fifths_of_its_limit_and_log_and_why_answer_for_the_removed_task(self, project):
+        """Done when: after the cache went over its size, `--cache` shows at most 80% of it, and `--log` and `--why`
+        still answer for the task whose entry was removed."""
+        self._fill(project)
+        r = project.zest("--cache", env=self.LIMIT)
+        assert r.ok, r
+        total = re.search(r"^Total (\d+(?:\.\d+)?) (B|KB|MB) of ", r.out, re.MULTILINE)
+        assert total, r
+        bytes_ = float(total.group(1)) * {"B": 1, "KB": 1000, "MB": 10**6}[total.group(2)]
+        assert bytes_ <= 120_000, r
+        cheap = next((l for l in r.out.splitlines() if re.search(r"\bcheap\b", l)), None)
+        assert cheap is None or "0 entries" in cheap, "the entry that is cheapest to recreate was removed"
+        log = project.zest("cheap", "--log", env=self.LIMIT)
+        assert log.ok and "CHEAP-LOG-2" in log.output, log
+        why = project.zest("cheap", "--why", env=self.LIMIT)
+        assert why.ok and re.search(r"\bcheap\b", why.output), why
+        assert project.count("cheap") == 1
 
     def test_cheapest_to_recreate_entry_is_removed_first(self, project):
         self._fill(project)

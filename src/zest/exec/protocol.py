@@ -228,6 +228,11 @@ class ResultEnvelope(NamedTuple):
     """The name of the stored entry."""
     size: int = 0
     """What the stored entry is charged, in bytes."""
+    replaced: int = 0
+    """What the entry that the stored one replaced was charged, in bytes; 0 when none was replaced."""
+    snapshot: tuple[str, int] | None = None
+    """The name and charged size of the entry that holds the files a `@modifies` task changes, as they were before
+    the run; None when the run stored none."""
     restored: bool = False
     """Whether the invoker made the envelope for a run it found up to date or restored."""
     error: ErrorInfo | None = None

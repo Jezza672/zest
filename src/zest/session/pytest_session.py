@@ -766,7 +766,9 @@ class _Sweeps:
     def _runner(self) -> Runner:
         """The runner on the Zestfile's workspace, made on first use."""
         zestfiles = self._zestfiles
-        workspace = self._cleanup.enter_context(Workspace(zestfiles.project.root, local_capacity(zestfiles.settings)))
+        workspace = self._cleanup.enter_context(
+            Workspace(zestfiles.project.root, local_capacity(zestfiles.settings), zestfiles.settings.cache_size())
+        )
         return Runner(zestfiles, _Command([], frozenset({"where"})), self._console, workspace, Outcome())
 
     def sweep(self, expander: Expander, waiting: Awaiting, typed: Mapping[str, str], evaluation: Evaluation) -> bool:

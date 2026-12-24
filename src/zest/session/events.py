@@ -22,7 +22,7 @@ from zest.session.loading import Zestfiles
 from zest.session.planning import Planner
 from zest.session.ports import CommandLine, FailedRun, Rerun, Terminal
 from zest.session.workspace import Workspace
-from zest.state import logs
+from zest.state import logs, usage
 from zest.state.claims import Holder
 from zest.state.logs import LogRecord
 
@@ -157,7 +157,7 @@ class RunEvents:
     def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
         """Take in a run that finished, by running or by being restored.
 
-        Takes what the run learned about files, counts what it stored, and drops the memo of content that its
+        Takes what the run learned about files, counts what it stored and replaced, and drops the memo of content that its
         writes may have changed.
 
         Args:
@@ -172,12 +172,22 @@ class RunEvents:
             self.workspace.index.merge(envelope.outputs)
         if envelope.restored and envelope.status == protocol.Status.OK and envelope.entry:
             made = self.graph.runs[run_id]
-            self.workspace.used.append((envelope.entry, envelope.duration))
+            self.workspace.used.append(usage.Used(envelope.entry, envelope.duration))
+            self._note_task(made.task)
             self.console.run_restored(
                 self.zestfiles.specs[made.task].name, made.own, envelope.started, envelope.duration
             )
         if envelope.stored and envelope.entry:
-            self.workspace.stored.append((envelope.entry, envelope.size))
+            self.workspace.stored.append(usage.Added(envelope.entry, envelope.size, envelope.duration))
+            if envelope.replaced:
+                self.workspace.removed.append(usage.Sized(envelope.entry, envelope.replaced))
+            self._note_task(self.graph.runs[run_id].task)
+        if envelope.snapshot is not None:
+            name, size = envelope.snapshot
+            self.workspace.stored.append(usage.Added(name, size, 0.0, ran=False))
+            self._note_task(self.graph.runs[run_id].task)
+        if not envelope.restored:
+            self.workspace.ran.append(run_id)
         self.planner.forget(run_id)
         assumed = self._assumed.pop(run_id, None)
         if assumed is not None and envelope.status == protocol.Status.OK and envelope.result_digest != assumed:
@@ -186,6 +196,15 @@ class RunEvents:
                 f"the result of `{name}` is not the one its fan-out was planned from, because its inputs changed "
                 "while zest was working\nrun zest again"
             )
+
+    def _note_task(self, table_key: str) -> None:
+        """Remember a task's full path, which the usage record carries so that `--cache` can name the task.
+
+        Args:
+            table_key: The task's key in the invocation's table of specs.
+        """
+        spec = self.zestfiles.specs[table_key]
+        self.workspace.tasks[spec.id] = spec.full_path
 
     def failed(self, run_id: RunId, error: ErrorInfo) -> None:
         """Report a failed run.

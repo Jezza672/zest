@@ -166,6 +166,62 @@ def _record_names(layout: Layout, task_id: str) -> list[str]:
     return [n for n in names if ".tmp-" not in n]
 
 
+class References(NamedTuple):
+    """What the history records refer to."""
+
+    logs: frozenset[str]
+    """The ids of the logs."""
+    listings: frozenset[str]
+    """The digests of the listings."""
+    snapshots: frozenset[str]
+    """The digests of the Zestfile snapshots."""
+
+
+def files(layout: Layout) -> list[str]:
+    """List every history file.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The paths of the history files of every task; a file being written isn't listed.
+    """
+    found = []
+    try:
+        tasks = os.listdir(layout.sub("history"))
+    except FileNotFoundError:
+        return found
+    for task_id in tasks:
+        found.extend(record_path(layout, task_id, name) for name in _record_names(layout, task_id))
+    return found
+
+
+def referenced(layout: Layout) -> References:
+    """Collect what the history records refer to, so that the tidy-up and eviction can tell what nothing needs.
+
+    Reads every history file, so the cost grows with the number of parameter assignments.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The logs, listings and snapshots that at least one record names. A file that doesn't parse or is of
+        another format names nothing.
+    """
+    logs: set[str] = set()
+    listings: set[str] = set()
+    snapshots: set[str] = set()
+    for path in files(layout):
+        raw = records.read_json(path, FORMAT)
+        if raw is None:
+            continue
+        if raw["log"] is not None:
+            logs.add(raw["log"])
+        listings.update(raw["listings"])
+        snapshots.update(raw["snapshots"])
+    return References(frozenset(logs), frozenset(listings), frozenset(snapshots))
+
+
 def listing_path(layout: Layout, digest: str) -> str:
     """Find the stored listing with a digest.
 
