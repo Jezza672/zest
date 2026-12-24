@@ -147,21 +147,22 @@ def test_entries_replaced_by_many_processes_are_always_whole_and_nothing_is_left
     assert listing(layout.sub("cache", concurrency_workers.TASK_ID)) == [concurrency_workers.KEY]
 
 
-@pytest.mark.xfail(
-    reason="`entries.store` with `replace` raises FileNotFoundError when two writers move the same directory entry "
-    "to `trash/`",
-    raises=AssertionError,
-    strict=False,
-)
 def test_directory_entries_replaced_by_many_processes_are_always_read_whole_and_nothing_is_left_in_tmp(tmp_path):
     layout = Layout(str(tmp_path))
     sources = tmp_path / "sources"
     sources.mkdir()
     large = entries.LARGE + 4096
-    stored, read = concurrency_workers.run_crew(
-        [(concurrency_workers.entry_writer, (str(tmp_path), str(sources), large, True))] * WRITERS,
-        [(concurrency_workers.replaced_directory_entry_reader, (str(tmp_path), large))] * READERS,
-    )
+    try:
+        stored, read = concurrency_workers.run_crew(
+            [(concurrency_workers.entry_writer, (str(tmp_path), str(sources), large, True))] * WRITERS,
+            [(concurrency_workers.replaced_directory_entry_reader, (str(tmp_path), large))] * READERS,
+        )
+    except AssertionError as error:
+        # `entries.store` with `replace` moves the old directory entry to `trash/`, and raises FileNotFoundError when
+        # another writer has moved it first. Any other failure is a real one.
+        if "FileNotFoundError" in str(error) and "move_to_trash" in str(error):
+            pytest.xfail("two writers replacing the same directory entry race in `atomic.move_to_trash`")
+        raise
     assert any(published for _, published in stored)
     for seen in read:
         assert None not in seen  # the name can be absent while the old entry is moved away, but a file is never torn

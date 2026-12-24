@@ -790,3 +790,30 @@ def other_machine_heartbeat(root: str, name: str, ready: Any) -> None:
     ready.set()
     while True:
         time.sleep(1)
+
+
+def claim_taker(crew: Crew, index: int, root: str, rounds: int, gates: Sequence[Any]) -> list[bool]:
+    """Try to take over, round by round, the claim that a dead holder left on one path.
+
+    Every process waits at the round's gate first, so that all of them go for the claim at the same moment.
+
+    Args:
+        crew: The crew the process belongs to.
+        index: The process's number in the crew.
+        root: The project directory.
+        rounds: The number of claims, each on its own path.
+        gates: One barrier per round, shared by the whole crew.
+
+    Returns:
+        For each round, whether this process took the claim over.
+    """
+    layout = Layout(root)
+    observer = live.Observer(layout)
+    won = []
+    for number in range(rounds):
+        gates[number].wait(30)
+        name = f"inv-{index}-{number}"
+        holder = claims.Holder(name, "run", "/log", (), live.identity(name))
+        result = claims.take(layout, observer, [claims.Wanted(claims.Kind.PATH, f"/p{number}/x")], holder)
+        won.append(isinstance(result, claims.Taken))
+    return won
