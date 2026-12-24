@@ -925,7 +925,7 @@ class TestTasksThatDontFit:
     """ "A task that asks for more CPUs than an executor has runs on its own there, using all of
     them. If a task needs more of any other resource, including a pool, than any executor in use can
     give it, Zest reports an error before anything runs, naming the task and the resource. `--force`
-    runs such a task anyway, on its own, ignoring the limits it exceeds." """
+    doesn't change that." """
 
     def test_more_cpus_than_the_budget_runs_on_its_own(self, project):
         """ "A task that asks for more CPUs than an executor has runs on its own there\""""
@@ -1006,8 +1006,8 @@ class TestTasksThatDontFit:
         assert "greedy" in r.output and "licence_a" in r.output, r
         assert project.count("greedy") == 0
 
-    def test_force_runs_it_anyway(self, project):
-        """ "`--force` runs such a task anyway\""""
+    def test_force_does_not_lift_the_limit_of_another_resource(self, project):
+        """ "`--force` doesn't change that\""""
         zestfile(
             project,
             """
@@ -1019,35 +1019,26 @@ class TestTasksThatDontFit:
         """,
         )
         project.write("zest.local.toml", "[tool.zest]\nlocal-resources = { gpu = 0 }\n")
-        assert not project.zest("train").ok
         r = project.zest("train", "--force")
-        assert r.ok, r
-        assert project.count("train") == 1
+        assert not r.ok, r
+        assert "train" in r.output and "gpu" in r.output, r
+        assert project.count("train") == 0
 
-    def test_force_runs_it_on_its_own(self, project):
-        """ "`--force` runs such a task anyway, on its own, ignoring the limits it exceeds\""""
+    def test_force_does_not_lift_the_limit_of_a_pool(self, project):
+        """ "`--force` doesn't change that\""""
         zestfile(
             project,
             """
-            from zest import each, needs, pools, uses
+            from zest import pools, uses
 
             pools(licence_a=4)
 
             @uses(licence_a=5)
             def greedy():
-                _work("greedy")
-
-            @uses(licence_a=1)
-            def small(i: int = each(range(3))):
-                _work(f"small{i}")
-
-            def everything(g=needs(greedy), s=needs(small)):
-                record("everything")
+                record("greedy")
         """,
         )
-        r = project.zest("everything", "--force", "-j", "8")
-        assert r.ok, r
-        assert project.count("everything") == 1
-        greedy = [e for e in project.events("active") if e["label"] == "greedy"]
-        assert len(greedy) == 1
-        assert greedy[0]["n"] == 1
+        r = project.zest("greedy", "--force")
+        assert not r.ok, r
+        assert "greedy" in r.output and "licence_a" in r.output, r
+        assert project.count("greedy") == 0

@@ -449,7 +449,7 @@ pools(licence_a=4)
 
 A pool's limit applies to the tasks of the Zestfile that declares it, but the amount in use is counted across the whole invocation. Say `cores/cpu` declares `pools(licence_a=6)` and `cores/gpu` declares `pools(licence_a=4)`. A `cores/gpu` task only starts if that keeps the number of licences in use at 4 or fewer, and a `cores/cpu` task if it keeps it at 6 or fewer. An included Zestfile that uses a pool without declaring it takes the limit from the Zestfile that includes it.
 
-A task that asks for more CPUs than an executor has runs on its own there, using all of them. If a task needs more of any other resource, including a pool, than any executor in use can give it, Zest reports an error before anything runs, naming the task and the resource. `--force` runs such a task anyway, on its own, ignoring the limits it exceeds.
+A task that asks for more CPUs than an executor has runs on its own there, using all of them. If a task needs more of any other resource, including a pool, than any executor in use can give it, Zest reports an error before anything runs, naming the task and the resource. `--force` doesn't change that.
 
 While tasks run, Zest shows a live status line of what is running. The tasks you named on the command line show their output as it happens. When more than one of them is running, each line starts with the task's name and parameters. The other tasks stay quiet unless they fail, in which case their output is printed when they finish. Every task's output is in its log (`--log`). An interactive run has the terminal to itself.
 
@@ -694,7 +694,7 @@ $ zest <task>... [key=value]... [flags] [-- args]
 | `-j <n>` | Lets local tasks use `n` CPUs in total. This is the `cpus` [setting](#settings). |
 | `--on <executors>` | Runs tasks with the given executors, e.g. `--on=farm`, `--on=local,farm` or `--on=all`. This is the `executor` [setting](#settings). |
 | `--preset <name>` | Applies a preset. |
-| `--force` | Goes ahead where Zest would otherwise stop: restoring from the cache may replace or remove files that Zest has no copy of, and tasks that don't fit any executor in use run anyway, on their own. |
+| `--force` | Goes ahead where Zest would otherwise stop: restoring from the cache may replace or remove files that Zest has no copy of. |
 | `--cache [--clear]` | Shows cache usage. `--clear` empties the cache. |
 | `-C <dir>` | Runs as if `zest` were started in `<dir>`. |
 | `--completions <shell>` | Prints a tab-completion script for bash, zsh or fish. |
