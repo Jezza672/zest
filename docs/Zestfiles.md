@@ -45,7 +45,7 @@ result.code   # exit code
 - `cwd=` sets the working directory for the command.
 - `env=` adds variables to the environment the command inherits. A value of `None` removes a variable.
 - `shell=` chooses the shell. Otherwise the system default is used.
-- When a task returns, Zest stops any process it left running, such as a daemon a command started, and warns that it did. A task that needs a process to outlive it should run in a different task or tool.
+- When a task returns, Zest stops any process it left running, such as a daemon a command started, and warns that it did. Finding processes that detached relies on the platform (Linux can; macOS and Windows may miss some). A task that needs a process to outlive it should run in a different task or tool.
 
 Use a t-string to put values into a command. `sh` quotes each value for you, and expands a list (or any other iterable) into separate arguments:
 
@@ -468,7 +468,7 @@ executor("farm",
          max_jobs=500)
 ```
 
-`{command}` is the command that runs the task, and the other placeholders are the task's `@uses` amounts. A template executor submits one job per task, and `max_jobs` limits how many tasks it has at once. A task has to use every resource that the template of each executor it may go to has a placeholder for, even when an earlier executor in `--on` could run it without, so that the error shows before anything runs.
+`{command}` is the command that runs the task, and the other placeholders are the task's `@uses` amounts. A template executor submits one job per task, and `max_jobs` limits how many tasks it has at once. A task has to use every resource that a template of an executor it may go to has a placeholder for. This holds even when an earlier executor in `--on` could run the task without, so that the error shows before anything runs.
 
 An executor can also say what it has, in the same terms as `@uses`, for example `executor("bighost", ..., cpus=64, mem_gb=256)`. Zest then only gives it tasks that fit in what it has left. A resource an executor doesn't list is unlimited on it.
 

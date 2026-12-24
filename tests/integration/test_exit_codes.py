@@ -24,6 +24,8 @@ class TestBeforeAnythingRuns:
         """)
         r = project.zest("one", "two")
         assert r.code == 2, r
+        assert "shared.txt" in r.output, r
+        assert project.count("one") == 0 and project.count("two") == 0
 
     def test_two_tasks_that_modify_the_same_files_exit_2(self, project):
         project.write("rtl/a.sv", "module a;\n")
@@ -50,7 +52,9 @@ class TestBeforeAnythingRuns:
             def train():
                 pass
         """)
-        assert project.zest("train").code == 2
+        r = project.zest("train")
+        assert r.code == 2, r
+        assert "train" in r.output and "gpu" in r.output, r
 
     def test_a_required_executor_that_is_not_in_use_exits_2(self, project):
         project.zestfile("""
@@ -62,11 +66,25 @@ class TestBeforeAnythingRuns:
             def special():
                 pass
         """)
-        assert project.zest("special", "--on=local").code == 2
+        r = project.zest("special", "--on=local")
+        assert r.code == 2, r
+        assert "special" in r.output, r
+
+    def test_an_unknown_task_exits_2(self, project):
+        project.zestfile("def real():\n    pass\n")
+        assert project.zest("nothere").code == 2
+
+    def test_a_zestfile_that_does_not_load_exits_2(self, project):
+        project.zestfile("def broken(:\n")
+        assert project.zest("broken").code == 2
 
 
 class TestAfterExecutionStarted:
     """A run that stops while the tasks are being run, which includes a restore that the restore rule stops."""
+
+    def test_success_exits_0(self, project):
+        project.zestfile("def fine():\n    pass\n")
+        assert project.zest("fine").code == 0
 
     def test_a_task_that_fails_exits_1(self, project):
         project.zestfile(
@@ -94,4 +112,7 @@ class TestAfterExecutionStarted:
         assert project.zest("gen").ok
         project.write("spec.txt", "A")
         project.write("gen/out.txt", "my edits")
-        assert project.zest("gen").code == 1
+        r = project.zest("gen")
+        assert r.code == 1, r
+        assert "--force" in r.output, r
+        assert project.read("gen/out.txt") == "my edits"

@@ -1020,7 +1020,7 @@ class TestTasksThatDontFit:
         )
         project.write("zest.local.toml", "[tool.zest]\nlocal-resources = { gpu = 0 }\n")
         r = project.zest("train", "--force")
-        assert not r.ok, r
+        assert r.code == 2, r
         assert "train" in r.output and "gpu" in r.output, r
         assert project.count("train") == 0
 
@@ -1039,6 +1039,6 @@ class TestTasksThatDontFit:
         """,
         )
         r = project.zest("greedy", "--force")
-        assert not r.ok, r
+        assert r.code == 2, r
         assert "greedy" in r.output and "licence_a" in r.output, r
         assert project.count("greedy") == 0

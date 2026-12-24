@@ -180,7 +180,7 @@ class Placement:
                 raise CheckError(
                     f"`{spec.name}` can't use any of the executors in the `executor` setting (`--on`): "
                     f"{_listed(self.chosen)}, and its Zestfile doesn't see them\n"
-                    f"add `local` or an executor that its Zestfile declares or inherits, to the setting"
+                    "add `local` or an executor that its Zestfile declares or inherits, to the setting"
                 )
         names = tuple(self._key(zestfile, n) for n in wanted)
         if not interactive:
@@ -271,7 +271,7 @@ class Placement:
             f"`{os.path.relpath(p, os.path.dirname(self.scopes.root))}`" for p in self.scopes.declared_in(name)
         )
         raise UsageError(
-            f"{subject}, but its Zestfile doesn't see an executor called `{name}`: only {elsewhere} declares it\n"
+            f"{subject}, but its Zestfile doesn't see an executor called `{name}`, which is declared only in {elsewhere}\n"
             "a Zestfile sees the executors it declares, then those of the Zestfiles that include it, then those of "
             "the project's Zestfile; declare it in one of them"
         )

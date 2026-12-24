@@ -5,6 +5,7 @@ what it wrote, checking that what it read stayed the same, storing its entry and
 The methods follow wiki Architecture §7, *Job runtime*, steps 1 to 5.
 """
 
+import contextlib
 import io
 import os
 import pickle
@@ -544,7 +545,10 @@ class Runtime:
                         try:
                             result = self._call(item, scratch)
                         finally:
-                            self._stop_left_behind(item)
+                            with contextlib.suppress(
+                                OSError
+                            ):  # stopping is best effort; the task's own error matters more
+                                self._stop_left_behind(item)
                     try:
                         value = dump_result(result, base, found)
                     except Exception as e:  # noqa: BLE001 -- any pickling failure is reported
