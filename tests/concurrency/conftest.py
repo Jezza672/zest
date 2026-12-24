@@ -23,6 +23,9 @@ from zest.platform import adapter
 SUPPORT = Path(__file__).parent.parent / "integration" / "support"
 CONCURRENCY_SUPPORT = Path(__file__).parent / "support"
 
+# The helper modules in `support/` are imported by name, by the tests and by the processes they spawn.
+sys.path.insert(0, str(CONCURRENCY_SUPPORT))
+
 
 def zest_command() -> list[str]:
     """The command that runs Zest: the `zest` script installed next to this Python."""
