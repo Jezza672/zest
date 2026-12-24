@@ -672,7 +672,7 @@ Settings apply to the whole project, so they are read only from the [project roo
 | `executor` | `--on` | each task's own | The executors to use, in order of preference: one name, a list such as `["local", "farm"]` (`--on=local,farm`), or `all`. See [Compute farms](#compute-farms). |
 | `local-resources` | | none | Other limits on the local machine, such as `{ mem_gb = 16 }`. See [Parallel jobs](#parallel-jobs). |
 | `output-dir` | | `zest-out` | Where default output directories go. A relative path is resolved next to each Zestfile. An absolute path gets each Zestfile's path within the project added beneath it. See [Output directories](#output-directories). |
-| `scratch-dir` | | the temp directory | Where `Scratch` directories go. |
+| `scratch-dir` | | the temp directory | Where `Scratch` directories go. A relative path starts from the project root. |
 
 # Command line
 ```console
