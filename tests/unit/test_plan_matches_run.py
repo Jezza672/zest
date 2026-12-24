@@ -158,6 +158,11 @@ def remove_entries(project: Project) -> None:
     shutil.rmtree(project.root / ".zest" / "cache")
 
 
+def remove_entries_and_outputs(project: Project) -> None:
+    remove_entries(project)
+    shutil.rmtree(project.root / "zest-out")
+
+
 def change_code(project: Project) -> None:
     project.zestfile(ZESTFILE.replace('trace("a")  # MARK', 'trace("a")\n        width = width + 0'))
 
@@ -272,7 +277,7 @@ def test_the_plan_finds_the_outcome_the_run_has(tmp_path, state):
 @pytest.mark.parametrize(
     ("task", "prepare"),
     [
-        ("tweak", remove_entries),
+        ("tweak", remove_entries_and_outputs),
         ("bump", lambda p: (revert_one_modified_file(p), remove_entries(p))),
     ],
     ids=["other outputs gone", "files to complete gone"],
@@ -291,3 +296,19 @@ def test_the_plan_says_stop_where_the_run_stops(tmp_path, task, prepare):
     done = project.zest(task)
     assert done.returncode != 0
     assert project.ran() == set(), "a stopped run doesn't run the task"
+
+
+def test_the_plan_skips_a_run_whose_entry_was_evicted_when_its_other_outputs_are_intact(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    project = Project(root)
+    assert project.zest("tweak").returncode == 0
+    project.ran()
+    remove_entries(project)
+
+    planned = project.zest("tweak", "--plan")
+    assert planned.returncode == 0, planned.stderr
+    assert dict(ROW.findall(planned.stdout)) == {"tweak": "skip"}, planned.stdout
+    done = project.zest("tweak")
+    assert done.returncode == 0, done.stderr
+    assert project.ran() == set(), "a skipped run doesn't run the task"

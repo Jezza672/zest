@@ -104,6 +104,29 @@ def test_restoring_a_task_with_out_and_modifies_restores_its_output_directory(pr
     assert (out / "report.txt").read_text() == "report\n"
 
 
+def test_skipping_a_task_with_out_and_modifies_whose_entry_was_evicted_checks_the_output_directory(project):
+    project.zestfile(OUT_ZESTFILE)
+    project.write("rtl/a.sv", ORIGINAL)
+    assert project.zest("fmt").ok
+    _evict(project)
+    r = project.zest("fmt")
+    assert r.ok, r
+    assert project.count("fmt") == 1
+    assert (project.out_dir("fmt") / "report.txt").read_text() == "report\n"
+
+
+def test_skipping_a_task_with_out_and_modifies_whose_entry_was_evicted_stops_when_the_output_directory_changed(project):
+    project.zestfile(OUT_ZESTFILE)
+    project.write("rtl/a.sv", ORIGINAL)
+    assert project.zest("fmt").ok
+    _evict(project)
+    (project.out_dir("fmt") / "report.txt").write_text("edited\n")
+    r = project.zest("fmt")
+    assert not r.ok, r
+    assert "--rerun" in r.err
+    assert project.count("fmt") == 1
+
+
 def test_skipping_a_task_with_out_and_modifies_restores_a_missing_output_directory(project):
     project.zestfile(OUT_ZESTFILE)
     project.write("rtl/a.sv", ORIGINAL)

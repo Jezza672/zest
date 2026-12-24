@@ -255,6 +255,8 @@ Each time the task runs, Zest records the content of the matching files before a
 - If some of the files match that run's *before* state and the rest its *after* state, for example because you reverted one file, Zest restores the *after* state of the reverted ones.
 - Otherwise the task runs. In particular, it always runs on file content Zest hasn't seen before.
 
+A skipped task needs no cache entry, so evicting its entry doesn't stop the skip. If the task also has an output directory or `@creates` paths, Zest checks that they are intact on disk, and stops with an error when they have changed.
+
 Each change, therefore, is applied at most once per file state. That makes edits like "insert this block" safe to request again and again. A task that should apply again every time it's run, such as bumping a version number, should be `@always`. If you force a rerun of a `@modifies` task with `--rerun`, and Zest sees the files change again, it warns that running the task twice isn't the same as running it once.
 
 ## Rules for outputs
