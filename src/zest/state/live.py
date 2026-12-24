@@ -68,9 +68,16 @@ def _text(counter: int) -> bytes:
         counter: How many times the heartbeat has been written.
 
     Returns:
-        The bytes: the process, the machine's name, where the process runs and the counter.
+        The bytes: the process, its start time, the machine's name, where the process runs and the counter. The
+        start time tells a reader on this machine that a process with the same id is another one. It is -1 where the
+        platform can't tell.
     """
-    return f"pid {os.getpid()}\nhost {socket.gethostname()}\n{_machine_text()}counter {counter}\n".encode()
+    pid = os.getpid()
+    try:
+        start = adapter.process_start_time(pid)
+    except OSError, PlatformError:
+        start = -1
+    return f"pid {pid}\nstart {start}\nhost {socket.gethostname()}\n{_machine_text()}counter {counter}\n".encode()
 
 
 def register(layout: Layout, name: str) -> str:
@@ -127,7 +134,6 @@ def beat_identity(layout: Layout, name: str) -> Identity | None:
 
     Returns:
         The process that writes the file; None when there is no such file or its bytes aren't a heartbeat.
-        The process's start time isn't in a heartbeat, so it is -1.
     """
     content = read_beat(layout, name)
     if content is None:
@@ -135,9 +141,10 @@ def beat_identity(layout: Layout, name: str) -> Identity | None:
     fields = dict(line.partition(" ")[::2] for line in content.decode(errors="replace").splitlines())
     try:
         pid = int(fields["pid"])
+        start = int(fields.get("start", -1))
     except KeyError, ValueError:
         return None
-    return Identity(fields.get("boot", ""), fields.get("namespace", ""), pid, -1, name)
+    return Identity(fields.get("boot", ""), fields.get("namespace", ""), pid, start, name)
 
 
 def invocation_start(name: str) -> float | None:
@@ -397,6 +404,68 @@ class Observer:
         """
         who = beat_identity(self.layout, name)
         return who is not None and self.alive(who)
+
+    @property
+    def timeout(self) -> float:
+        """How long, in seconds, a heartbeat may stay unchanged before its holder counts as stopped."""
+        return self._timeout
+
+    def watch_others(self) -> bool:
+        """Start timing every heartbeat whose writer runs elsewhere, so that a later call can tell which stalled.
+
+        A heartbeat that isn't from this machine can only be judged by waiting `timeout` seconds and seeing whether it
+        changed. Calling this first, then doing other work, lets that wait overlap with the work.
+
+        Returns:
+            True when there is at least one such heartbeat.
+        """
+        found = False
+        try:
+            names = os.listdir(self.layout.live)
+        except FileNotFoundError:
+            return found
+        for name in names:
+            who = beat_identity(self.layout, name) if ".tmp-" not in name else None
+            if who is not None and not self.same_machine(who):
+                self.alive(who)
+                found = True
+        return found
+
+    def stopped(self, who: Identity, older_than: float) -> bool:
+        """Say whether a holder is known to have stopped, which is stronger than not being seen alive.
+
+        Args:
+            who: The holder.
+            older_than: A time in seconds since the epoch. A holder elsewhere counts as stopped only when its
+                heartbeat file was last written before it, because it may be a process that was suspended for longer
+                than the timeout and will go on.
+
+        Returns:
+            For a holder on this machine, whether its process is gone. For a holder elsewhere, whether its
+            heartbeat file exists and is older than `older_than`.
+        """
+        if self.same_machine(who):
+            return not self.alive(who)
+        try:
+            return os.stat(os.path.join(self.layout.live, who.beat)).st_mtime < older_than
+        except FileNotFoundError:
+            return False
+
+    def beat_stopped(self, name: str, older_than: float) -> bool:
+        """Say whether the process that writes a heartbeat file is known to have stopped, by the rules of `stopped`.
+
+        Args:
+            name: The heartbeat's name.
+            older_than: A time in seconds since the epoch, for a heartbeat from another machine.
+
+        Returns:
+            True when the file isn't a heartbeat, or its writer is known to have stopped. False when there is no
+            such file.
+        """
+        if not os.path.lexists(os.path.join(self.layout.live, name)):
+            return False
+        who = beat_identity(self.layout, name)
+        return who is None or self.stopped(who, older_than)
 
     def oldest_live_start(self) -> float | None:
         """Find when the oldest live invocation started.

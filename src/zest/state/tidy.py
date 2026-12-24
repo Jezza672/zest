@@ -7,27 +7,38 @@ holds a claim on a fixed name, so one runs at a time across invocations, and wor
 time. A slice is one kind of leftover, and at most `Ages.slice` items of it. It folds the usage records into the
 totals, empties `trash/`, and removes:
 
-- manifests of locations that no longer exist, history that hasn't been used for several weeks, and rescued files
+- manifests of locations that no longer exist, history that hasn't been used for eight weeks, and rescued files
   that are a week old;
 - listings, logs and Zestfile snapshots that nothing refers to and that are older than every live invocation, so
   that a writer which has just reused one and hasn't yet written the record that refers to it is protected;
 - the heartbeats, run directories and claims of processes that are known to have stopped, by the rules of claims
   (J31). A farm job that outlived its invoker keeps its run directory and claims while its heartbeat changes.
+
+A heartbeat written on another machine can only be judged by watching it for the heartbeat timeout. The tidy-up starts
+watching first, does the slices that don't depend on which invocations are alive, and then waits out what is left of
+the timeout before the slices that do.
 """
 
 import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from typing import NamedTuple
 
 from zest.platform import adapter
-from zest.state import atomic, claims, entries, history, layout, live, manifests, records, usage
+from zest.state import atomic, claims, entries, history, layout, live, logs, manifests, records, usage
 from zest.state.layout import Layout
 
 TEST_VARIABLE = "ZEST_TEST_TIDY"
 """The environment variable that makes `spawn` wait for the tidy-up to end, so that a test can look at its effects.
+
+It is for Zest's own tests. It isn't a setting and no user documentation mentions it."""
+
+WAIT_VARIABLE = "ZEST_TEST_TIDY_WAIT"
+"""The environment variable that sets how many seconds the tidy-up waits for heartbeats from other machines to show
+whether they change, instead of the heartbeat timeout.
 
 It is for Zest's own tests. It isn't a setting and no user documentation mentions it."""
 
@@ -43,12 +54,14 @@ class Ages(NamedTuple):
 
     interval: float = DAY
     """The time after the last tidy-up, or after `.zest/` was created, when the next one is due."""
-    history: float = 28 * DAY
-    """How long a history file may go unused."""
+    history: float = 56 * DAY
+    """How long a history file may go unused. Restoring the entry it names, or finding it up to date, is a use."""
     rescued: float = 7 * DAY
     """How long a rescued file is kept."""
     leftover: float = DAY
-    """How long a temporary file, a claim marker or a usage record that a fold didn't finish may stay."""
+    """How long a temporary file, a file left by an interrupted write or a claim marker may stay, and how long the
+    heartbeat of a process on another machine must have gone unchanged before its claims, run directory and
+    heartbeat are removed."""
     run_dir: float = 7 * DAY
     """How long the run directory of an invocation that has ended is kept when no process is known to have
     stopped, because a farm job may still need it."""
@@ -130,6 +143,7 @@ def spawn(root: str) -> None:
     """
     process = subprocess.Popen(
         [sys.executable, "-m", "zest._tidy", root],
+        cwd=root,
         **adapter.start_in_group(),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -180,7 +194,8 @@ def run_exclusive(root: str, now: float, ages: Ages = AGES) -> Tidied | None:
 def tidy(where: Layout, observer: live.Observer, now: float, ages: Ages = AGES) -> Tidied:
     """Fold the usage records and remove what is stale, one slice after another.
 
-    The caller holds the claim on `NAME`.
+    The caller holds the claim on `NAME`. The slices that need to know which invocations are alive run after the
+    wait for heartbeats from other machines (see the module docstring).
 
     Args:
         where: The project's `.zest/`.
@@ -191,24 +206,22 @@ def tidy(where: Layout, observer: live.Observer, now: float, ages: Ages = AGES) 
     Returns:
         What was done.
     """
-    folded = usage.fold(where)
-    floor = observer.oldest_live_start()
-    floor = now if floor is None else min(floor, now)
-    slices = [
-        _unfinished_folds,
-        _trash,
-        _temporary,
-        _manifests,
-        _history,
-        _rescued,
-        _unreferenced,
-        _run_dirs,
-        _claims,
-        _heartbeats,
-    ]
+    watched = observer.watch_others()
+    started = time.monotonic()
+    folded = usage.recover(where) + usage.fold(where)
     removed = 0
     complete = True
-    for each in slices:
+    independent = [_trash, _temporary, _interrupted_writes, _history, _rescued]
+    dependent = [_manifests, _unreferenced, _run_dirs, _claims, _heartbeats]
+    for each in independent:
+        count = each(where, observer, now, now, ages)
+        removed += count
+        complete = complete and count < ages.slice
+    if watched:
+        time.sleep(max(0.0, float(os.environ.get(WAIT_VARIABLE, observer.timeout)) - (time.monotonic() - started)))
+    floor = observer.oldest_live_start()
+    floor = now if floor is None else min(floor, now)
+    for each in dependent:
         count = each(where, observer, now, floor, ages)
         removed += count
         complete = complete and count < ages.slice
@@ -240,14 +253,15 @@ def _delete(path: str) -> bool:
         path: What to delete.
 
     Returns:
-        False when it is already gone.
+        False when it is already gone, or can't be deleted, for example because another process holds it. The
+        tidy-up leaves such an item and goes on.
     """
     try:
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path)
         else:
             os.unlink(path)
-    except FileNotFoundError:
+    except OSError:
         return False
     return True
 
@@ -268,20 +282,44 @@ def _older(path: str, before: float) -> bool:
         return False
 
 
-def _unfinished_folds(where: Layout, observer: live.Observer, now: float, floor: float, ages: Ages) -> int:
-    """Remove usage records that a fold claimed and then stopped before it finished with them.
+def _interrupted_writes(where: Layout, observer: live.Observer, now: float, floor: float, ages: Ages) -> int:
+    """Remove the files that writes which were interrupted left beside the files they were replacing.
 
     Args:
         where: The project's `.zest/`.
         observer: Judges which processes are alive; not used.
         now: The time now.
         floor: The start of the oldest live invocation, or `now`; not used.
-        ages: How old a claimed record has to be.
+        ages: How old a file has to be, and how many to remove at most.
 
     Returns:
-        How many were removed, at most `ages.slice`.
+        How many were removed.
     """
-    return sum(_delete(path) for path in usage.abandoned(where, now - ages.leftover)[: ages.slice])
+    removed = 0
+    directories = [
+        where.sub("state"),
+        where.sub("state", "outputs"),
+        where.sub("state", "listings"),
+        where.sub("state", "tasks"),
+        where.sub("logs"),
+        os.path.join(where.code, "src"),
+        where.sub("rescued"),
+        where.sub("usage"),
+        where.live,
+        *(where.sub("history", task) for task in _names(where.sub("history"))),
+    ]
+    for directory in directories:
+        try:
+            names = os.listdir(directory)
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        for name in names:
+            if removed >= ages.slice:
+                return removed
+            path = os.path.join(directory, name)
+            if ".tmp-" in name and _older(path, now - ages.leftover):
+                removed += _delete(path)
+    return removed
 
 
 def _trash(where: Layout, observer: live.Observer, now: float, floor: float, ages: Ages) -> int:
@@ -357,7 +395,9 @@ def _manifests(where: Layout, observer: live.Observer, now: float, floor: float,
 
 
 def _history(where: Layout, observer: live.Observer, now: float, floor: float, ages: Ages) -> int:
-    """Remove history files that haven't been written for several weeks.
+    """Remove history files that haven't been used for several weeks.
+
+    A history file is used when a run writes it, and when the entry it names is restored or found up to date.
 
     Args:
         where: The project's `.zest/`.
@@ -370,12 +410,35 @@ def _history(where: Layout, observer: live.Observer, now: float, floor: float, a
         How many were removed.
     """
     removed = 0
+    cutoff = now - ages.history
     for path in history.files(where):
         if removed >= ages.slice:
             break
-        if _older(path, now - ages.history):
+        if _older(path, cutoff) and not _entry_used_since(where, path, cutoff):
             removed += _delete(path)
     return removed
+
+
+def _entry_used_since(where: Layout, path: str, cutoff: float) -> bool:
+    """Say whether the entry that a history file names was used after a time.
+
+    Args:
+        where: The project's `.zest/`.
+        path: The history file.
+        cutoff: The time, in seconds since the epoch.
+
+    Returns:
+        True when the entry exists and its last use is at or after the cutoff. False when the file names no entry,
+        or doesn't parse.
+    """
+    record = history.read(where, os.path.basename(os.path.dirname(path)), os.path.basename(path))
+    if record is None or record.entry is None:
+        return False
+    task_id, _, key = record.entry.partition("/")
+    try:
+        return os.stat(entries.entry_path(where, task_id, key)).st_mtime >= cutoff
+    except FileNotFoundError:
+        return False
 
 
 def _rescued(where: Layout, observer: live.Observer, now: float, floor: float, ages: Ages) -> int:
@@ -406,7 +469,8 @@ def _unreferenced(where: Layout, observer: live.Observer, now: float, floor: flo
     """Remove listings, logs and Zestfile snapshots that no entry and no history record refers to.
 
     Only those written before the oldest live invocation started go, because that invocation may have just
-    reused one and not yet written the record that refers to it.
+    reused one and not yet written the record that refers to it. A usage record takes the logs that went off the
+    totals of the cache.
 
     Args:
         where: The project's `.zest/`.
@@ -419,25 +483,34 @@ def _unreferenced(where: Layout, observer: live.Observer, now: float, floor: flo
         How many were removed.
     """
     held = history.referenced(where)
-    logs = set(held.logs)
+    logs_wanted = set(held.logs)
     listings = set(held.listings)
     for found in entries.scan(where):
         listings.update(found.header.listings)
         if found.header.log is not None:
-            logs.add(found.header.log)
+            logs_wanted.add(found.header.log)
     removed = 0
+    gone: list[usage.Sized] = []
     groups = [
         (where.sub("state", "listings"), listings, ""),
-        (where.sub("logs"), logs, ""),
+        (where.sub("logs"), logs_wanted, ""),
         (os.path.join(where.code, "src"), held.snapshots, ".py"),
     ]
-    for directory, wanted, suffix in groups:
-        for name in _names(directory):
-            if removed >= ages.slice:
-                return removed
-            path = os.path.join(directory, name)
-            if name.removesuffix(suffix) not in wanted and _older(path, floor):
-                removed += _delete(path)
+    try:
+        for directory, wanted, suffix in groups:
+            for name in _names(directory):
+                if removed >= ages.slice:
+                    return removed
+                path = os.path.join(directory, name)
+                if name.removesuffix(suffix) not in wanted and _older(path, floor):
+                    charged = logs.charged(where, name) if directory == where.sub("logs") else None
+                    if _delete(path):
+                        removed += 1
+                        if charged is not None:
+                            gone.append(usage.Sized(name, charged))
+    finally:
+        if gone:
+            usage.write(where, usage.UsageRecord(f"{layout.new_invocation_id()}.tidied", logs_removed=tuple(gone)))
     return removed
 
 
@@ -445,8 +518,9 @@ def _run_dirs(where: Layout, observer: live.Observer, now: float, floor: float, 
     """Remove the run directories of invocations that have ended.
 
     A directory goes at once when its invocation's heartbeat is there and its process is known to have stopped,
-    and no run of it is alive. When the invocation left no heartbeat, it ended normally, and a farm job may
-    still need the directory; it goes after `ages.run_dir`.
+    and no run of it is alive. A process on another machine is known to have stopped when its heartbeat hasn't
+    been written for `ages.leftover`. When the invocation left no heartbeat, it ended normally, and a farm job
+    may still need the directory; it goes after `ages.run_dir`.
 
     Args:
         where: The project's `.zest/`.
@@ -463,7 +537,9 @@ def _run_dirs(where: Layout, observer: live.Observer, now: float, floor: float, 
     for name in _names(where.runs):
         if removed >= ages.slice:
             break
-        if any(b == name or b.startswith(f"{name}.") for b in beats if observer.heartbeat_alive(b)):
+        if any(
+            b == name or b.startswith(f"{name}.") for b in beats if not observer.beat_stopped(b, now - ages.leftover)
+        ):
             continue
         path = os.path.join(where.runs, name)
         crashed = name in beats
@@ -491,12 +567,14 @@ def _claims(where: Layout, observer: live.Observer, now: float, floor: float, ag
 def _heartbeats(where: Layout, observer: live.Observer, now: float, floor: float, ages: Ages) -> int:
     """Remove the heartbeats of processes known to have stopped.
 
+    A heartbeat from another machine goes when it hasn't been written for `ages.leftover`.
+
     Args:
         where: The project's `.zest/`.
         observer: Judges which processes are alive.
-        now: The time now; not used.
+        now: The time now.
         floor: The start of the oldest live invocation, or `now`; not used.
-        ages: How many to remove at most.
+        ages: How old a heartbeat from another machine has to be, and how many to remove at most.
 
     Returns:
         How many were removed.
@@ -505,6 +583,6 @@ def _heartbeats(where: Layout, observer: live.Observer, now: float, floor: float
     for name in _names(where.live):
         if removed >= ages.slice:
             break
-        if not observer.heartbeat_alive(name):
+        if observer.beat_stopped(name, now - ages.leftover):
             removed += _delete(os.path.join(where.live, name))
     return removed

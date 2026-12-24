@@ -1,4 +1,4 @@
-"""`zest --cache`: what the cache holds for each task, and `--cache --clear`.
+"""`zest --cache`: what the cache holds for each task.
 
 See wiki Architecture §6, *Usage, eviction and the tidy-up*.
 
@@ -9,7 +9,7 @@ Zestfile task runs.
 from typing import NamedTuple
 
 from zest.session.loading import Project, typed_task
-from zest.state import evict, layout, tidy, usage
+from zest.state import usage
 from zest.state.layout import Layout
 
 
@@ -60,23 +60,3 @@ def usage_of(project: Project, limit: int) -> CacheUsage:
     if logs is not None and logs.entries:
         rows.append(TaskUsage(usage.LOGS, logs.size, logs.entries, 0.0))
     return CacheUsage(tuple(rows), sum(t.size for t in totals.values()), limit)
-
-
-def clear(project: Project) -> int:
-    """Empty the cache: remove every entry.
-
-    The history, the logs, the `@modifies` records and the outputs in output directories stay.
-
-    Args:
-        project: The project the command works in.
-
-    Returns:
-        How many entries were removed. They are moved to `trash/`, and a tidy-up that deletes them is started.
-
-    Raises:
-        OSError: The cache can't be written.
-    """
-    done = evict.clear(Layout(project.root), layout.new_invocation_id())
-    if done.entries:
-        tidy.spawn(project.root)
-    return done.entries

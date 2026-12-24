@@ -154,6 +154,9 @@ class Stored(NamedTuple):
     """Whether this call published the entry; False when an entry was already there."""
     size: int
     """The entry's size on disk, in bytes."""
+    replaced: int = 0
+    """What the entry that this one replaced was charged, in bytes; 0 when none was replaced or its header can't be
+    read."""
 
 
 class Entry(NamedTuple):
@@ -300,7 +303,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
         replace: Replace an entry that already has the name.
 
     Returns:
-        Whether the entry was published, and its size on disk.
+        Whether the entry was published, its size on disk, and what the entry it replaced was charged.
 
     Raises:
         SourceChanged: an output file isn't the one that was hashed.
@@ -368,6 +371,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
     final = entry_path(layout, new.task_id, new.key)
     os.makedirs(os.path.dirname(final), exist_ok=True)
     os.makedirs(layout.tmp, exist_ok=True)
+    old = read_header(layout, new.task_id, new.key) if replace else None
     scratch = os.path.join(layout.tmp, f"entry-{uuid.uuid4().hex}")
     try:
         if directory:
@@ -384,7 +388,7 @@ def store(layout: Layout, new: NewEntry, replace: bool = False) -> Stored:
             published = _publish(layout, scratch, final, False, replace)
     finally:
         _discard(scratch)
-    return Stored(published, header["size"])
+    return Stored(published, header["size"], old.size if old is not None and published else 0)
 
 
 def _check_seen(f: OutFile, info: os.stat_result) -> None:

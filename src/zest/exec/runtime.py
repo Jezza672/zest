@@ -29,6 +29,15 @@ _Before = tuple[dict[str, manifests.FileStat], manifests.Manifest | None]
 """What a `@creates` location held before a task: its files and its manifest."""
 
 
+class _Modified(NamedTuple):
+    """The state of the files a `@modifies` task changes before it runs."""
+
+    state: modifies.Snapshot
+    """The files and their digest."""
+    charged: tuple[str, int] | None
+    """The name and charged size of the entry stored for the state; None when none was stored."""
+
+
 class _ClaimsLost(Exception):
     """A claim of the run was taken over before its task started."""
 
@@ -353,7 +362,7 @@ class Runtime:
             capture.warn(_unmatched_local_warning(item.task.locator.name, unmatched))
         return _Outputs(keys.combine(h), tuple(locations), self.index.export(paths))
 
-    def _modified_before(self, item: WorkItem, started: float) -> modifies.Snapshot | None:
+    def _modified_before(self, item: WorkItem, started: float) -> _Modified | None:
         """Take the state of the files a `@modifies` task changes, and store them so they can be put back.
 
         The files are stored as the entry of their state (`modifies.state_key`), unless it exists already. A state
@@ -364,17 +373,20 @@ class Runtime:
             started: When the run started, as seconds since the epoch.
 
         Returns:
-            The state; None for a task that doesn't declare `@modifies` or has no cache key.
+            The state, and the name and charged size of the entry stored for it, which is None when it was stored
+            before or can't be stored. None for a task that doesn't declare `@modifies` or has no cache key.
         """
         if not (item.modifies and item.cached and item.key):
             return None
         state = modifies.snapshot(self.index, globbing.files_matching(item.modifies, item.modifies_base))
         task_id = ir.task_id(item.task.full_path)
+        charged = None
         if not modifies.is_stored(self.layout, task_id, item.key, state.digest):
+            key = modifies.state_key(item.key, state.digest)
             new = entries.NewEntry(
                 task=item.task.full_path,
                 task_id=task_id,
-                key=modifies.state_key(item.key, state.digest),
+                key=key,
                 values=(),
                 result=bytes.fromhex(state.digest),
                 duration=0.0,
@@ -387,10 +399,12 @@ class Runtime:
                 outputs=modifies.locations(state),
             )
             try:
-                entries.store(self.layout, new)
+                stored = entries.store(self.layout, new)
+                if stored.published:
+                    charged = (entries.entry_id(task_id, key), stored.size)
             except OSError:
                 pass  # the files can't be put back, which the decision handles; the change is still recorded
-        return state
+        return _Modified(state, charged)
 
     def _modified_after(self, item: WorkItem, before: modifies.Snapshot, outputs: _Outputs) -> modifies.Snapshot:
         """Take the state of the files a `@modifies` task changed, and warn when a forced rerun changed them again.
@@ -512,6 +526,7 @@ class Runtime:
         changed: list[str] = []
         before: modifies.Snapshot | None = None
         after: modifies.Snapshot | None = None
+        snapshot: tuple[str, int] | None = None
         try:
             with capture.capture_for(item.log, item.interactive) as cap:
                 try:
@@ -519,7 +534,9 @@ class Runtime:
                     base = os.getcwd()
                     decl = self._task_decl(item)
                     began = self._begin(item)
-                    before = self._modified_before(item, started)
+                    modified = self._modified_before(item, started)
+                    before = None if modified is None else modified.state
+                    snapshot = None if modified is None else modified.charged
                     scratch = self._scratch(item)
                     if guard is not None and not _holds(guard):
                         guard.lost = True
@@ -565,7 +582,7 @@ class Runtime:
         duration = time.perf_counter() - t0
         reason = self._lost_reason(guard)
         if reason:
-            return _discarded(item, started, reason, tuple(warnings), duration)
+            return _discarded(item, started, reason, tuple(warnings), duration, snapshot)
         stored: entries.Stored | None = None
         entry_name = None
         log = _store_log(self.layout, item) if item.assignment else None
@@ -621,6 +638,8 @@ class Runtime:
             stored=stored is not None and stored.published,
             entry=entry_name,
             size=stored.size if stored is not None and stored.published else 0,
+            replaced=stored.replaced if stored is not None and stored.published else 0,
+            snapshot=snapshot,
             error=error,
             warnings=tuple(warnings),
             started=started,
@@ -774,7 +793,12 @@ def _holds(guard: claims.Guard) -> bool:
 
 
 def _discarded(
-    item: WorkItem, started: float, reason: str, warnings: tuple = (), duration: float = 0.0
+    item: WorkItem,
+    started: float,
+    reason: str,
+    warnings: tuple = (),
+    duration: float = 0.0,
+    snapshot: tuple[str, int] | None = None,
 ) -> ResultEnvelope:
     """Make the envelope of a run that stopped without storing anything, because its claims can't be trusted.
 
@@ -784,6 +808,7 @@ def _discarded(
         reason: Why the run stopped, which completes "`task` stopped because ...".
         warnings: The warnings the run emitted.
         duration: How long the run took, in seconds.
+        snapshot: The name and charged size of the `@modifies` state entry the run stored before it started.
 
     Returns:
         A `CANCELLED` envelope.
@@ -791,7 +816,13 @@ def _discarded(
     name = item.task.locator.name
     error = ErrorInfo("ClaimLost", f"`{name}` stopped because {reason}; zest decides it again", "", True)
     return ResultEnvelope(
-        run=item.run, status=Status.CANCELLED, error=error, warnings=warnings, started=started, duration=duration
+        run=item.run,
+        status=Status.CANCELLED,
+        error=error,
+        warnings=warnings,
+        started=started,
+        duration=duration,
+        snapshot=snapshot,
     )
 
 

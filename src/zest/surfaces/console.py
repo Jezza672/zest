@@ -497,7 +497,7 @@ class Console:
             saved: The seconds the restore saved.
         """
         with self._plain():
-            self.out.write(f"{label}  restored \u2014 ran {_ago(started)}, saved {_duration(saved)}\n")
+            self.out.write(f"{label}  restored \u2014 ran {_ago(started)}, saved {reports.duration_text(saved)}\n")
             self.out.flush()
 
     def not_run(self, chain: str) -> None:
@@ -522,23 +522,6 @@ class Console:
             self.out.flush()
 
 
-def _duration(seconds: float) -> str:
-    """Word a length of time as `0s`, `45s`, `3m12s` or `2h04m`.
-
-    Args:
-        seconds: The length in seconds.
-
-    Returns:
-        The wording.
-    """
-    total = max(0, round(seconds))
-    if total < 60:
-        return f"{total}s"
-    if total < 3600:
-        return f"{total // 60}m{total % 60:02d}s"
-    return f"{total // 3600}h{(total % 3600) // 60:02d}m"
-
-
 def _ago(started: float) -> str:
     """Word when a run started, as `5 seconds ago`, `5 minutes ago`, `2 hours ago` or `3 days ago`.
 
@@ -549,8 +532,8 @@ def _ago(started: float) -> str:
         The wording, in the largest unit that fits.
     """
     seconds = max(0, round(time.time() - started))
-    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
-        if seconds >= size or size == 1:
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
             count = seconds // size
             return f"{count} {unit}{'s' if count != 1 else ''} ago"
-    raise AssertionError("unreachable")
+    return f"{seconds} second{'s' if seconds != 1 else ''} ago"

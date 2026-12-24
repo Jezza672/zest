@@ -25,7 +25,11 @@ TOTALS_FORMAT = 1
 LOGS = "logs"
 """The name the totals of the stored logs go under. A task's id is a hex digest, so it can't be this."""
 FOLDING = ".folding-"
-"""What a record's name gets, followed by a unique suffix, when a fold claims it."""
+"""What a record's name gets, followed by the id of the fold's batch, when a fold claims it."""
+BATCH = 500
+"""How many records one fold step claims, applies and writes before it goes on to the next."""
+KEPT_BATCHES = 16
+"""How many batch ids a totals file remembers, so that a batch that stopped partway isn't counted twice."""
 
 
 class Used(NamedTuple):
@@ -45,6 +49,9 @@ class Added(NamedTuple):
     """What the entry is charged, in bytes."""
     duration: float
     """How long the run that stored it took, in seconds."""
+    ran: bool = True
+    """Whether a run made the entry. False for the saved state of the files a `@modifies` task changes, which is
+    charged but isn't the result of a run."""
 
 
 class Sized(NamedTuple):
@@ -90,6 +97,9 @@ class Totals(NamedTuple):
     """How many runs stored an entry."""
     ran_seconds: float = 0.0
     """How long those runs took in all."""
+    batches: tuple[str, ...] = ()
+    """The ids of the last folds that changed these totals, newest last. A fold that stopped before it finished
+    doesn't count a record twice, because the totals say which batches they already hold."""
 
     @property
     def typical_duration(self) -> float:
@@ -164,7 +174,7 @@ def read(path: str) -> UsageRecord | None:
     return UsageRecord(
         raw["invocation"],
         tuple(Used(e, s) for e, s in raw["used"]),
-        tuple(Added(e, int(n), d) for e, n, d in raw["added"]),
+        tuple(Added(e, int(n), d, r) for e, n, d, r in raw["added"]),
         tuple(Sized(e, int(n)) for e, n in raw["removed"]),
         tuple(Sized(e, int(n)) for e, n in raw["logs_added"]),
         tuple(Sized(e, int(n)) for e, n in raw["logs_removed"]),
@@ -208,7 +218,15 @@ def read_totals(layout: Layout) -> dict[str, Totals]:
             continue
         raw = records.read_json(totals_path(layout, name), TOTALS_FORMAT)
         if raw is not None:
-            found[name] = Totals(raw["task"], raw["size"], raw["entries"], raw["saved"], raw["ran"], raw["ran_seconds"])
+            found[name] = Totals(
+                raw["task"],
+                raw["size"],
+                raw["entries"],
+                raw["saved"],
+                raw["ran"],
+                raw["ran_seconds"],
+                tuple(raw["batches"]),
+            )
     return found
 
 
@@ -292,9 +310,9 @@ def apply(totals: dict[str, Totals], record: UsageRecord) -> set[str]:
         task = task_of(entry)
         _bump(totals, task, paths.get(task, ""), saved=saved)
         changed.add(task)
-    for entry, size, duration in record.added:
+    for entry, size, duration, ran in record.added:
         task = task_of(entry)
-        _bump(totals, task, paths.get(task, ""), size=size, entries=1, ran=1, seconds=duration)
+        _bump(totals, task, paths.get(task, ""), size=size, entries=1, ran=int(ran), seconds=duration if ran else 0.0)
         changed.add(task)
     for entry, size in record.removed:
         task = task_of(entry)
@@ -312,8 +330,8 @@ def apply(totals: dict[str, Totals], record: UsageRecord) -> set[str]:
 def current(layout: Layout) -> dict[str, Totals]:
     """Work out the totals as they are now, with the records that aren't folded yet counted in memory.
 
-    This is what `zest --cache` and the size check read. It reads the totals files and the unfolded records, and
-    no entry. It writes nothing.
+    This is what `zest --cache` and the size check read. It reads the totals files, the records that a fold has
+    claimed and not finished with, and the records no fold has claimed. It reads no entry and writes nothing.
 
     Args:
         layout: The project's `.zest/`.
@@ -322,6 +340,8 @@ def current(layout: Layout) -> dict[str, Totals]:
         The totals by task id, and under `LOGS` for the logs.
     """
     totals = read_totals(layout)
+    for batch, paths in _claimed_batches(layout).items():
+        _merge(totals, batch, _read_all(paths))
     for path in unfolded(layout):
         record = read(path)
         if record is not None:
@@ -342,11 +362,13 @@ def cache_size(layout: Layout) -> int:
 
 
 def fold(layout: Layout) -> int:
-    """Fold the usage records into the totals, claiming each record by renaming it.
+    """Fold the usage records into the totals, a batch of `BATCH` records at a time.
 
-    A record that another fold renamed first is skipped, so two folds that run at once count each record once.
-    The totals are replaced as a whole, so only one fold at a time may run: the tidy-up holds a claim for that.
-    A record that doesn't parse, or is of another format, is dropped.
+    A batch is claimed by renaming each of its records, so two folds that run at once count each record once. Its
+    totals are written, and then its records are removed. A fold that stops before it finishes a batch leaves the
+    claimed records, which `recover` finishes and which `current` counts meanwhile. The totals are replaced as a
+    whole, so only one fold at a time may run: the tidy-up holds a claim for that. A record that doesn't parse,
+    or is of another format, is dropped.
 
     Args:
         layout: The project's `.zest/`.
@@ -355,49 +377,121 @@ def fold(layout: Layout) -> int:
         How many records this call claimed.
     """
     totals = read_totals(layout)
-    changed: set[str] = set()
-    claimed = []
-    for path in unfolded(layout):
-        mine = f"{path}{FOLDING}{os.getpid()}-{uuid.uuid4().hex[:8]}"
-        try:
-            atomic.fs.rename(path, mine)
-        except FileNotFoundError:
-            continue  # another fold claimed it first
-        claimed.append(mine)
-        record = read(mine)
-        if record is not None:
-            changed |= apply(totals, record)
-    for name in changed:
-        _write_totals(layout, name, settled(totals[name]))
-    for mine in claimed:
-        atomic.fs.unlink(mine)
-    return len(claimed)
+    paths = unfolded(layout)
+    count = 0
+    for start in range(0, len(paths), BATCH):
+        batch = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        claimed = []
+        for path in paths[start : start + BATCH]:
+            mine = f"{path}{FOLDING}{batch}"
+            try:
+                atomic.fs.rename(path, mine)
+            except FileNotFoundError:
+                continue  # another fold claimed it first
+            claimed.append(mine)
+        _finish(layout, totals, batch, claimed)
+        count += len(claimed)
+    return count
 
 
-def abandoned(layout: Layout, older_than: float) -> list[str]:
-    """List the records that a fold claimed and didn't finish with.
+def recover(layout: Layout) -> int:
+    """Finish the folds that stopped before they were done with the records they claimed.
+
+    Only the holder of the tidy-up's claim may call this, because it takes every claimed record for the record of
+    a fold that has stopped. A batch whose totals were written before the fold stopped isn't counted again.
 
     Args:
         layout: The project's `.zest/`.
-        older_than: Only records whose modification time is before this, in seconds since the epoch, are listed.
 
     Returns:
-        The paths of the claimed records, left by a fold that stopped before it removed them.
+        How many claimed records were taken in.
     """
-    found = []
+    totals = read_totals(layout)
+    count = 0
+    for batch, paths in _claimed_batches(layout).items():
+        _finish(layout, totals, batch, paths)
+        count += len(paths)
+    return count
+
+
+def _claimed_batches(layout: Layout) -> dict[str, list[str]]:
+    """Group the records that a fold claimed and hasn't finished with by the fold's batch.
+
+    Args:
+        layout: The project's `.zest/`.
+
+    Returns:
+        The paths of the claimed records, by batch id.
+    """
+    found: dict[str, list[str]] = {}
     try:
         names = os.listdir(layout.sub("usage"))
     except FileNotFoundError:
         return found
     for name in names:
-        if FOLDING in name:
-            path = layout.sub("usage", name)
-            try:
-                if os.stat(path).st_mtime < older_than:
-                    found.append(path)
-            except FileNotFoundError:
-                continue
+        if FOLDING in name and ".tmp-" not in name:
+            found.setdefault(name.rpartition(FOLDING)[2], []).append(layout.sub("usage", name))
     return found
+
+
+def _read_all(paths: Iterable[str]) -> list[UsageRecord]:
+    """Read usage records, leaving out those that are missing or don't parse.
+
+    Args:
+        paths: The records' files.
+
+    Returns:
+        The records that were read.
+    """
+    return [record for record in map(read, paths) if record is not None]
+
+
+def _finish(layout: Layout, totals: dict[str, Totals], batch: str, claimed: list[str]) -> None:
+    """Take a batch of claimed records into the totals, write the totals that changed and remove the records.
+
+    Args:
+        layout: The project's `.zest/`.
+        totals: The totals by task id, changed in place.
+        batch: The batch's id.
+        claimed: The claimed records' files.
+    """
+    for name in _merge(totals, batch, _read_all(claimed)):
+        totals[name] = settled(totals[name])
+        _write_totals(layout, name, totals[name])
+    for path in claimed:
+        atomic.fs.unlink(path)
+
+
+def _merge(totals: dict[str, Totals], batch: str, batch_records: list[UsageRecord]) -> set[str]:
+    """Add what a batch of records changed to totals, leaving alone the totals that already hold the batch.
+
+    Args:
+        totals: The totals by task id, changed in place.
+        batch: The batch's id.
+        batch_records: The records of the batch.
+
+    Returns:
+        The names of the totals that changed.
+    """
+    delta: dict[str, Totals] = {}
+    for record in batch_records:
+        apply(delta, record)
+    changed = set()
+    for name, change in delta.items():
+        was = totals.get(name) or Totals(change.task)
+        if batch in was.batches:
+            continue
+        totals[name] = Totals(
+            was.task or change.task,
+            was.size + change.size,
+            was.entries + change.entries,
+            was.saved + change.saved,
+            was.ran + change.ran,
+            was.ran_seconds + change.ran_seconds,
+            (*was.batches, batch)[-KEPT_BATCHES:],
+        )
+        changed.add(name)
+    return changed
 
 
 def typical_duration(layout: Layout, task_id: str) -> float:

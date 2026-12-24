@@ -162,6 +162,7 @@ def _cache(args: Args, project: Project, console: Console) -> int:
 
     Raises:
         UsageError: `--clear` is given without `--cache`, or a task is named.
+        StateError: `--clear` can't write `.zest/`.
     """
     if not args.flag("cache"):
         raise UsageError("`--clear` goes with `--cache`: `zest --cache --clear`")
@@ -173,7 +174,10 @@ def _cache(args: Args, project: Project, console: Console) -> int:
 
     zestfiles = loading.load(project, args, loading.project_settings(project, args))
     if args.flag("clear"):
-        removed = cache.clear(project)
+        # Only `--clear` needs the modules that move entries and start the tidy-up.
+        from zest.session import clear
+
+        removed = clear.clear(project)
         console.text(f"removed {removed} cache {'entry' if removed == 1 else 'entries'}\n")
         return 0
     found = cache.usage_of(project, zestfiles.settings.cache_size())

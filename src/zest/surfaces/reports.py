@@ -139,28 +139,32 @@ def size_text(size: int) -> str:
         size: The size in bytes.
 
     Returns:
-        The wording, in the largest unit that keeps the number at 1 or more; a unit is 1000 of the one before.
+        The wording, in the largest unit that keeps the number at 1 or more; a unit is 1000 of the one before. The
+        number is rounded before the unit is chosen, so it never reads `1000.0 KB`.
     """
-    shown = float(size)
-    for unit in ("B", "KB", "MB", "GB"):
-        if shown < 1000 or unit == "GB":
-            return f"{size} B" if unit == "B" else f"{shown:.1f} {unit}"
+    if size < 1000:
+        return f"{size} B"
+    shown = size / 1000
+    for unit in ("KB", "MB"):
+        if round(shown, 1) < 1000:
+            return f"{shown:.1f} {unit}"
         shown /= 1000
-    raise AssertionError("unreachable")
+    return f"{shown:.1f} GB"
 
 
-def seconds_text(seconds: float) -> str:
-    """Word a length of time as `0.2s`, `45s`, `3m12s` or `2h04m`.
+def duration_text(seconds: float, tenths: bool = False) -> str:
+    """Word a length of time as `0s`, `45s`, `3m12s` or `2h04m`.
 
     Args:
         seconds: The length in seconds.
+        tenths: Whether a time under ten seconds shows a decimal, as `0.2s`, instead of whole seconds.
 
     Returns:
-        The wording; under ten seconds it has a decimal.
+        The wording.
     """
-    if seconds < 10:
+    if tenths and round(seconds, 1) < 10:
         return f"{max(seconds, 0.0):.1f}s"
-    total = round(seconds)
+    total = max(0, round(seconds))
     if total < 60:
         return f"{total}s"
     if total < 3600:
@@ -187,7 +191,7 @@ def cache_usage(rows: Sequence[tuple[str, int, int, float]], total: int, limit: 
         for task, size, entries, saved in rows:
             lines.append(
                 f"  {task.ljust(width)}  {size_text(size):>10}  {entries:>5} {'entry' if entries == 1 else 'entries'}"
-                f"  saved {seconds_text(saved)}"
+                f"  saved {duration_text(saved, tenths=True)}"
             )
     lines.append(f"Total {size_text(total)} of {size_text(limit)}")
     return "\n".join(lines) + "\n"

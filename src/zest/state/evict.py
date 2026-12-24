@@ -89,43 +89,45 @@ def evict(layout: Layout, observer: Observer, limit: int, invocation: str, now: 
     kept_logs = {e.header.log for e in listed}
 
     removed_logs: list[usage.Sized] = []
-    freed = 0
-    for log_id, (stamp, charged) in sorted(stored.items(), key=lambda item: item[1][0]):
-        unwanted = log_id not in held and log_id not in kept_logs and (floor is None or stamp < floor)
-        if unwanted and _remove(layout, logs.stored_path(layout, log_id)):
-            removed_logs.append(usage.Sized(log_id, charged))
-            freed += charged
-
     removed: list[usage.Sized] = []
     paths: dict[str, str] = {}
-    gone = set()
-    for e in sorted(listed, key=lambda e: (worth(e.header.duration, e.header.size, e.used, now), e.used, e.path)):
-        if freed >= excess:
-            break
-        if _remove(layout, e.path):
-            name = entries.entry_id(e.task_id, e.key)
-            removed.append(usage.Sized(name, e.header.size))
-            paths[e.task_id] = e.header.task
-            freed += e.header.size
-            gone.add(e.path)
-
-    if freed < excess:
-        kept_logs = {e.header.log for e in listed if e.path not in gone}
-        left = [(log_id, *found) for log_id, found in stored.items() if log_id not in {r.name for r in removed_logs}]
-        orphans = [(log_id, stamp, charged) for log_id, stamp, charged in left if log_id not in kept_logs]
-        order = sorted(orphans, key=lambda item: (item[0] in held, item[1]))
-        for log_id, stamp, charged in order:
-            if freed >= excess:
-                break
-            if log_id not in held and floor is not None and stamp >= floor:
-                continue  # a writer that is still running may be about to refer to it
-            if _remove(layout, logs.stored_path(layout, log_id)):
+    freed = 0
+    try:
+        for log_id, (stamp, charged) in sorted(stored.items(), key=lambda item: item[1][0]):
+            unwanted = log_id not in held and log_id not in kept_logs and (floor is None or stamp < floor)
+            if unwanted and _remove(layout, logs.stored_path(layout, log_id)):
                 removed_logs.append(usage.Sized(log_id, charged))
                 freed += charged
 
-    found = Evicted(len(removed), len(removed_logs), freed)
-    _record(layout, f"{invocation}.evicted", removed, removed_logs, paths)
-    return found
+        gone = set()
+        for e in sorted(listed, key=lambda e: (worth(e.header.duration, e.header.size, e.used, now), e.used, e.path)):
+            if freed >= excess:
+                break
+            if _remove(layout, e.path):
+                name = entries.entry_id(e.task_id, e.key)
+                removed.append(usage.Sized(name, e.header.size))
+                paths[e.task_id] = e.header.task
+                freed += e.header.size
+                gone.add(e.path)
+
+        if freed < excess:
+            kept_logs = {e.header.log for e in listed if e.path not in gone}
+            left = [
+                (log_id, *found) for log_id, found in stored.items() if log_id not in {r.name for r in removed_logs}
+            ]
+            orphans = [(log_id, stamp, charged) for log_id, stamp, charged in left if log_id not in kept_logs]
+            order = sorted(orphans, key=lambda item: (item[0] in held, item[1]))
+            for log_id, stamp, charged in order:
+                if freed >= excess:
+                    break
+                if log_id not in held and floor is not None and stamp >= floor:
+                    continue  # a writer that is still running may be about to refer to it
+                if _remove(layout, logs.stored_path(layout, log_id)):
+                    removed_logs.append(usage.Sized(log_id, charged))
+                    freed += charged
+    finally:
+        _record(layout, f"{invocation}.evicted", removed, removed_logs, paths)
+    return Evicted(len(removed), len(removed_logs), freed)
 
 
 def clear(layout: Layout, invocation: str) -> Evicted:
@@ -147,12 +149,14 @@ def clear(layout: Layout, invocation: str) -> Evicted:
     removed: list[usage.Sized] = []
     paths: dict[str, str] = {}
     freed = 0
-    for e in entries.scan(layout):
-        if _remove(layout, e.path):
-            removed.append(usage.Sized(entries.entry_id(e.task_id, e.key), e.header.size))
-            paths[e.task_id] = e.header.task
-            freed += e.header.size
-    _record(layout, f"{invocation}.cleared", removed, [], paths)
+    try:
+        for e in entries.scan(layout):
+            if _remove(layout, e.path):
+                removed.append(usage.Sized(entries.entry_id(e.task_id, e.key), e.header.size))
+                paths[e.task_id] = e.header.task
+                freed += e.header.size
+    finally:
+        _record(layout, f"{invocation}.cleared", removed, [], paths)
     return Evicted(len(removed), 0, freed)
 
 

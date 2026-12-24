@@ -58,6 +58,8 @@ class Workspace:
         """The entries this invocation restored or found up to date, and the seconds each saved."""
         self.stored: list[usage.Added] = []
         """The entries this invocation stored, with their sizes and how long each run took."""
+        self.removed: list[usage.Sized] = []
+        """The entries this invocation replaced by storing another under the same name, with what each was charged."""
         self.ran: list[str] = []
         """The runs that executed in this invocation, each of which stored a log."""
         self.tasks: dict[str, str] = {}
@@ -101,6 +103,7 @@ class Workspace:
             StateError: `.zest/` can't be created, or its filesystem fails the probe.
         """
         layout.ensure(self.root)
+        self._stack.callback(self._start_tidy)  # last to run, when the executors and the invocation's files are gone
         record = live.register(self.layout, self.id)
         self._stack.callback(live.unregister, record)
         beat = live.Heartbeat(record)
@@ -180,10 +183,10 @@ class Workspace:
             shutil.rmtree(run_dir, ignore_errors=True)
 
     def _write_state(self) -> None:
-        """Write the file index and the usage record, evict when the cache is over its size, and start a tidy-up.
+        """Write the file index and the usage record, and evict when the cache is over its size.
 
-        These are the invocation's last writes to `.zest/`. The usage record comes first, so that the size
-        check counts what this invocation stored.
+        These are the invocation's last writes to `.zest/` while its executors run. The usage record comes
+        before eviction, so that the size check counts what this invocation stored.
         """
         try:
             self.index.save()
@@ -198,16 +201,27 @@ class Workspace:
                 self.id,
                 used=tuple(self.used),
                 added=tuple(self.stored),
+                removed=tuple(self.removed),
                 logs_added=tuple(logs_added),
                 tasks=usage.tasks_of(names, self.tasks),
             )
             usage.write(self.layout, record)
             now = time.time()
             evict.evict(self.layout, live.Observer(self.layout), self.cache_size, self.id, now)
-            if tidy.due(self.layout, now):
-                tidy.spawn(self.root)
         except OSError:
             # The invocation's results are already out. The file index only saves hashing next time, and the usage
-            # record, eviction and the tidy-up only keep the cache's size, so a `.zest/` that can't be written
-            # (read-only or full filesystem) loses those and nothing else.
+            # record and eviction only keep the cache's size, so a `.zest/` that can't be written (read-only or full
+            # filesystem) loses those and nothing else.
             pass
+
+    def _start_tidy(self) -> None:
+        """Start a tidy-up when one is due, after the executors have closed.
+
+        The tidy-up is a separate process that outlives the invocation. Starting it last keeps it from judging the
+        invocation's own workers and files while they are still there.
+        """
+        try:
+            if tidy.due(self.layout, time.time()):
+                tidy.spawn(self.root)
+        except OSError:
+            pass  # the tidy-up only keeps `.zest/` small, so it is tried again by the next invocation

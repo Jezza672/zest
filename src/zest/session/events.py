@@ -157,7 +157,7 @@ class RunEvents:
     def finished(self, run_id: RunId, envelope: ResultEnvelope) -> None:
         """Take in a run that finished, by running or by being restored.
 
-        Takes what the run learned about files, counts what it stored, and drops the memo of content that its
+        Takes what the run learned about files, counts what it stored and replaced, and drops the memo of content that its
         writes may have changed.
 
         Args:
@@ -179,6 +179,12 @@ class RunEvents:
             )
         if envelope.stored and envelope.entry:
             self.workspace.stored.append(usage.Added(envelope.entry, envelope.size, envelope.duration))
+            if envelope.replaced:
+                self.workspace.removed.append(usage.Sized(envelope.entry, envelope.replaced))
+            self._note_task(self.graph.runs[run_id].task)
+        if envelope.snapshot is not None:
+            name, size = envelope.snapshot
+            self.workspace.stored.append(usage.Added(name, size, 0.0, ran=False))
             self._note_task(self.graph.runs[run_id].task)
         if not envelope.restored:
             self.workspace.ran.append(run_id)

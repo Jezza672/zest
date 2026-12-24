@@ -84,6 +84,47 @@ def test_a_log_is_charged_whole_blocks(lay):
 # usage totals and folding --------------------------------------------------------------------------------------
 
 
+def test_storing_over_an_entry_reports_what_the_replaced_entry_was_charged(lay, tmp_path):
+    first = put(lay, tmp_path, "t", "aa", entries.BLOCK * 3, 1.0)
+    source = tmp_path / "again"
+    source.write_bytes(b"y")
+    out = entries.OutFile("f", entries.FileKind.FILE, 0o644, 1, b"d" * 32, None, str(source))
+    new = entries.NewEntry(
+        "/p/Zestfile.py:t", "t", "aa", (), b"r" * 32, 1.0, 1.0, None, (), b"v", (), {},
+        [entries.OutLocation(str(tmp_path / "out"), (out,))],
+    )  # fmt: skip
+    assert entries.store(lay, new).replaced == 0
+    again = entries.store(lay, new, replace=True)
+    assert again.published and again.replaced == first.size
+    assert first.size > again.size
+
+
+def test_a_replaced_entry_is_counted_once(lay):
+    tasks = (("t", "/p/Zestfile.py:t"),)
+    usage.write(lay, usage.UsageRecord("inv-1", added=(usage.Added("t/aa", 4096, 1.0),), tasks=tasks))
+    usage.write(
+        lay,
+        usage.UsageRecord(
+            "inv-2", added=(usage.Added("t/aa", 8192, 1.0),), removed=(usage.Sized("t/aa", 4096),), tasks=tasks
+        ),
+    )
+    found = usage.current(lay)["t"]
+    assert (found.size, found.entries) == (8192, 1)
+
+
+def test_the_saved_state_of_modified_files_is_charged_without_counting_as_a_run(lay):
+    usage.write(
+        lay,
+        usage.UsageRecord(
+            "inv-1",
+            added=(usage.Added("t/aa", 4096, 2.0), usage.Added("t/state", 8192, 0.0, ran=False)),
+            tasks=(("t", "/p/Zestfile.py:t"),),
+        ),
+    )
+    found = usage.current(lay)["t"]
+    assert (found.size, found.entries, found.ran, found.ran_seconds) == (12288, 2, 1, 2.0)
+
+
 def test_the_size_is_the_totals_plus_the_records_that_are_not_folded_yet(lay):
     record(lay, "inv-1", [("t", "aa", 4096)])
     assert usage.cache_size(lay) == 4096
@@ -106,7 +147,7 @@ def test_totals_hold_size_entries_time_saved_and_typical_duration(lay):
     )
     usage.fold(lay)
     found = usage.read_totals(lay)["t"]
-    assert found == usage.Totals("/p/Zestfile.py:t", 12288, 2, 5.0, 2, 6.0)
+    assert found._replace(batches=()) == usage.Totals("/p/Zestfile.py:t", 12288, 2, 5.0, 2, 6.0)
     assert usage.typical_duration(lay, "t") == pytest.approx(3.0)
 
 
@@ -402,4 +443,4 @@ def test_sizes_are_worded_in_the_largest_unit(size, text):
     ("seconds", "text"), [(0.04, "0.0s"), (0.25, "0.2s"), (9.9, "9.9s"), (45, "45s"), (192, "3m12s"), (7440, "2h04m")]
 )
 def test_times_are_worded_in_the_largest_unit(seconds, text):
-    assert reports.seconds_text(seconds) == text
+    assert reports.duration_text(seconds, tenths=True) == text

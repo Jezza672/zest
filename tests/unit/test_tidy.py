@@ -16,6 +16,12 @@ DAY = tidy.DAY
 NOW = 1_800_000_000.0
 
 
+@pytest.fixture(autouse=True)
+def no_wait_for_other_machines(monkeypatch):
+    """Keep the tidy-up from waiting out the heartbeat timeout for heartbeats it can't judge."""
+    monkeypatch.setenv(tidy.WAIT_VARIABLE, "0")
+
+
 @pytest.fixture
 def lay(tmp_path):
     return layout.ensure(str(tmp_path / "project"))
@@ -83,10 +89,9 @@ def test_more_than_a_thousand_unfolded_usage_records_make_one_due(lay):
     assert tidy.due(lay, created)
 
 
-def test_a_dot_zest_whose_creation_record_has_no_time_uses_the_records_modification_time(lay):
-    write(lay.sub("state", "probed"), "1\n")
-    age(lay.sub("state", "probed"), 5000.0)
-    assert layout.created_at(lay) == 5000.0
+def test_a_dot_zest_whose_creation_record_has_no_time_counts_as_created_at_the_epoch(lay):
+    write(lay.sub("state", "probed"), "created\n")
+    assert layout.created_at(lay) == 0.0
 
 
 # starting it ----------------------------------------------------------------------------------------------------
@@ -182,7 +187,7 @@ def test_it_removes_the_manifests_of_locations_that_no_longer_exist(lay, watcher
 
 
 def test_it_removes_history_unused_for_several_weeks_and_keeps_newer(lay, watcher):
-    for name, written in (("old", NOW - 29 * DAY), ("recent", NOW - 27 * DAY)):
+    for name, written in (("old", NOW - 57 * DAY), ("recent", NOW - 55 * DAY)):
         history.write(
             lay, history.RunRecord("/p:t", "t", name, (), history.Outcome.OK, 1.0, 1.0, None, None, None, None, (), ())
         )
@@ -271,8 +276,17 @@ def test_it_removes_the_heartbeats_of_stopped_processes_and_keeps_live_ones(lay,
 def test_it_keeps_the_heartbeat_of_a_process_on_another_machine(lay, watcher):
     elsewhere = invocation_name(NOW - 50, 100)
     beat(lay, elsewhere, 999, boot="other-boot")
+    age(os.path.join(lay.live, elsewhere), NOW - 60)
     tidy.tidy(lay, watcher, NOW)
     assert os.path.exists(os.path.join(lay.live, elsewhere))
+
+
+def test_it_removes_the_heartbeat_of_a_process_on_another_machine_that_has_not_been_written_for_a_day(lay, watcher):
+    elsewhere = invocation_name(NOW - 3 * DAY, 100)
+    beat(lay, elsewhere, 999, boot="other-boot")
+    age(os.path.join(lay.live, elsewhere), NOW - 2 * DAY)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(os.path.join(lay.live, elsewhere))
 
 
 def test_the_run_directory_of_a_stopped_invocation_goes_unless_a_job_of_it_is_alive(lay, watcher, machine):
@@ -325,13 +339,42 @@ def test_it_removes_markers_whose_claim_is_gone_after_a_day_and_old_take_over_ma
     assert os.path.exists(young)
 
 
-def test_a_fold_that_stopped_before_it_finished_leaves_records_the_tidy_up_removes_after_a_day(lay, watcher):
-    abandoned = write(lay.sub("usage", f"inv-1{usage.FOLDING}1-ab"))
-    age(abandoned, NOW - 2 * DAY)
-    recent = write(lay.sub("usage", f"inv-2{usage.FOLDING}1-cd"))
-    age(recent, NOW - 60)
+def claimed_record(lay, name, entry, size):
+    """Write a usage record and rename it the way a fold claims it, so that the fold looks to have stopped there."""
+    path = usage.write(lay, usage.UsageRecord(name, added=(usage.Added(entry, size, 1.0),)))
+    os.rename(path, f"{path}{usage.FOLDING}1-ab")
+
+
+def test_a_fold_that_stopped_before_it_wrote_the_totals_is_finished_by_the_tidy_up(lay, watcher):
+    claimed_record(lay, "inv-1", "t/aa", 4096)
+    assert usage.cache_size(lay) == 4096
+    done = tidy.tidy(lay, watcher, NOW)
+    assert done.folded == 1
+    assert usage.read_totals(lay)["t"].size == 4096
+    assert usage.cache_size(lay) == 4096
+    assert os.listdir(lay.sub("usage")) == []
+
+
+def test_a_batch_whose_totals_were_written_before_the_fold_stopped_is_not_counted_twice(lay, watcher, monkeypatch):
+    usage.write(lay, usage.UsageRecord("inv-1", added=(usage.Added("t/aa", 4096, 1.0),)))
+
+    class StopsAfterTheTotals:
+        """The `os` module, except that a record can't be removed."""
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def unlink(self, path):
+            raise OSError("stopped")
+
+    monkeypatch.setattr(usage.atomic, "fs", StopsAfterTheTotals())
+    with pytest.raises(OSError, match="stopped"):
+        usage.fold(lay)
+    monkeypatch.undo()
+    assert usage.cache_size(lay) == 4096
     tidy.tidy(lay, watcher, NOW)
-    assert not os.path.exists(abandoned) and os.path.exists(recent)
+    found = usage.read_totals(lay)["t"]
+    assert (found.size, found.entries) == (4096, 1)
 
 
 def test_a_heartbeat_names_who_writes_it(lay):
@@ -356,3 +399,83 @@ def test_the_totals_a_fold_wrote_are_json_the_scheduler_reads(lay):
     tidy.tidy(lay, live.Observer(lay), NOW)
     with open(lay.sub("state", "tasks", "t")) as f:
         assert json.load(f)["typical_duration"] == 2.0
+
+
+def test_the_logs_it_removes_come_off_the_totals_of_the_cache(lay, watcher):
+    log = stamped(lay, ("logs",), "dead-log", NOW - 100)
+    with open(log, "wb") as f:
+        f.write(b"l" * 5000)
+    age(log, NOW - 100)
+    usage.write(lay, usage.UsageRecord("inv-1", logs_added=(usage.Sized("dead-log", 8192),)))
+    assert usage.cache_size(lay) == 8192
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(log)
+    assert usage.cache_size(lay) == 0
+
+
+def test_a_crashed_invocation_of_another_machine_stops_holding_back_the_removal_after_the_timeout(
+    lay, machine, monkeypatch
+):
+    monkeypatch.setenv(tidy.WAIT_VARIABLE, "0.2")
+    beat(lay, invocation_name(NOW - 500, 999), 999, boot="other-boot")
+    after = stamped(lay, ("state", "listings"), "after", NOW - 20)
+    tidy.tidy(lay, live.Observer(lay, machine=machine, timeout=0.1), NOW)
+    assert not os.path.exists(after)
+
+
+def test_a_claim_of_another_machine_is_swept_only_when_its_heartbeat_is_a_day_old(lay, watcher):
+    elsewhere = live.Identity("other-boot", "ns", 999, 1, "inv-far")
+    beat(lay, "inv-far", 999, boot="other-boot")
+    taken = claims.take(lay, watcher, [Wanted(Kind.PATH, "/p/a")], claims.Holder("inv-far", "r", "", (), elsewhere))
+    assert isinstance(taken, claims.Taken)
+    claim = claims.claim_file(lay, Wanted(Kind.PATH, "/p/a"))
+    age(os.path.join(lay.live, "inv-far"), NOW - 60)
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(claim)
+    age(os.path.join(lay.live, "inv-far"), NOW - 2 * DAY)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(claim)
+
+
+def test_an_unremovable_item_doesnt_stop_the_rest(lay, watcher, monkeypatch):
+    stuck = write(lay.sub("rescued", "stuck", "f"))
+    other = write(lay.sub("rescued", "other", "f"))
+    for name in ("stuck", "other"):
+        age(lay.sub("rescued", name), NOW - 8 * DAY)
+    real = tidy.shutil.rmtree
+
+    def refuses(path):
+        if path.endswith("stuck"):
+            raise PermissionError(path)
+        real(path)
+
+    monkeypatch.setattr(tidy.shutil, "rmtree", refuses)
+    tidy.tidy(lay, watcher, NOW)
+    assert os.path.exists(stuck) and not os.path.exists(other)
+
+
+def test_it_removes_old_files_that_interrupted_writes_left(lay, watcher):
+    old = stamped(lay, ("state", "tasks"), "t.tmp-host-1-1-ab", NOW - 2 * DAY)
+    young = stamped(lay, ("state", "tasks"), "t.tmp-host-1-2-cd", NOW - 60)
+    tidy.tidy(lay, watcher, NOW)
+    assert not os.path.exists(old) and os.path.exists(young)
+
+
+def test_history_whose_entry_was_restored_recently_is_kept(lay, watcher, tmp_path):
+    source = tmp_path / "src"
+    source.write_bytes(b"x")
+    out = entries.OutFile("f", entries.FileKind.FILE, 0o644, 1, b"d" * 32, None, str(source))
+    new = entries.NewEntry(
+        "/p:t", "t", "aa", (), b"r" * 32, 1.0, 1.0, None, (), b"v", (), {},
+        [entries.OutLocation(str(tmp_path / "out"), (out,))],
+    )  # fmt: skip
+    entries.store(lay, new)
+    age(entries.entry_path(lay, "t", "aa"), NOW - DAY)
+    for name, entry in (("restored", "t/aa"), ("unused", None)):
+        history.write(
+            lay, history.RunRecord("/p:t", "t", name, (), history.Outcome.OK, 1.0, 1.0, None, None, None, entry, (), ())
+        )
+        age(history.record_path(lay, "t", name), NOW - 60 * DAY)
+    tidy.tidy(lay, watcher, NOW)
+    assert history.read(lay, "t", "restored") is not None
+    assert history.read(lay, "t", "unused") is None

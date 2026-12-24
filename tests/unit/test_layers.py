@@ -110,6 +110,7 @@ HEAVY_SESSION = [
     "runlogs",
     "provenance",
     "cache",
+    "clear",
     "pytest_session",
 ]
 

@@ -443,8 +443,13 @@ def _touch(directory: str, name: str) -> None:
         directory: The directory.
         name: The file's name.
     """
-    os.makedirs(directory, exist_ok=True)
-    os.close(os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT, 0o644))
+    while True:
+        os.makedirs(directory, exist_ok=True)
+        try:
+            os.close(os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT, 0o644))
+        except FileNotFoundError:
+            continue  # the sweep removed the empty directory between the two calls
+        return
 
 
 def _anchor(wanted: Wanted) -> str:
@@ -957,6 +962,10 @@ def holder_of(layout: Layout, observer: live.Observer, wanted: Sequence[Wanted])
 def sweep(layout: Layout, observer: live.Observer, limit: int, older_than: float) -> int:
     """Remove the claims of holders known to have stopped, and the markers that no claim needs.
 
+    A holder on this machine is known to have stopped when its process is gone. A holder elsewhere is known to have
+    stopped only when its heartbeat file was last written before `older_than`; a claim whose heartbeat is newer is
+    left for the waiter that takes it over, which also checks whether the old holder wrote anything (J31).
+
     A dead claim is removed the way a waiter takes it over: this call first wins the take-over marker, so a
     waiter and the sweep can't both replace it. A claim whose holder may be alive, and one whose file isn't
     complete yet, stay. A marker or registration whose claim file is gone, and a take-over marker, are removed
@@ -966,8 +975,9 @@ def sweep(layout: Layout, observer: live.Observer, limit: int, older_than: float
         layout: The project's `.zest/`.
         observer: Judges whether holders are alive.
         limit: How many files to remove at most.
-        older_than: The time, in seconds since the epoch, before which a marker must have been written to be
-            removed. A claimer that is making a claim writes its markers just after its file.
+        older_than: The time, in seconds since the epoch, before which a marker, or the heartbeat of a holder on
+            another machine, must have been written for it to be removed. A claimer that is making a claim writes its
+            markers just after its file.
 
     Returns:
         How many files were removed, markers included.
@@ -983,7 +993,7 @@ def sweep(layout: Layout, observer: live.Observer, limit: int, older_than: float
         path = os.path.join(layout.claims, name)
         if name.startswith("c-"):
             found = _read(path)
-            if isinstance(found, Record) and not observer.alive(found.holder.who):
+            if isinstance(found, Record) and observer.stopped(found.holder.who, older_than):
                 removed += _remove_dead(layout, observer, found, path)
         elif name.startswith("t-"):
             removed += _remove_old(path, older_than)

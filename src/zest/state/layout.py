@@ -192,16 +192,12 @@ def created_at(layout: Layout) -> float:
         layout: The project's `.zest/`.
 
     Returns:
-        The time the filesystem probe was recorded, in seconds since the epoch. A `.zest/` whose record doesn't
-        say gets the record's modification time. Zero when there is no record.
+        The time the filesystem probe was recorded, in seconds since the epoch. Zero when there is no record or it
+        doesn't hold a time.
     """
-    marker = layout.sub("state", "probed")
     try:
-        with open(marker, "rb") as f:
-            word, _, stamp = f.read().decode(errors="replace").partition(" ")
-        if word == "created":
-            return float(stamp)
-        return os.stat(marker).st_mtime
+        with open(layout.sub("state", "probed"), "rb") as f:
+            return float(f.read().decode(errors="replace").partition(" ")[2])
     except FileNotFoundError, ValueError:
         return 0.0
 
