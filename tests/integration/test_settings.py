@@ -5,6 +5,7 @@ seen by the tasks themselves, equals the value in force. Each test or class docs
 sentence(s) of the guide that it checks.
 """
 
+import os
 import subprocess
 import textwrap
 
@@ -397,3 +398,22 @@ class TestEachSetting:
         assert project.zest("run").ok
         tmp = project.events("run")[0]["tmp"]
         assert tmp.startswith((str(target), str(target.resolve()))), tmp
+
+    def test_a_relative_scratch_dir_starts_from_the_project_root(self, project):
+        """ "A relative path starts from the project root.\""""
+        (project.path("scratchy")).mkdir()
+        project.write("pyproject.toml", '[tool.zest]\nscratch-dir = "scratchy"\n')
+        project.zestfile(
+            """
+            from zest import Scratch
+            from zest_testing import record
+
+            def run(*, tmp: Scratch):
+                record("run", tmp=str(tmp))
+            """,
+            dir="sub",
+        )
+        assert project.zest("run", cwd="sub").ok
+        tmp = project.events("run")[0]["tmp"]
+        root = str(project.path("scratchy"))
+        assert tmp.startswith((root, os.path.realpath(root))), tmp

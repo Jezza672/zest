@@ -124,13 +124,20 @@ def test_an_unknown_task_names_the_run_it_waits_for():
     assert rows[1] == ("use", "1", "unknown", "its inputs depend on `gen`, which hasn't run yet")
 
 
-def changed(*phrases, since="since the last run with these parameters", unchanged=""):
-    return Forecast(decision(decide.Action.RUN, decide.Reason.NO_ENTRY), tuple(phrases), since, unchanged)
+def changed(*phrases, since="since the last run with these parameters", unchanged="", last_took=0.0):
+    return Forecast(decision(decide.Action.RUN, decide.Reason.NO_ENTRY), tuple(phrases), since, unchanged, last_took)
 
 
 def test_a_run_that_has_to_run_names_what_changed_since_the_last_run():
     rows = rows_for([spec("a", flags=ir.Flag.CACHED)], ["a"], lambda r, n: changed("rtl/alu.sv changed"))
     assert rows == [("a", "1", "run", "rtl/alu.sv changed since the last run with these parameters")]
+
+
+def test_a_run_that_has_to_run_says_how_long_the_earlier_run_took():
+    rows = rows_for(
+        [spec("a", flags=ir.Flag.CACHED)], ["a"], lambda r, n: changed("rtl/alu.sv changed", last_took=7440.0)
+    )
+    assert rows[0][3] == "rtl/alu.sv changed since the last run with these parameters (last took 2h04m)"
 
 
 def test_a_summary_names_the_first_differences_and_counts_the_rest():

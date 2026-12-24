@@ -52,6 +52,12 @@ def test_an_included_zestfile_that_declares_a_pool_keeps_its_own_limit():
     assert limits.limit("/lib", "licence") == 9
 
 
+def test_an_included_zestfile_keeps_its_own_limit_whichever_zestfile_includes_it():
+    declared = {"/a": {"licence": 2}, "/b": {"licence": 4}, "/lib": {"licence": 3}}
+    assert PoolLimits(declared, {"/lib": "/a"}).limit("/lib", "licence") == 3
+    assert PoolLimits(declared, {"/lib": "/b"}).limit("/lib", "licence") == 3
+
+
 def test_a_name_no_zestfile_declares_is_no_pool():
     limits = PoolLimits({"/root": {"licence": 2}}, {"/lib": "/root"})
     assert limits.limit("/lib", "mem_gb") is None

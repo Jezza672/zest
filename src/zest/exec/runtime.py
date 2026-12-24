@@ -5,6 +5,7 @@ what it wrote, checking that what it read stayed the same, storing its entry and
 The methods follow wiki Architecture §7, *Job runtime*, steps 1 to 5.
 """
 
+import contextlib
 import io
 import os
 import pickle
@@ -163,6 +164,22 @@ class Runtime:
         accepted = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
         given = {name: value for name, value in given.items() if name in accepted}
         return types.call_task(decl.fn, given, tuple(pickle.loads(a) for a in item.args))
+
+    def _stop_left_behind(self, item: WorkItem) -> None:
+        """Stop the processes a task left running after it returned, and warn about them.
+
+        A run has ended only when every process it started has stopped (wiki Architecture §7, Job runtime). The
+        processes are stopped before the outputs are hashed, so that they can't change them afterwards.
+
+        Args:
+            item: The work item whose task returned.
+        """
+        stopped = procs.stop_left_behind()
+        if stopped:
+            noun = "process" if stopped == 1 else "processes"
+            capture.warn(
+                f"`{item.task.locator.name}` left {stopped} {noun} running after it returned, so Zest stopped them"
+            )
 
     def _locations(self, item: WorkItem) -> tuple[list[str], list[str]]:
         """Find the output locations of a work item.
@@ -525,7 +542,13 @@ class Runtime:
                         guard.lost = True
                         raise _ClaimsLost
                     with self._window.open():
-                        result = self._call(item, scratch)
+                        try:
+                            result = self._call(item, scratch)
+                        finally:
+                            with contextlib.suppress(
+                                OSError
+                            ):  # stopping is best effort; the task's own error matters more
+                                self._stop_left_behind(item)
                     try:
                         value = dump_result(result, base, found)
                     except Exception as e:  # noqa: BLE001 -- any pickling failure is reported

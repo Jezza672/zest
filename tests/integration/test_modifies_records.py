@@ -104,6 +104,29 @@ def test_restoring_a_task_with_out_and_modifies_restores_its_output_directory(pr
     assert (out / "report.txt").read_text() == "report\n"
 
 
+def test_skipping_a_task_with_out_and_modifies_whose_entry_was_evicted_checks_the_output_directory(project):
+    project.zestfile(OUT_ZESTFILE)
+    project.write("rtl/a.sv", ORIGINAL)
+    assert project.zest("fmt").ok
+    _evict(project)
+    r = project.zest("fmt")
+    assert r.ok, r
+    assert project.count("fmt") == 1
+    assert (project.out_dir("fmt") / "report.txt").read_text() == "report\n"
+
+
+def test_skipping_a_task_with_out_and_modifies_whose_entry_was_evicted_stops_when_the_output_directory_changed(project):
+    project.zestfile(OUT_ZESTFILE)
+    project.write("rtl/a.sv", ORIGINAL)
+    assert project.zest("fmt").ok
+    _evict(project)
+    (project.out_dir("fmt") / "report.txt").write_text("edited\n")
+    r = project.zest("fmt")
+    assert not r.ok, r
+    assert "--rerun" in r.err
+    assert project.count("fmt") == 1
+
+
 def test_skipping_a_task_with_out_and_modifies_restores_a_missing_output_directory(project):
     project.zestfile(OUT_ZESTFILE)
     project.write("rtl/a.sv", ORIGINAL)
@@ -309,3 +332,41 @@ def test_a_dangling_link_at_a_file_name_counts_as_a_missing_file(project):
     assert r.ok, r
     assert project.count("fmt") == 1
     assert project.read("target.txt") == "through the link\n"
+
+
+CREATES_ZESTFILE = """
+    from pathlib import Path
+    from zest import creates, modifies
+    from zest_testing import record
+
+    @modifies("rtl/*.sv")
+    @creates("report.txt")
+    def fmt():
+        record("fmt")
+        Path("report.txt").write_text("report\\n")
+        for f in sorted(Path(__file__).parent.glob("rtl/*.sv")):
+            f.write_text(f.read_text() + "// block A\\n")
+"""
+
+
+def test_skipping_a_task_with_creates_and_modifies_whose_entry_was_evicted_carries_on_when_the_file_is_intact(project):
+    project.zestfile(CREATES_ZESTFILE)
+    project.write("rtl/a.sv", ORIGINAL)
+    assert project.zest("fmt").ok
+    _evict(project)
+    r = project.zest("fmt")
+    assert r.ok, r
+    assert project.count("fmt") == 1
+
+
+def test_skipping_a_task_with_creates_and_modifies_whose_entry_was_evicted_stops_when_the_file_was_edited(project):
+    project.zestfile(CREATES_ZESTFILE)
+    project.write("rtl/a.sv", ORIGINAL)
+    assert project.zest("fmt").ok
+    _evict(project)
+    project.write("report.txt", "edited\n")
+    r = project.zest("fmt")
+    assert r.code == 1, r
+    assert "--rerun" in r.err
+    assert project.read("report.txt") == "edited\n"
+    assert project.count("fmt") == 1
